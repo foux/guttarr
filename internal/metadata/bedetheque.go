@@ -7,28 +7,45 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
 	"golang.org/x/net/html"
+	"golang.org/x/text/runes"
+	"golang.org/x/text/transform"
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
 	bedethequeSerieURLRe = regexp.MustCompile(`serie-(\d+)-BD-([^./]+)\.html`)
-	bedethequeAlbumIDRe  = regexp.MustCompile(`album-(\d+)`)
+	bedethequeAlbumIDRe  = regexp.MustCompile(`(?:bt-album-|album-|-)(\d+)(?:\.html)?$`)
 	bedethequeISBNRe     = regexp.MustCompile(`\b(97[89][0-9\-]{10,15}|[0-9]{10})\b`)
 	bedethequeYearRe     = regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
 )
 
+type cachedLetterIndex struct {
+	entries   []SeriesSearchResult
+	fetchedAt time.Time
+}
+
 // BedethequeProvider scrapes Franco-Belgian BD and Manga metadata from bedetheque.com.
 type BedethequeProvider struct {
 	client *http.Client
+
+	mu    sync.RWMutex
+	cache map[string]cachedLetterIndex
 }
 
 // NewBedethequeProvider constructs a Bedetheque provider.
 func NewBedethequeProvider(client *http.Client) *BedethequeProvider {
-	return &BedethequeProvider{client: client}
+	return &BedethequeProvider{
+		client: client,
+		cache:  make(map[string]cachedLetterIndex),
+	}
 }
 
 func (p *BedethequeProvider) ID() string          { return "bedetheque" }
@@ -36,7 +53,7 @@ func (p *BedethequeProvider) DisplayName() string { return "Bedetheque" }
 
 func (p *BedethequeProvider) TestConnection(ctx context.Context, cfg ProviderConfig) (*TestResult, error) {
 	start := time.Now()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(cfg.BaseURL, "/")+"/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(cfg.BaseURL, "/")+"/bandes_dessinees_A.html", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -61,23 +78,77 @@ func (p *BedethequeProvider) TestConnection(ctx context.Context, cfg ProviderCon
 }
 
 func (p *BedethequeProvider) SearchSeries(ctx context.Context, cfg ProviderConfig, query string) ([]SeriesSearchResult, error) {
-	baseURL := strings.TrimRight(cfg.BaseURL, "/")
-	searchURL := fmt.Sprintf("%s/search/tout?RechSerie=%s", baseURL, url.QueryEscape(query))
+	normQuery := foldAccents(strings.TrimSpace(query))
+	if normQuery == "" {
+		return []SeriesSearchResult{}, nil
+	}
 
-	doc, err := p.fetchHTML(ctx, searchURL)
+	letter := indexLetterFor(normQuery)
+	entries, err := p.loadLetterIndex(ctx, cfg.BaseURL, letter)
+	if err != nil {
+		return nil, err
+	}
+
+	type scored struct {
+		item  SeriesSearchResult
+		score int
+	}
+	matches := make([]scored, 0)
+	for _, entry := range entries {
+		normTitle := foldAccents(entry.Title)
+		if !strings.Contains(normTitle, normQuery) {
+			continue
+		}
+		score := 2
+		if normTitle == normQuery {
+			score = 0
+		} else if strings.HasPrefix(normTitle, normQuery) {
+			score = 1
+		}
+		matches = append(matches, scored{item: entry, score: score})
+	}
+
+	sort.SliceStable(matches, func(i, j int) bool {
+		if matches[i].score != matches[j].score {
+			return matches[i].score < matches[j].score
+		}
+		return len(matches[i].item.Title) < len(matches[j].item.Title)
+	})
+
+	limit := min(25, len(matches))
+	results := make([]SeriesSearchResult, 0, limit)
+	for i := 0; i < limit; i++ {
+		results = append(results, matches[i].item)
+	}
+	return results, nil
+}
+
+func (p *BedethequeProvider) loadLetterIndex(ctx context.Context, rawBaseURL, letter string) ([]SeriesSearchResult, error) {
+	baseURL := strings.TrimRight(rawBaseURL, "/")
+	cacheKey := baseURL + "|" + letter
+
+	p.mu.RLock()
+	if cached, ok := p.cache[cacheKey]; ok && time.Since(cached.fetchedAt) < 24*time.Hour {
+		p.mu.RUnlock()
+		return cached.entries, nil
+	}
+	p.mu.RUnlock()
+
+	indexURL := fmt.Sprintf("%s/bandes_dessinees_%s.html", baseURL, letter)
+	doc, err := p.fetchHTML(ctx, indexURL)
 	if err != nil {
 		return nil, err
 	}
 
 	seen := make(map[string]bool)
-	results := make([]SeriesSearchResult, 0)
+	entries := make([]SeriesSearchResult, 0)
 
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
 		if n.Type == html.ElementNode && n.Data == "a" {
 			href := getAttr(n, "href")
-			if matches := bedethequeSerieURLRe.FindStringSubmatch(href); len(matches) >= 2 {
-				extID := matches[1]
+			if m := bedethequeSerieURLRe.FindStringSubmatch(href); len(m) >= 2 {
+				extID := m[1]
 				title := cleanWhitespace(nodeText(n))
 				if title != "" && !seen[extID] {
 					seen[extID] = true
@@ -85,7 +156,7 @@ func (p *BedethequeProvider) SearchSeries(ctx context.Context, cfg ProviderConfi
 					if strings.HasPrefix(fullURL, "/") {
 						fullURL = baseURL + fullURL
 					}
-					results = append(results, SeriesSearchResult{
+					entries = append(entries, SeriesSearchResult{
 						Provider:    p.ID(),
 						ExternalID:  extID,
 						ExternalURL: fullURL,
@@ -101,7 +172,11 @@ func (p *BedethequeProvider) SearchSeries(ctx context.Context, cfg ProviderConfi
 	}
 	walk(doc)
 
-	return results, nil
+	p.mu.Lock()
+	p.cache[cacheKey] = cachedLetterIndex{entries: entries, fetchedAt: time.Now()}
+	p.mu.Unlock()
+
+	return entries, nil
 }
 
 func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, externalID string) (*SeriesDetails, error) {
@@ -122,17 +197,21 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 		Issues:      make([]IssueMetadata, 0),
 	}
 
+	seenAlbums := make(map[string]bool)
+	idx := 0
+
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
 		if n.Type == html.ElementNode {
 			class := getAttr(n, "class")
 			switch {
 			case n.Data == "h1" && details.Title == "":
-				details.Title = cleanWhitespace(nodeText(n))
-			case hasClass(class, "serie-info") || hasClass(class, "info-serie"):
-				text := cleanWhitespace(nodeText(n))
-				lower := strings.ToLower(text)
-				if strings.Contains(lower, "série finie") || strings.Contains(lower, "serie finie") {
+				raw := cleanWhitespace(nodeText(n))
+				raw = strings.TrimSpace(strings.TrimPrefix(raw, "Série :"))
+				details.Title = raw
+			case hasClass(class, "bdt-sh-parution") || hasClass(class, "serie-info") || hasClass(class, "info-serie"):
+				lower := strings.ToLower(cleanWhitespace(nodeText(n)))
+				if strings.Contains(lower, "finie") {
 					details.Status = "ended"
 				} else if strings.Contains(lower, "abandonn") {
 					details.Status = "hiatus"
@@ -140,10 +219,49 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 				if strings.Contains(lower, "manga") {
 					details.MediaType = "manga"
 				}
+			case hasClass(class, "bdt-ah-by") && details.StartYear == 0:
+				if m := bedethequeYearRe.FindString(nodeText(n)); m != "" {
+					if y, err := strconv.Atoi(m); err == nil {
+						details.StartYear = y
+					}
+				}
 			case n.Data == "p" && details.Synopsis == "" && (hasClass(class, "serie-synopsis") || hasClass(class, "synopsis")):
 				details.Synopsis = cleanWhitespace(nodeText(n))
+			case n.Data == "a" && getAttr(n, "itemprop") == "url":
+				href := getAttr(n, "href")
+				rawName := cleanWhitespace(nodeText(n))
+				if rawName != "" && strings.Contains(href, "/BD-") {
+					extAlbumID := extractAlbumID(href)
+					if extAlbumID != "" && !seenAlbums[extAlbumID] {
+						seenAlbums[extAlbumID] = true
+						idx++
+						num, title := splitBedethequeTitle(rawName)
+						if num == "" {
+							num = strconv.Itoa(idx)
+						}
+						details.Issues = append(details.Issues, IssueMetadata{
+							ExternalID: extAlbumID,
+							Number:     num,
+							SortOrder:  parseSortOrder(num, idx),
+							IssueType:  classifyBedethequeIssueType(num, title),
+							Title:      title,
+						})
+					}
+				}
 			case n.Data == "ul" && hasClass(class, "liste-albums"):
-				details.Issues = append(details.Issues, parseBedethequeAlbums(n, baseURL)...)
+				for _, iss := range parseLegacyBedethequeAlbums(n, baseURL) {
+					if !seenAlbums[iss.ExternalID] {
+						seenAlbums[iss.ExternalID] = true
+						details.Issues = append(details.Issues, iss)
+					}
+				}
+			case n.Data == "a" && hasClass(class, "bdt-ecov") && details.CoverURL == "":
+				if img := findFirstImg(n); img != "" {
+					if strings.HasPrefix(img, "/") {
+						img = baseURL + img
+					}
+					details.CoverURL = img
+				}
 			}
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
@@ -156,7 +274,6 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 		details.Title = "Bedetheque #" + externalID
 	}
 
-	// Derive start year & publisher/cover from first issue if not set at series level.
 	sortIssues(details.Issues)
 	for _, iss := range details.Issues {
 		if details.CoverURL == "" && iss.CoverURL != "" {
@@ -174,7 +291,7 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 	return details, nil
 }
 
-func parseBedethequeAlbums(ul *html.Node, baseURL string) []IssueMetadata {
+func parseLegacyBedethequeAlbums(ul *html.Node, baseURL string) []IssueMetadata {
 	issues := make([]IssueMetadata, 0)
 	idx := 0
 
@@ -193,13 +310,7 @@ func parseBedethequeAlbums(ul *html.Node, baseURL string) []IssueMetadata {
 				case n.Data == "a" && hasClass(class, "titre"):
 					raw := cleanWhitespace(nodeText(n))
 					num, title = splitBedethequeTitle(raw)
-					if href := getAttr(n, "href"); href != "" {
-						if m := bedethequeAlbumIDRe.FindStringSubmatch(href); len(m) >= 2 {
-							extID = m[1]
-						}
-					}
-				case hasClass(class, "numa") && num == "":
-					num = cleanWhitespace(nodeText(n))
+					extID = extractAlbumID(getAttr(n, "href"))
 				case n.Data == "img" && coverURL == "":
 					src := getAttr(n, "data-original")
 					if src == "" {
@@ -239,12 +350,11 @@ func parseBedethequeAlbums(ul *html.Node, baseURL string) []IssueMetadata {
 			extID = fmt.Sprintf("item-%d", idx)
 		}
 
-		issueType := classifyBedethequeIssueType(num, title)
 		issues = append(issues, IssueMetadata{
 			ExternalID:  extID,
 			Number:      num,
 			SortOrder:   parseSortOrder(num, idx),
-			IssueType:   issueType,
+			IssueType:   classifyBedethequeIssueType(num, title),
 			Title:       title,
 			ReleaseDate: releaseDate,
 			ISBN:        isbn,
@@ -253,6 +363,49 @@ func parseBedethequeAlbums(ul *html.Node, baseURL string) []IssueMetadata {
 	}
 
 	return issues
+}
+
+func extractAlbumID(href string) string {
+	if m := bedethequeAlbumIDRe.FindStringSubmatch(href); len(m) >= 2 {
+		return m[1]
+	}
+	return ""
+}
+
+func findFirstImg(n *html.Node) string {
+	if n.Type == html.ElementNode && n.Data == "img" {
+		if s := getAttr(n, "data-original"); s != "" {
+			return s
+		}
+		return getAttr(n, "src")
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if s := findFirstImg(c); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func indexLetterFor(normQuery string) string {
+	for _, r := range normQuery {
+		if r >= 'a' && r <= 'z' {
+			return strings.ToUpper(string(r))
+		}
+		if r >= '0' && r <= '9' {
+			return "0"
+		}
+	}
+	return "A"
+}
+
+func foldAccents(s string) string {
+	t := transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
+	res, _, err := transform.String(t, strings.ToLower(s))
+	if err != nil {
+		return strings.ToLower(s)
+	}
+	return res
 }
 
 func splitBedethequeTitle(raw string) (num, title string) {
@@ -282,7 +435,7 @@ func (p *BedethequeProvider) fetchHTML(ctx context.Context, targetURL string) (*
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 	req.Header.Set("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.5")
 
 	resp, err := p.client.Do(req)
