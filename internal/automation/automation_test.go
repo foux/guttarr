@@ -163,4 +163,13 @@ func TestCalendarRemotePathMappingAndAutoImport(t *testing.T) {
 	assert.Equal(t, "45", ci.Number)
 
 	assert.Equal(t, int32(1), notifHits.Load())
+
+	// 4. Re-running import_completed when the torrent is still seeding and already imported
+	// must NOT deadlock SQLite's single-connection pool and must skip re-importing.
+	ctx2, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	task2, err := autoSvc.RunTaskNow(ctx2, "import_completed")
+	require.NoError(t, err)
+	assert.Equal(t, "ok", task2.LastStatus)
+	assert.Equal(t, "0 imported", task2.LastMessage)
 }

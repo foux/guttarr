@@ -145,7 +145,6 @@ func (s *Service) Dispatch(ctx context.Context, event EventType, title, message 
 	if err != nil {
 		return err
 	}
-	defer func() { _ = rows.Close() }()
 
 	var channels []Channel
 	for rows.Next() {
@@ -163,6 +162,7 @@ func (s *Service) Dispatch(ctx context.Context, event EventType, title, message 
 			channels = append(channels, ch)
 		}
 	}
+	_ = rows.Close()
 
 	var firstErr error
 	for _, ch := range channels {

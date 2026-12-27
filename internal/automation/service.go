@@ -463,22 +463,26 @@ func (s *Service) matchDownloadTarget(ctx context.Context, releaseTitle string) 
 
 	// 1. Match in download_history for grabbed releases (exact or normalized prefix/contains,
 	// since torrent names often omit the indexer's release-group suffix like "-SHARIF").
-	hRows, err := s.db.QueryContext(ctx, `
+	// Always close rows before issuing any subsequent query because SQLite uses MaxOpenConns(1).
+	type histEntry struct{ seriesID, issueID, title string }
+	var history []histEntry
+	if hRows, err := s.db.QueryContext(ctx, `
 		SELECT series_id, issue_id, release_title FROM download_history
 		WHERE status = 'grabbed' AND series_id IS NOT NULL AND issue_id IS NOT NULL
-		ORDER BY created_at DESC LIMIT 50`)
-	if err == nil {
-		defer func() { _ = hRows.Close() }()
+		ORDER BY created_at DESC LIMIT 50`); err == nil {
 		for hRows.Next() {
-			var sID, iID, histTitle string
-			if err := hRows.Scan(&sID, &iID, &histTitle); err != nil {
-				continue
+			var e histEntry
+			if err := hRows.Scan(&e.seriesID, &e.issueID, &e.title); err == nil {
+				history = append(history, e)
 			}
-			normHist := normalizeForMatch(histTitle)
-			if normHist != "" && normTitle != "" &&
-				(normHist == normTitle || strings.Contains(normHist, normTitle) || strings.Contains(normTitle, normHist)) {
-				return sID, iID
-			}
+		}
+		_ = hRows.Close()
+	}
+	for _, e := range history {
+		normHist := normalizeForMatch(e.title)
+		if normHist != "" && normTitle != "" &&
+			(normHist == normTitle || strings.Contains(normHist, normTitle) || strings.Contains(normTitle, normHist)) {
+			return e.seriesID, e.issueID
 		}
 	}
 
@@ -487,24 +491,29 @@ func (s *Service) matchDownloadTarget(ctx context.Context, releaseTitle string) 
 	if parsed.IssueNumber == "" {
 		return "", ""
 	}
+	type seriesRow struct{ id, title string }
+	var seriesList []seriesRow
 	rows, err := s.db.QueryContext(ctx, "SELECT id, title FROM series")
 	if err != nil {
 		return "", ""
 	}
-	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var id, title string
-		if err := rows.Scan(&id, &title); err != nil {
-			continue
+		var sr seriesRow
+		if err := rows.Scan(&sr.id, &sr.title); err == nil {
+			seriesList = append(seriesList, sr)
 		}
-		normSeries := normalizeForMatch(title)
+	}
+	_ = rows.Close()
+
+	for _, sr := range seriesList {
+		normSeries := normalizeForMatch(sr.title)
 		if normSeries != "" && strings.Contains(normTitle, normSeries) {
 			var matchedIssue string
 			if err := s.db.QueryRowContext(ctx, `
 				SELECT id FROM issues WHERE series_id = ? AND number = ? LIMIT 1`,
-				id, parsed.IssueNumber,
+				sr.id, parsed.IssueNumber,
 			).Scan(&matchedIssue); err == nil && matchedIssue != "" {
-				return id, matchedIssue
+				return sr.id, matchedIssue
 			}
 		}
 	}
