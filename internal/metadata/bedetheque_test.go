@@ -38,6 +38,9 @@ func TestBedethequeSearchAndGetSeries(t *testing.T) {
 			</dl>
 			<a itemprop="url" href="https://www.bedetheque.com/BD-Alix-Tome-2-Le-sphinx-d-or-27142.html"><span itemprop="name">2<span class="bdt-numa"></span>. Le sphinx d'or</span></a>
 			<a itemprop="url" href="https://www.bedetheque.com/BD-Alix-HS1-Guide-27143.html"><span itemprop="name">HS1<span class="bdt-numa"></span>. Hors-série</span></a>
+			<a itemprop="url" href="https://www.bedetheque.com/BD-Alix-Rom01-27144.html"><span itemprop="name">Rom01<span class="bdt-numa"></span>. Alix l'intrépide</span></a>
+			<a itemprop="url" href="https://www.bedetheque.com/BD-Alix-HS2007-27145.html"><span itemprop="name">HS2007 TL<span class="bdt-numa"></span>. Les Expéditions d'Alix</span></a>
+			<a itemprop="url" href="https://www.bedetheque.com/BD-Alix-INT-27146.html"><span itemprop="name">INT en Cof<span class="bdt-numa"></span>. Les Premières Aventures</span></a>
 		</body></html>`))
 	})
 
@@ -70,7 +73,7 @@ func TestBedethequeSearchAndGetSeries(t *testing.T) {
 	assert.Equal(t, "Alix", details.Title)
 	assert.Equal(t, "continuing", details.Status)
 	assert.Equal(t, 1956, details.StartYear)
-	require.Len(t, details.Issues, 3)
+	require.Len(t, details.Issues, 6)
 
 	assert.Equal(t, "volume", details.Issues[0].IssueType)
 	assert.Equal(t, "1", details.Issues[0].Number)
@@ -80,6 +83,13 @@ func TestBedethequeSearchAndGetSeries(t *testing.T) {
 	assert.Equal(t, "Jacques Martin", details.Issues[0].Writers)
 	assert.Equal(t, "Casterman", details.Publisher)
 
-	assert.Equal(t, "special", details.Issues[2].IssueType)
-	assert.Equal(t, "HS1", details.Issues[2].Number)
+	// Verify specials (HS1, Rom01, HS2007 TL) and omnibus (INT en Cof) are classified outside main volumes.
+	byNum := map[string]string{}
+	for _, iss := range details.Issues {
+		byNum[iss.Number] = iss.IssueType
+	}
+	assert.Equal(t, "special", byNum["HS1"])
+	assert.Equal(t, "special", byNum["Rom01"])
+	assert.Equal(t, "special", byNum["HS2007 TL"])
+	assert.Equal(t, "omnibus", byNum["INT en Cof"])
 }

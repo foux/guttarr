@@ -447,8 +447,10 @@ func foldAccents(s string) string {
 	return res
 }
 
+var rePureNumericIssue = regexp.MustCompile(`^\d+(?:\.\d+)?$`)
+
 func splitBedethequeTitle(raw string) (num, title string) {
-	if idx := strings.Index(raw, "."); idx > 0 && idx <= 8 {
+	if idx := strings.Index(raw, "."); idx > 0 && idx <= 18 {
 		num = strings.TrimSpace(raw[:idx])
 		title = strings.TrimSpace(raw[idx+1:])
 		return num, title
@@ -460,9 +462,12 @@ func classifyBedethequeIssueType(num, title string) string {
 	upperNum := strings.ToUpper(strings.TrimSpace(num))
 	lowerTitle := strings.ToLower(title)
 	switch {
-	case strings.HasPrefix(upperNum, "INT") || strings.Contains(lowerTitle, "intégrale") || strings.Contains(lowerTitle, "integrale"):
+	case strings.HasPrefix(upperNum, "INT") || strings.Contains(lowerTitle, "intégrale") || strings.Contains(lowerTitle, "integrale") || strings.Contains(lowerTitle, "coffret"):
 		return "omnibus"
 	case strings.HasPrefix(upperNum, "HS") || strings.Contains(lowerTitle, "hors-série") || strings.Contains(lowerTitle, "hors série"):
+		return "special"
+	case upperNum != "" && !rePureNumericIssue.MatchString(upperNum):
+		// Non-numeric Bedetheque prefixes like Rom01, CC2002, TL, TT, PUB are specials/extras.
 		return "special"
 	default:
 		return "volume"
