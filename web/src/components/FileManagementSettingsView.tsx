@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, type FileManagementSettings } from '../lib/api';
 
 interface FileManagementSettingsViewProps {
@@ -29,6 +29,29 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  function insertToken(
+    field: 'series_folder_template' | 'file_naming_template',
+    ref: React.RefObject<HTMLInputElement | null>,
+    token: string,
+  ) {
+    if (!cfg) return;
+    const current = cfg[field];
+    const el = ref.current;
+    const start = el?.selectionStart ?? current.length;
+    const end = el?.selectionEnd ?? current.length;
+    const next = current.slice(0, start) + token + current.slice(end);
+    setCfg({ ...cfg, [field]: next });
+    const caret = start + token.length;
+    requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        el.setSelectionRange(caret, caret);
+      }
+    });
+  }
 
   const load = useCallback(async () => {
     try {
@@ -96,12 +119,8 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
               key={tok}
               type="button"
               disabled={!isAdmin}
-              onClick={() =>
-                setCfg({
-                  ...cfg,
-                  series_folder_template: `${cfg.series_folder_template} ${tok}`.trim(),
-                })
-              }
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => insertToken('series_folder_template', folderInputRef, tok)}
               className="cursor-pointer rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 font-mono text-zinc-200 hover:bg-zinc-700"
             >
               {tok}
@@ -110,6 +129,8 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
         </div>
 
         <input
+          ref={folderInputRef}
+          aria-label="Series folder template"
           type="text"
           disabled={!isAdmin}
           value={cfg.series_folder_template}
@@ -141,12 +162,8 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
                 key={tok}
                 type="button"
                 disabled={!isAdmin}
-                onClick={() =>
-                  setCfg({
-                    ...cfg,
-                    file_naming_template: `${cfg.file_naming_template} ${tok}`.trim(),
-                  })
-                }
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => insertToken('file_naming_template', fileInputRef, tok)}
                 className="cursor-pointer rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 font-mono text-zinc-200 hover:bg-zinc-700"
               >
                 {tok}
@@ -156,6 +173,8 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
         </div>
 
         <input
+          ref={fileInputRef}
+          aria-label="Issue file naming template"
           type="text"
           disabled={!isAdmin}
           value={cfg.file_naming_template}
