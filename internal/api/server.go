@@ -8,23 +8,29 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
+	"github.com/foux/guttarr/internal/auth"
+	"github.com/foux/guttarr/internal/rootfolder"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 )
 
 // Options configures the HTTP API server.
 type Options struct {
-	DB       *sql.DB
-	Version  string
-	StaticFS fs.FS
+	DB        *sql.DB
+	Version   string
+	PublicURL string
+	StaticFS  fs.FS
 }
 
 // Server wraps the Chi router and Huma OpenAPI instance.
 type Server struct {
-	router  chi.Router
-	api     huma.API
-	db      *sql.DB
-	version string
+	router      chi.Router
+	api         huma.API
+	db          *sql.DB
+	auth        *auth.Service
+	rootFolders *rootfolder.Service
+	version     string
+	publicURL   string
 }
 
 // NewServer builds the HTTP server with all registered API routes and optional static SPA handler.
@@ -39,17 +45,23 @@ func NewServer(opts Options) *Server {
 		version = "dev"
 	}
 
-	humaCfg := huma.DefaultConfig("Guttarr API", version)
-	humaAPI := humachi.New(router, humaCfg)
-
 	s := &Server{
-		router:  router,
-		api:     humaAPI,
-		db:      opts.DB,
-		version: version,
+		router:      router,
+		db:          opts.DB,
+		auth:        auth.NewService(opts.DB),
+		rootFolders: rootfolder.NewService(opts.DB),
+		version:     version,
+		publicURL:   strings.TrimRight(opts.PublicURL, "/"),
 	}
 
+	router.Use(s.authContextMiddleware)
+
+	humaCfg := huma.DefaultConfig("Guttarr API", version)
+	s.api = humachi.New(router, humaCfg)
+
 	s.registerHealthRoutes()
+	s.registerAuthRoutes()
+	s.registerRootFolderRoutes()
 
 	if opts.StaticFS != nil {
 		s.mountSPA(opts.StaticFS)

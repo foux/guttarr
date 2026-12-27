@@ -48,9 +48,10 @@ func main() {
 	}
 
 	srv := api.NewServer(api.Options{
-		DB:       db,
-		Version:  Version,
-		StaticFS: staticFS,
+		DB:        db,
+		Version:   Version,
+		PublicURL: cfg.PublicURL,
+		StaticFS:  staticFS,
 	})
 
 	httpServer := &http.Server{

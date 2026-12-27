@@ -2,36 +2,109 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 
-describe('App', () => {
+describe('App Phase 1', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('renders backend health status when API responds', async () => {
+  it('renders first-run admin setup when needs_setup is true', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(
-        JSON.stringify({ status: 'ok', database: 'ok', version: '0.1.0-test' }),
+        JSON.stringify({
+          needs_setup: true,
+          authenticated: false,
+          oidc_enabled: false,
+          oidc_display_name: 'SSO',
+          oidc_redirect_uri: 'http://localhost:8787/api/v1/auth/oidc/callback',
+        }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       ),
     );
 
     render(<App />);
 
-    expect(screen.getByRole('heading', { name: 'Guttarr' })).toBeInTheDocument();
-
     await waitFor(() => {
-      expect(screen.getByText('0.1.0-test')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Create Admin Account' })).toBeInTheDocument();
     });
-    expect(screen.getAllByText('ok')).toHaveLength(2);
   });
 
-  it('displays an error alert when health check fails', async () => {
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network error'));
+  it('renders login screen with OIDC button when OIDC is enabled', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          needs_setup: false,
+          authenticated: false,
+          oidc_enabled: true,
+          oidc_display_name: 'Authentik',
+          oidc_redirect_uri: 'https://guttarr.tfdn.cloud/api/v1/auth/oidc/callback',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
 
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent('API unreachable: network error');
+      expect(screen.getByRole('heading', { name: 'Sign in to Guttarr' })).toBeInTheDocument();
     });
+    expect(screen.getByRole('link', { name: /Continue with Authentik/i })).toHaveAttribute(
+      'href',
+      '/api/v1/auth/oidc/login',
+    );
+  });
+
+  it('renders Root Folders shell when authenticated', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/v1/auth/status')) {
+        return new Response(
+          JSON.stringify({
+            needs_setup: false,
+            authenticated: true,
+            user: {
+              id: 'u1',
+              username: 'foux',
+              display_name: 'Foux',
+              email: 'foux@example.com',
+              role: 'admin',
+              created_at: '2026-12-27T00:00:00Z',
+            },
+            oidc_enabled: true,
+            oidc_display_name: 'Authentik',
+            oidc_redirect_uri: 'https://guttarr.tfdn.cloud/api/v1/auth/oidc/callback',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/root-folders')) {
+        return new Response(
+          JSON.stringify({
+            root_folders: [
+              {
+                id: 'rf1',
+                name: 'BD Franco-Belge',
+                path: '/datas/medias/BDs',
+                media_type: 'bd',
+                default_metadata_provider: 'bedetheque',
+                default_naming_template: '{Series Title} - T{Issue:00}.{Ext}',
+                accessible: true,
+                free_space_bytes: 1099511627776,
+                created_at: '2026-12-27T00:00:00Z',
+                updated_at: '2026-12-27T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('BD Franco-Belge')).toBeInTheDocument();
+    });
+    expect(screen.getByText('/datas/medias/BDs')).toBeInTheDocument();
   });
 });
