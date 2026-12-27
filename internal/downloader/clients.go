@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -115,6 +116,22 @@ func addQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig, do
 	if err := qbitLogin(ctx, c, cfg); err != nil {
 		return err
 	}
+
+	// If downloadURL is an HTTP(S) URL (e.g. Prowlarr proxy), fetch the .torrent bytes
+	// directly in Guttarr (or follow redirects until a magnet: URI) so qBittorrent behind
+	// a VPN container doesn't need to reach Prowlarr directly.
+	if !strings.HasPrefix(strings.ToLower(downloadURL), "magnet:") {
+		torrentBytes, magnetURI, err := fetchTorrentOrMagnet(ctx, base, downloadURL)
+		if err != nil {
+			return fmt.Errorf("fetch torrent from indexer: %w", err)
+		}
+		if magnetURI != "" {
+			downloadURL = magnetURI
+		} else {
+			return uploadTorrentBytesToQBit(ctx, c, cfg, torrentBytes)
+		}
+	}
+
 	form := url.Values{}
 	form.Set("urls", downloadURL)
 	if cfg.Category != "" {
@@ -131,8 +148,83 @@ func addQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig, do
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 || strings.Contains(strings.ToLower(string(respBody)), "fails") {
+		return fmt.Errorf("qbittorrent add failed: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+	return nil
+}
+
+func fetchTorrentOrMagnet(ctx context.Context, base *http.Client, rawURL string) (torrentBytes []byte, magnetURI string, err error) {
+	noMagnetClient := *base
+	noMagnetClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if strings.HasPrefix(strings.ToLower(req.URL.Scheme), "magnet") {
+			return http.ErrUseLastResponse
+		}
+		if len(via) >= 10 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	resp, err := noMagnetClient.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		loc := resp.Header.Get("Location")
+		if strings.HasPrefix(strings.ToLower(loc), "magnet:") {
+			return nil, loc, nil
+		}
+	}
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("qbittorrent add failed: HTTP %d", resp.StatusCode)
+		return nil, "", fmt.Errorf("indexer download returned HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, "", nil
+}
+
+func uploadTorrentBytesToQBit(ctx context.Context, client *http.Client, cfg ClientConfig, torrentBytes []byte) error {
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+
+	part, err := mw.CreateFormFile("torrents", "release.torrent")
+	if err != nil {
+		return err
+	}
+	if _, err := part.Write(torrentBytes); err != nil {
+		return err
+	}
+	if cfg.Category != "" {
+		_ = mw.WriteField("category", cfg.Category)
+	}
+	if err := mw.Close(); err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL+"/api/v2/torrents/add", &body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 || strings.Contains(strings.ToLower(string(respBody)), "fails") {
+		return fmt.Errorf("qbittorrent multipart add failed: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 	return nil
 }

@@ -22,8 +22,10 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     issueNumber?: string;
   } | null>(null);
 
-  const loadSeries = useCallback(async () => {
-    setLoading(true);
+  const loadSeries = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const res = await api.getSeries(seriesId);
@@ -31,7 +33,9 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load series');
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [seriesId]);
 
@@ -234,7 +238,9 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                       className={`rounded-full px-2.5 py-0.5 font-mono capitalize ${
                         iss.status === 'wanted'
                           ? 'bg-amber-500/15 text-amber-300'
-                          : 'bg-zinc-800 text-zinc-400'
+                          : iss.status === 'downloading'
+                            ? 'bg-sky-500/15 text-sky-300'
+                            : 'bg-zinc-800 text-zinc-400'
                       }`}
                     >
                       {iss.status}
@@ -511,7 +517,7 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
           issueId={searchTarget.issueId}
           issueNumber={searchTarget.issueNumber}
           onClose={() => setSearchTarget(null)}
-          onGrabbed={() => void loadSeries()}
+          onGrabbed={() => void loadSeries(true)}
         />
       )}
     </div>
