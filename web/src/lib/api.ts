@@ -541,7 +541,100 @@ export const api = {
       { method: 'POST' },
     ),
   listQueue: () => request<{ items: QueueItem[] }>('/api/v1/queue'),
+
+  // Phase 5: Calendar, Automation & Notifications
+  listCalendar: (start: string, end: string) =>
+    request<{ items: CalendarItem[] }>(
+      `/api/v1/calendar?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
+    ),
+  listTasks: () => request<{ items: ScheduledTask[] }>('/api/v1/automation/tasks'),
+  updateTask: (id: string, payload: { enabled: boolean; interval_minutes: number }) =>
+    request<ScheduledTask>(`/api/v1/automation/tasks/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  runTaskNow: (id: string) =>
+    request<ScheduledTask>(`/api/v1/automation/tasks/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+    }),
+  listPathMappings: () => request<{ items: RemotePathMapping[] }>('/api/v1/automation/mappings'),
+  createPathMapping: (payload: { client_id: string; remote_path: string; local_path: string }) =>
+    request<RemotePathMapping>('/api/v1/automation/mappings', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deletePathMapping: (id: string) =>
+    request<void>(`/api/v1/automation/mappings/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listNotifications: () => request<{ items: NotificationChannel[] }>('/api/v1/notifications'),
+  createNotification: (payload: {
+    name: string;
+    provider: 'discord' | 'gotify' | 'webhook';
+    url: string;
+    token?: string;
+    on_grab: boolean;
+    on_import: boolean;
+    on_new_issue: boolean;
+    on_error: boolean;
+    enabled: boolean;
+  }) =>
+    request<NotificationChannel>('/api/v1/notifications', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteNotification: (id: string) =>
+    request<void>(`/api/v1/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testNotification: (id: string) =>
+    request<{ ok: boolean; message: string }>(
+      `/api/v1/notifications/${encodeURIComponent(id)}/test`,
+      { method: 'POST' },
+    ),
 };
+
+export interface CalendarItem {
+  issue_id: string;
+  series_id: string;
+  series_title: string;
+  issue_number: string;
+  issue_title: string;
+  release_date: string;
+  status: string;
+  monitored: boolean;
+  has_file: boolean;
+}
+
+export interface ScheduledTask {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  interval_minutes: number;
+  last_run_at?: string;
+  last_status: string;
+  last_message: string;
+}
+
+export interface RemotePathMapping {
+  id: string;
+  client_id: string;
+  client_name: string;
+  remote_path: string;
+  local_path: string;
+  created_at: string;
+}
+
+export interface NotificationChannel {
+  id: string;
+  name: string;
+  provider: 'discord' | 'gotify' | 'webhook';
+  url: string;
+  has_token: boolean;
+  on_grab: boolean;
+  on_import: boolean;
+  on_new_issue: boolean;
+  on_error: boolean;
+  enabled: boolean;
+  created_at: string;
+}
 
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';

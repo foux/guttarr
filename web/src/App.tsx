@@ -13,6 +13,9 @@ import { ReadingListsView } from './components/ReadingListsView';
 import { IndexersSettingsView } from './components/IndexersSettingsView';
 import { DownloadClientsSettingsView } from './components/DownloadClientsSettingsView';
 import { ActivityQueueView } from './components/ActivityQueueView';
+import { CalendarView } from './components/CalendarView';
+import { AutomationSettingsView } from './components/AutomationSettingsView';
+import { NotificationsSettingsView } from './components/NotificationsSettingsView';
 import { JobProgressToast } from './components/JobProgressToast';
 
 type Section =
@@ -20,6 +23,7 @@ type Section =
   | 'series-detail'
   | 'add-series'
   | 'import-library'
+  | 'calendar'
   | 'reading-lists'
   | 'activity'
   | 'root-folders'
@@ -27,6 +31,8 @@ type Section =
   | 'file-management'
   | 'indexers'
   | 'download-clients'
+  | 'automation'
+  | 'notifications'
   | 'auth-settings';
 
 export function App() {
@@ -168,6 +174,15 @@ export function App() {
             <li>
               <button
                 type="button"
+                onClick={() => selectSection('calendar')}
+                className={navBtnClass(section === 'calendar')}
+              >
+                <span>Calendar</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
                 onClick={() => selectSection('reading-lists')}
                 className={navBtnClass(section === 'reading-lists')}
               >
@@ -239,6 +254,24 @@ export function App() {
                 className={navBtnClass(section === 'download-clients')}
               >
                 <span>Download Clients</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                onClick={() => selectSection('automation')}
+                className={navBtnClass(section === 'automation')}
+              >
+                <span>Automation &amp; Tasks</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                onClick={() => selectSection('notifications')}
+                className={navBtnClass(section === 'notifications')}
+              >
+                <span>Notifications</span>
               </button>
             </li>
             <li>
@@ -337,6 +370,7 @@ export function App() {
         )}
         {section === 'add-series' && <AddSeriesView onAdded={openSeries} />}
         {section === 'import-library' && <ImportLibraryView onImported={openSeries} />}
+        {section === 'calendar' && <CalendarView onOpenSeries={openSeries} />}
         {section === 'reading-lists' && <ReadingListsView isAdmin={isAdmin} />}
         {section === 'activity' && <ActivityQueueView />}
         {section === 'root-folders' && (
@@ -346,6 +380,8 @@ export function App() {
         {section === 'file-management' && <FileManagementSettingsView isAdmin={isAdmin} />}
         {section === 'indexers' && <IndexersSettingsView isAdmin={isAdmin} />}
         {section === 'download-clients' && <DownloadClientsSettingsView isAdmin={isAdmin} />}
+        {section === 'automation' && <AutomationSettingsView isAdmin={isAdmin} />}
+        {section === 'notifications' && <NotificationsSettingsView isAdmin={isAdmin} />}
         {section === 'auth-settings' && <AuthSettingsView isAdmin={isAdmin} />}
       </main>
       <JobProgressToast />

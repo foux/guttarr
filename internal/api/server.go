@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"io/fs"
 	"net/http"
@@ -9,12 +10,14 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/foux/guttarr/internal/auth"
+	"github.com/foux/guttarr/internal/automation"
 	"github.com/foux/guttarr/internal/downloader"
 	"github.com/foux/guttarr/internal/files"
 	"github.com/foux/guttarr/internal/indexer"
 	"github.com/foux/guttarr/internal/jobs"
 	"github.com/foux/guttarr/internal/library"
 	"github.com/foux/guttarr/internal/metadata"
+	"github.com/foux/guttarr/internal/notify"
 	"github.com/foux/guttarr/internal/rootfolder"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -41,6 +44,8 @@ type Server struct {
 	files       *files.Service
 	indexers    *indexer.Service
 	downloaders *downloader.Service
+	notifier    *notify.Service
+	automation  *automation.Service
 	jobs        *jobs.Tracker
 	version     string
 	publicURL   string
@@ -64,16 +69,25 @@ func NewServer(opts Options) *Server {
 	}
 	jobTracker := jobs.NewTracker()
 
+	libSvc := library.NewService(opts.DB, metaMgr)
+	fileSvc := files.NewService(opts.DB, jobTracker)
+	idxSvc := indexer.NewService(opts.DB, nil)
+	dlSvc := downloader.NewService(opts.DB, nil)
+	notSvc := notify.NewService(opts.DB, nil)
+	autoSvc := automation.NewService(opts.DB, libSvc, fileSvc, idxSvc, dlSvc, notSvc)
+
 	s := &Server{
 		router:      router,
 		db:          opts.DB,
 		auth:        auth.NewService(opts.DB),
 		rootFolders: rootfolder.NewService(opts.DB),
 		metadata:    metaMgr,
-		library:     library.NewService(opts.DB, metaMgr),
-		files:       files.NewService(opts.DB, jobTracker),
-		indexers:    indexer.NewService(opts.DB, nil),
-		downloaders: downloader.NewService(opts.DB, nil),
+		library:     libSvc,
+		files:       fileSvc,
+		indexers:    idxSvc,
+		downloaders: dlSvc,
+		notifier:    notSvc,
+		automation:  autoSvc,
 		jobs:        jobTracker,
 		version:     version,
 		publicURL:   strings.TrimRight(opts.PublicURL, "/"),
@@ -94,12 +108,18 @@ func NewServer(opts Options) *Server {
 	s.registerJobRoutes()
 	s.registerIndexerRoutes()
 	s.registerDownloaderRoutes()
+	s.registerAutomationAndNotificationRoutes()
 
 	if opts.StaticFS != nil {
 		s.mountSPA(opts.StaticFS)
 	}
 
 	return s
+}
+
+// StartScheduler starts the background automation scheduler until ctx is canceled.
+func (s *Server) StartScheduler(ctx context.Context) {
+	s.automation.Start(ctx)
 }
 
 // Handler returns the root HTTP handler.

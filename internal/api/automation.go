@@ -1,0 +1,313 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/foux/guttarr/internal/automation"
+	"github.com/foux/guttarr/internal/notify"
+)
+
+func (s *Server) registerAutomationAndNotificationRoutes() {
+	// --- Calendar ---
+	huma.Register(s.api, huma.Operation{
+		OperationID: "list-calendar",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/calendar",
+		Summary:     "List issue releases in a date range",
+		Tags:        []string{"Calendar"},
+	}, func(ctx context.Context, input *struct {
+		Start string `query:"start" doc:"Start date YYYY-MM-DD"`
+		End   string `query:"end" doc:"End date YYYY-MM-DD"`
+	}) (*struct {
+		Body struct {
+			Items []automation.CalendarItem `json:"items"`
+		}
+	}, error) {
+		if _, err := requireAuth(ctx); err != nil {
+			return nil, err
+		}
+		items, err := s.automation.ListCalendar(ctx, input.Start, input.End)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		res := &struct {
+			Body struct {
+				Items []automation.CalendarItem `json:"items"`
+			}
+		}{}
+		res.Body.Items = items
+		return res, nil
+	})
+
+	// --- Scheduled Tasks ---
+	huma.Register(s.api, huma.Operation{
+		OperationID: "list-tasks",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/automation/tasks",
+		Summary:     "List scheduled automation tasks",
+		Tags:        []string{"Automation"},
+	}, func(ctx context.Context, _ *struct{}) (*struct {
+		Body struct {
+			Items []automation.ScheduledTask `json:"items"`
+		}
+	}, error) {
+		if _, err := requireAuth(ctx); err != nil {
+			return nil, err
+		}
+		items, err := s.automation.ListTasks(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		res := &struct {
+			Body struct {
+				Items []automation.ScheduledTask `json:"items"`
+			}
+		}{}
+		res.Body.Items = items
+		return res, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "update-task",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/automation/tasks/{id}",
+		Summary:     "Update a scheduled task",
+		Tags:        []string{"Automation"},
+	}, func(ctx context.Context, input *struct {
+		ID   string `path:"id"`
+		Body struct {
+			Enabled         bool `json:"enabled"`
+			IntervalMinutes int  `json:"interval_minutes"`
+		}
+	}) (*struct{ Body automation.ScheduledTask }, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		t, err := s.automation.UpdateTask(ctx, input.ID, input.Body.Enabled, input.Body.IntervalMinutes)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, huma.Error404NotFound("task not found")
+			}
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return &struct{ Body automation.ScheduledTask }{Body: *t}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "run-task",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/automation/tasks/{id}/run",
+		Summary:     "Trigger a scheduled task immediately",
+		Tags:        []string{"Automation"},
+	}, func(ctx context.Context, input *struct {
+		ID string `path:"id"`
+	}) (*struct{ Body automation.ScheduledTask }, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		t, err := s.automation.RunTaskNow(ctx, input.ID)
+		if err != nil && t == nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return &struct{ Body automation.ScheduledTask }{Body: *t}, nil
+	})
+
+	// --- Remote Path Mappings ---
+	huma.Register(s.api, huma.Operation{
+		OperationID: "list-path-mappings",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/automation/mappings",
+		Summary:     "List remote path mappings",
+		Tags:        []string{"Automation"},
+	}, func(ctx context.Context, _ *struct{}) (*struct {
+		Body struct {
+			Items []automation.RemotePathMapping `json:"items"`
+		}
+	}, error) {
+		if _, err := requireAuth(ctx); err != nil {
+			return nil, err
+		}
+		items, err := s.automation.ListMappings(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		res := &struct {
+			Body struct {
+				Items []automation.RemotePathMapping `json:"items"`
+			}
+		}{}
+		res.Body.Items = items
+		return res, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID:   "create-path-mapping",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/automation/mappings",
+		DefaultStatus: http.StatusCreated,
+		Summary:       "Create a remote path mapping",
+		Tags:          []string{"Automation"},
+	}, func(ctx context.Context, input *struct {
+		Body struct {
+			ClientID   string `json:"client_id"`
+			RemotePath string `json:"remote_path"`
+			LocalPath  string `json:"local_path"`
+		}
+	}) (*struct{ Body automation.RemotePathMapping }, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		m, err := s.automation.CreateMapping(ctx, input.Body.ClientID, input.Body.RemotePath, input.Body.LocalPath)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return &struct{ Body automation.RemotePathMapping }{Body: *m}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "delete-path-mapping",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/automation/mappings/{id}",
+		Summary:     "Delete a remote path mapping",
+		Tags:        []string{"Automation"},
+	}, func(ctx context.Context, input *struct {
+		ID string `path:"id"`
+	}) (*struct{}, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		if err := s.automation.DeleteMapping(ctx, input.ID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, huma.Error404NotFound("mapping not found")
+			}
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		return nil, nil
+	})
+
+	// --- Notifications ---
+	huma.Register(s.api, huma.Operation{
+		OperationID: "list-notifications",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/notifications",
+		Summary:     "List notification channels",
+		Tags:        []string{"Notifications"},
+	}, func(ctx context.Context, _ *struct{}) (*struct {
+		Body struct {
+			Items []notify.Channel `json:"items"`
+		}
+	}, error) {
+		if _, err := requireAuth(ctx); err != nil {
+			return nil, err
+		}
+		items, err := s.notifier.ListChannels(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		res := &struct {
+			Body struct {
+				Items []notify.Channel `json:"items"`
+			}
+		}{}
+		res.Body.Items = items
+		return res, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID:   "create-notification",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/notifications",
+		DefaultStatus: http.StatusCreated,
+		Summary:       "Create a notification channel",
+		Tags:          []string{"Notifications"},
+	}, func(ctx context.Context, input *struct {
+		Body struct {
+			Name       string `json:"name"`
+			Provider   string `json:"provider"`
+			URL        string `json:"url"`
+			Token      string `json:"token,omitempty" required:"false"`
+			OnGrab     bool   `json:"on_grab" required:"false"`
+			OnImport   bool   `json:"on_import" required:"false"`
+			OnNewIssue bool   `json:"on_new_issue" required:"false"`
+			OnError    bool   `json:"on_error" required:"false"`
+			Enabled    bool   `json:"enabled" required:"false"`
+		}
+	}) (*struct{ Body notify.Channel }, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		ch, err := s.notifier.CreateChannel(ctx, notify.Channel{
+			Name:       input.Body.Name,
+			Provider:   input.Body.Provider,
+			URL:        input.Body.URL,
+			Token:      input.Body.Token,
+			OnGrab:     input.Body.OnGrab,
+			OnImport:   input.Body.OnImport,
+			OnNewIssue: input.Body.OnNewIssue,
+			OnError:    input.Body.OnError,
+			Enabled:    input.Body.Enabled,
+		})
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return &struct{ Body notify.Channel }{Body: *ch}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "delete-notification",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/notifications/{id}",
+		Summary:     "Delete a notification channel",
+		Tags:        []string{"Notifications"},
+	}, func(ctx context.Context, input *struct {
+		ID string `path:"id"`
+	}) (*struct{}, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		if err := s.notifier.DeleteChannel(ctx, input.ID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, huma.Error404NotFound("notification channel not found")
+			}
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		return nil, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "test-notification",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/notifications/{id}/test",
+		Summary:     "Send a test notification to a channel",
+		Tags:        []string{"Notifications"},
+	}, func(ctx context.Context, input *struct {
+		ID string `path:"id"`
+	}) (*struct {
+		Body struct {
+			OK      bool   `json:"ok"`
+			Message string `json:"message"`
+		}
+	}, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		res := &struct {
+			Body struct {
+				OK      bool   `json:"ok"`
+				Message string `json:"message"`
+			}
+		}{}
+		if err := s.notifier.TestChannel(ctx, input.ID); err != nil {
+			res.Body.OK = false
+			res.Body.Message = err.Error()
+			return res, nil
+		}
+		res.Body.OK = true
+		res.Body.Message = "Test notification delivered"
+		return res, nil
+	})
+}

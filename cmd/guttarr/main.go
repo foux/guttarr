@@ -54,6 +54,8 @@ func main() {
 		StaticFS:  staticFS,
 	})
 
+	go srv.StartScheduler(ctx)
+
 	httpServer := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),

@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/foux/guttarr/internal/downloader"
+	"github.com/foux/guttarr/internal/notify"
 )
 
 type DownloadClientsOutput struct {
@@ -168,6 +169,9 @@ func (s *Server) registerDownloaderRoutes() {
 		if err != nil {
 			return nil, huma.Error502BadGateway(err.Error())
 		}
+		go func(title, target string) {
+			_ = s.notifier.Dispatch(context.Background(), notify.EventGrab, "Grabbed Release", title+" sent to "+target+".")
+		}(in.Body.Title, clientName)
 		out := &MessageOutput{}
 		out.Body.OK = true
 		out.Body.Message = "Sent to " + clientName
