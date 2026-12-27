@@ -45,17 +45,18 @@ type Indexer struct {
 
 // Release represents a downloadable candidate returned by Prowlarr or a Torznab/Newznab indexer.
 type Release struct {
-	GUID        string        `json:"guid"`
-	Title       string        `json:"title"`
-	Indexer     string        `json:"indexer"`
-	Protocol    string        `json:"protocol"` // torrent | usenet
-	DownloadURL string        `json:"download_url"`
-	InfoURL     string        `json:"info_url,omitempty"`
-	SizeBytes   int64         `json:"size_bytes"`
-	Seeders     int           `json:"seeders"`
-	Peers       int           `json:"peers"`
-	PublishDate string        `json:"publish_date"`
-	Parsed      ParsedRelease `json:"parsed"`
+	GUID          string        `json:"guid"`
+	Title         string        `json:"title"`
+	Indexer       string        `json:"indexer"`
+	Protocol      string        `json:"protocol"` // torrent | usenet
+	DownloadURL   string        `json:"download_url"`
+	InfoURL       string        `json:"info_url,omitempty"`
+	SizeBytes     int64         `json:"size_bytes"`
+	Seeders       int           `json:"seeders"`
+	Peers         int           `json:"peers"`
+	PublishDate   string        `json:"publish_date"`
+	MatchesTarget bool          `json:"matches_target"`
+	Parsed        ParsedRelease `json:"parsed"`
 }
 
 // Service manages Prowlarr integration, manual indexers, and release searches.
@@ -294,10 +295,18 @@ func (s *Service) DeleteIndexer(ctx context.Context, id string) error {
 }
 
 // SearchReleases searches Prowlarr (if enabled) and all manual enabled Torznab/Newznab indexers.
-func (s *Service) SearchReleases(ctx context.Context, query string) ([]Release, error) {
+// If targetIssue is non-empty, releases matching that issue number receive a strong ranking boost.
+func (s *Service) SearchReleases(ctx context.Context, query string, targetIssue ...string) ([]Release, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return []Release{}, nil
+	}
+	wantNum := ""
+	if len(targetIssue) > 0 {
+		wantNum = strings.ToLower(strings.TrimLeft(strings.TrimSpace(targetIssue[0]), "#0"))
+		if wantNum == "" && strings.TrimSpace(targetIssue[0]) != "" {
+			wantNum = "0"
+		}
 	}
 
 	releases := make([]Release, 0)
@@ -344,6 +353,16 @@ func (s *Service) SearchReleases(ctx context.Context, query string) ([]Release, 
 					seen[key] = true
 					releases = append(releases, r)
 				}
+			}
+		}
+	}
+
+	if wantNum != "" {
+		for i := range releases {
+			parsedNum := strings.ToLower(strings.TrimLeft(strings.TrimSpace(releases[i].Parsed.IssueNumber), "#0"))
+			if parsedNum == wantNum {
+				releases[i].MatchesTarget = true
+				releases[i].Parsed.Score += 100
 			}
 		}
 	}

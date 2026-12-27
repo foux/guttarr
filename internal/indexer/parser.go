@@ -17,9 +17,9 @@ type ParsedRelease struct {
 }
 
 var (
-	reRelSpecial = regexp.MustCompile(`(?i)\b(?:HS|Hors[- .]?S[eé]rie)\s*#?0*(\d+(?:\.\d+)?)?\b`)
-	reRelOmnibus = regexp.MustCompile(`(?i)\b(?:INT|Int[eé]grale|Omnibus|Pack|Complet)\s*#?0*(\d+(?:\.\d+)?)?\b`)
-	reRelNumber  = regexp.MustCompile(`(?i)(?:\bT(?:ome)?\.?\s*|\bVol(?:ume)?\.?\s*|\bv|#)\s*0*(\d+(?:\.\d+)?)\b`)
+	reRelSpecial = regexp.MustCompile(`(?i)\b(?:HS|Hors[- .]?S[eé]rie)\s*#?0*(\d+(?:\.\d{1,2})?)?\b`)
+	reRelOmnibus = regexp.MustCompile(`(?i)\b(?:INT|Int[eé]grale|Omnibus|Pack|Complet)\s*#?0*(\d+(?:\.\d{1,2})?)?\b`)
+	reRelNumber  = regexp.MustCompile(`(?i)(?:\bT(?:ome)?\.?\s*|\bVol(?:ume)?\.?\s*|\bv|#)\s*0*(\d+(?:\.\d{1,2})?)(?:[^\d]|$)`)
 	reRelYear    = regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
 	reRelCBZ     = regexp.MustCompile(`(?i)\bCBZ\b`)
 	reRelCBR     = regexp.MustCompile(`(?i)\bCBR\b`)

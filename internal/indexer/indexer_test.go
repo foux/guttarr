@@ -30,6 +30,12 @@ func TestParseReleaseTitle(t *testing.T) {
 	assert.Equal(t, "special", hs.IssueType)
 	assert.Equal(t, "HS1", hs.IssueNumber)
 	assert.Equal(t, "pdf", hs.Format)
+
+	// Ensure dot-separated year after tome number (e.g. T06.2020) is NOT parsed as decimal "6.2020".
+	scene := indexer.ParseReleaseTitle("Les.vieux.fourneaux.T06.2020.FRENCH.HYBRID.COMIC.CBZ.eBook-TONER")
+	assert.Equal(t, "6", scene.IssueNumber)
+	assert.Equal(t, 2020, scene.Year)
+	assert.Equal(t, "cbz", scene.Format)
 }
 
 func TestProwlarrSyncAndSearchAndTorznab(t *testing.T) {

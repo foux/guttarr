@@ -49,10 +49,23 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
     }
   }
 
+  async function persistProwlarrIfNeeded() {
+    if (!prowlarr) return;
+    const updated = await api.updateProwlarrConfig({
+      enabled: prowlarr.enabled,
+      url: prowlarr.url,
+      api_key: prowlarrKey || undefined,
+      categories: prowlarr.categories,
+    });
+    setProwlarr(updated);
+    setProwlarrKey('');
+  }
+
   async function handleTestProwlarr() {
     setProwlarrMsg(null);
     setProwlarrErr(null);
     try {
+      await persistProwlarrIfNeeded();
       const res = await api.testProwlarr();
       setProwlarrMsg(`Connected: ${res.message}`);
     } catch (err) {
@@ -64,6 +77,7 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
     setProwlarrMsg(null);
     setProwlarrErr(null);
     try {
+      await persistProwlarrIfNeeded();
       const res = await api.syncProwlarr();
       setProwlarrMsg(`Synced ${res.count} enabled indexer(s) from Prowlarr.`);
       await loadAll();

@@ -197,12 +197,13 @@ func (s *Server) registerIndexerRoutes() {
 		Summary:     "Search releases across Prowlarr and enabled Torznab/Newznab indexers",
 		Tags:        []string{"Indexers"},
 	}, func(ctx context.Context, in *struct {
-		Query string `query:"query" minLength:"1"`
+		Query       string `query:"query" minLength:"1"`
+		IssueNumber string `query:"issue_number"`
 	}) (*ReleasesOutput, error) {
 		if _, err := requireAuth(ctx); err != nil {
 			return nil, err
 		}
-		rels, err := s.indexers.SearchReleases(ctx, in.Query)
+		rels, err := s.indexers.SearchReleases(ctx, in.Query, in.IssueNumber)
 		if err != nil {
 			return nil, huma.Error502BadGateway(err.Error())
 		}

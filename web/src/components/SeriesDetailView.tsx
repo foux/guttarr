@@ -16,7 +16,11 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [renamePreview, setRenamePreview] = useState<RenamePreviewItem[] | null>(null);
-  const [searchTarget, setSearchTarget] = useState<{ query: string; issueId?: string } | null>(null);
+  const [searchTarget, setSearchTarget] = useState<{
+    query: string;
+    issueId?: string;
+    issueNumber?: string;
+  } | null>(null);
 
   const loadSeries = useCallback(async () => {
     setLoading(true);
@@ -245,6 +249,7 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                         setSearchTarget({
                           query: `${detail.title} ${iss.number}`,
                           issueId: iss.id,
+                          issueNumber: iss.number,
                         })
                       }
                       className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
@@ -504,6 +509,7 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
           initialQuery={searchTarget.query}
           seriesId={detail.id}
           issueId={searchTarget.issueId}
+          issueNumber={searchTarget.issueNumber}
           onClose={() => setSearchTarget(null)}
           onGrabbed={() => void loadSeries()}
         />

@@ -5,6 +5,7 @@ interface ReleaseSearchModalProps {
   initialQuery: string;
   seriesId?: string;
   issueId?: string;
+  issueNumber?: string;
   onClose: () => void;
   onGrabbed?: () => void;
 }
@@ -13,11 +14,13 @@ export function ReleaseSearchModal({
   initialQuery,
   seriesId,
   issueId,
+  issueNumber,
   onClose,
   onGrabbed,
 }: ReleaseSearchModalProps) {
   const [query, setQuery] = useState(initialQuery);
   const [releases, setReleases] = useState<ReleaseItem[]>([]);
+  const [onlyMatching, setOnlyMatching] = useState(Boolean(issueNumber));
   const [loading, setLoading] = useState(false);
   const [grabbing, setGrabbing] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -28,14 +31,14 @@ export function ReleaseSearchModal({
     setLoading(true);
     setError(null);
     try {
-      const res = await api.searchReleases(q.trim());
+      const res = await api.searchReleases(q.trim(), issueNumber);
       setReleases(res.releases);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Release search failed');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [issueNumber]);
 
   useEffect(() => {
     void runSearch(initialQuery);
@@ -91,13 +94,24 @@ export function ReleaseSearchModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex gap-2">
+        <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-2">
           <input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-white"
+            className="min-w-[180px] flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-white"
           />
+          {issueNumber && (
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-200">
+              <input
+                type="checkbox"
+                checked={onlyMatching}
+                onChange={(e) => setOnlyMatching(e.target.checked)}
+                className="accent-amber-500"
+              />
+              <span>Match #{issueNumber} only</span>
+            </label>
+          )}
           <button
             type="submit"
             disabled={loading}
@@ -121,9 +135,11 @@ export function ReleaseSearchModal({
         <div className="flex-1 overflow-auto rounded-xl border border-zinc-800">
           {loading ? (
             <p className="p-6 text-center text-xs text-zinc-500">Querying indexers…</p>
-          ) : releases.length === 0 ? (
+          ) : (onlyMatching && issueNumber ? releases.filter((r) => r.matches_target) : releases).length === 0 ? (
             <p className="p-6 text-center text-xs text-zinc-500">
-              No releases found. Check Prowlarr / Indexers settings or broaden your query.
+              {onlyMatching && issueNumber && releases.length > 0
+                ? `No exact match for #${issueNumber} (${releases.length} other releases hidden — uncheck "Match #${issueNumber} only" to view all).`
+                : 'No releases found. Check Prowlarr / Indexers settings or broaden your query.'}
             </p>
           ) : (
             <table className="w-full text-left text-xs">
@@ -138,7 +154,7 @@ export function ReleaseSearchModal({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800">
-                {releases.map((r) => {
+                {(onlyMatching && issueNumber ? releases.filter((r) => r.matches_target) : releases).map((r) => {
                   const key = r.guid || `${r.indexer}-${r.title}`;
                   const badges = [
                     r.parsed.issue_number ? `#${r.parsed.issue_number}` : '',

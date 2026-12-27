@@ -244,6 +244,7 @@ export interface ReleaseItem {
   seeders: number;
   peers: number;
   publish_date: string;
+  matches_target: boolean;
   parsed: {
     issue_number: string;
     issue_type: string;
@@ -499,10 +500,11 @@ export const api = {
     }),
   deleteIndexer: (id: string) =>
     request<void>(`/api/v1/indexers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  searchReleases: (query: string) =>
-    request<{ releases: ReleaseItem[] }>(
-      `/api/v1/releases/search?query=${encodeURIComponent(query)}`,
-    ),
+  searchReleases: (query: string, issueNumber?: string) => {
+    const qs = new URLSearchParams({ query });
+    if (issueNumber) qs.set('issue_number', issueNumber);
+    return request<{ releases: ReleaseItem[] }>(`/api/v1/releases/search?${qs.toString()}`);
+  },
   grabRelease: (payload: {
     series_id?: string;
     issue_id?: string;
