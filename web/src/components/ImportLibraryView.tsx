@@ -26,6 +26,7 @@ export function ImportLibraryView({ onImported }: ImportLibraryViewProps) {
   const [searchProvider, setSearchProvider] = useState('all');
   const [searchResults, setSearchResults] = useState<SeriesSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   useEffect(() => {
     api
@@ -76,13 +77,16 @@ export function ImportLibraryView({ onImported }: ImportLibraryViewProps) {
         monitor_strategy: 'all',
       });
       setMatchingFolder(null);
+      setModalError(null);
       setSuccessMsg(
         `Imported "${created.title}" (${created.have_count}/${created.total_count} files matched on disk).`,
       );
       setFolders((prev) => prev.filter((f) => f.folder_name !== folderName));
       return created.id;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Import failed');
+      const msg = err instanceof Error ? err.message : 'Import failed';
+      setError(msg);
+      setModalError(msg);
       return null;
     } finally {
       setImportingFolder(null);
@@ -92,12 +96,12 @@ export function ImportLibraryView({ onImported }: ImportLibraryViewProps) {
   async function runMatchSearch(query: string, provider: string) {
     if (!query.trim()) return;
     setSearching(true);
-    setError(null);
+    setModalError(null);
     try {
       const res = await api.searchMetadata(query.trim(), provider);
       setSearchResults(res.results);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Provider search failed');
+      setModalError(err instanceof Error ? err.message : 'Provider search failed');
     } finally {
       setSearching(false);
     }
@@ -109,6 +113,7 @@ export function ImportLibraryView({ onImported }: ImportLibraryViewProps) {
     setSearchQuery(folder.parsed_title);
     setSearchProvider(defaultProv);
     setSearchResults([]);
+    setModalError(null);
     void runMatchSearch(folder.parsed_title, defaultProv);
   }
 
@@ -289,6 +294,12 @@ export function ImportLibraryView({ onImported }: ImportLibraryViewProps) {
                 {searching ? 'Searching…' : 'Search'}
               </button>
             </form>
+
+            {modalError && (
+              <div role="alert" className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">
+                {modalError}
+              </div>
+            )}
 
             <div className="flex-1 space-y-2 overflow-y-auto pr-1">
               {searchResults.map((r) => (
