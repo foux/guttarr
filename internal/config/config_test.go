@@ -1,0 +1,43 @@
+package config_test
+
+import (
+	"testing"
+
+	"github.com/foux/guttarr/internal/config"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestLoadDefaults(t *testing.T) {
+	t.Setenv("GUTTARR_ADDR", "")
+	t.Setenv("GUTTARR_DATA_DIR", "")
+	t.Setenv("GUTTARR_LOG_LEVEL", "")
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+
+	assert.Equal(t, ":8787", cfg.Addr)
+	assert.Equal(t, "./data", cfg.DataDir)
+	assert.Equal(t, "info", cfg.LogLevel)
+}
+
+func TestLoadFromEnv(t *testing.T) {
+	t.Setenv("GUTTARR_ADDR", "127.0.0.1:9090")
+	t.Setenv("GUTTARR_DATA_DIR", "/tmp/guttarr-test")
+	t.Setenv("GUTTARR_LOG_LEVEL", "debug")
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+
+	assert.Equal(t, "127.0.0.1:9090", cfg.Addr)
+	assert.Equal(t, "/tmp/guttarr-test", cfg.DataDir)
+	assert.Equal(t, "debug", cfg.LogLevel)
+}
+
+func TestLoadInvalidLogLevel(t *testing.T) {
+	t.Setenv("GUTTARR_LOG_LEVEL", "verbose")
+
+	_, err := config.Load()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "log level")
+}

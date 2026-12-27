@@ -1,0 +1,27 @@
+# Binaries & build artifacts
+/bin/
+/guttarr
+*.exe
+*.out
+coverage.txt
+
+# Local data & SQLite databases
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Environment files
+.env
+.env.local
+
+# Frontend
+/web/node_modules/
+/web/dist/*
+!/web/dist/.gitkeep
+
+# Editors & OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

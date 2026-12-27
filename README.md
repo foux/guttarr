@@ -1,0 +1,39 @@
+# Guttarr
+
+A modern `*Arr` manager for **Franco-Belgian BDs, Comics, and Mangas**, built with Go and React.
+
+## Highlights
+
+- **Pluggable Metadata Providers**: Bedetheque, Comic Vine, and extensible multi-provider architecture.
+- **Native BD / Comics / Manga Model**: Root folders (libraries), series, volumes/issues/specials/omnibuses, and reading lists (`.cbl`).
+- **Indexers & Download Clients**: Prowlarr (Torznab/Newznab), qBittorrent, SABnzbd, NZBGet.
+- **Smart File Management**: Configurable naming templates, safe hardlinks, automatic format conversion (`CBR`/`PDF` → `CBZ`), and `ComicInfo.xml` tagging.
+- **Authentication & OIDC**: Built-in local auth (Argon2id), OIDC (PKCE + Discovery), and API keys.
+- **Single Binary & Lightweight Docker Image**: Pure Go backend with embedded React UI and SQLite (WAL mode).
+
+## Development
+
+### Prerequisites
+
+- Go 1.27+
+- Node.js 24+ and `pnpm`
+
+### Running Tests
+
+```bash
+# Backend tests
+go test -race ./...
+
+# Frontend tests
+pnpm --dir web test
+```
+
+### Running Locally
+
+```bash
+# Build frontend
+pnpm --dir web install && pnpm --dir web build
+
+# Run server
+go run ./cmd/guttarr
+```
