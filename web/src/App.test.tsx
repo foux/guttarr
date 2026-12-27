@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 
@@ -106,5 +106,12 @@ describe('App Phase 1', () => {
       expect(screen.getByText('BD Franco-Belge')).toBeInTheDocument();
     });
     expect(screen.getByText('/datas/medias/BDs')).toBeInTheDocument();
+
+    // Verify mobile navigation drawer opens and closes cleanly.
+    const menuBtn = screen.getByRole('button', { name: 'Open navigation menu' });
+    fireEvent.click(menuBtn);
+    expect(screen.getByRole('dialog', { name: 'Navigation menu' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close navigation menu' }));
+    expect(screen.queryByRole('dialog', { name: 'Navigation menu' })).not.toBeInTheDocument();
   });
 });
