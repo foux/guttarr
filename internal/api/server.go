@@ -9,6 +9,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/foux/guttarr/internal/auth"
+	"github.com/foux/guttarr/internal/library"
+	"github.com/foux/guttarr/internal/metadata"
 	"github.com/foux/guttarr/internal/rootfolder"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -16,10 +18,11 @@ import (
 
 // Options configures the HTTP API server.
 type Options struct {
-	DB        *sql.DB
-	Version   string
-	PublicURL string
-	StaticFS  fs.FS
+	DB              *sql.DB
+	Version         string
+	PublicURL       string
+	StaticFS        fs.FS
+	MetadataManager *metadata.Manager
 }
 
 // Server wraps the Chi router and Huma OpenAPI instance.
@@ -29,6 +32,8 @@ type Server struct {
 	db          *sql.DB
 	auth        *auth.Service
 	rootFolders *rootfolder.Service
+	metadata    *metadata.Manager
+	library     *library.Service
 	version     string
 	publicURL   string
 }
@@ -45,11 +50,18 @@ func NewServer(opts Options) *Server {
 		version = "dev"
 	}
 
+	metaMgr := opts.MetadataManager
+	if metaMgr == nil {
+		metaMgr = metadata.NewManager(opts.DB, nil)
+	}
+
 	s := &Server{
 		router:      router,
 		db:          opts.DB,
 		auth:        auth.NewService(opts.DB),
 		rootFolders: rootfolder.NewService(opts.DB),
+		metadata:    metaMgr,
+		library:     library.NewService(opts.DB, metaMgr),
 		version:     version,
 		publicURL:   strings.TrimRight(opts.PublicURL, "/"),
 	}
@@ -62,6 +74,8 @@ func NewServer(opts Options) *Server {
 	s.registerHealthRoutes()
 	s.registerAuthRoutes()
 	s.registerRootFolderRoutes()
+	s.registerProviderRoutes()
+	s.registerLibraryRoutes()
 
 	if opts.StaticFS != nil {
 		s.mountSPA(opts.StaticFS)

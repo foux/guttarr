@@ -62,6 +62,96 @@ export interface RootFolder {
   updated_at: string;
 }
 
+export interface MetadataProviderConfig {
+  id: string;
+  display_name: string;
+  enabled: boolean;
+  base_url: string;
+  has_api_key: boolean;
+  rate_limit_rpm: number;
+  updated_at: string;
+}
+
+export interface SeriesSearchResult {
+  provider: string;
+  external_id: string;
+  external_url: string;
+  title: string;
+  publisher: string;
+  start_year: number;
+  issue_count: number;
+  synopsis: string;
+  cover_url: string;
+  media_type: string;
+}
+
+export interface ExternalID {
+  provider: string;
+  external_id: string;
+  external_url: string;
+}
+
+export interface BookFile {
+  id: string;
+  series_id: string;
+  issue_id?: string;
+  relative_path: string;
+  format: string;
+  size_bytes: number;
+  is_hardlinked: boolean;
+  created_at: string;
+}
+
+export interface Issue {
+  id: string;
+  series_id: string;
+  number: string;
+  sort_order: number;
+  issue_type: 'volume' | 'issue' | 'special' | 'omnibus' | 'oneshot';
+  title: string;
+  release_date: string;
+  isbn: string;
+  writers: string;
+  artists: string;
+  cover_url: string;
+  monitored: boolean;
+  status: 'wanted' | 'downloading' | 'downloaded' | 'unmonitored';
+  file?: BookFile;
+}
+
+export interface Series {
+  id: string;
+  root_folder_id: string;
+  root_folder_name: string;
+  root_folder_path: string;
+  folder_name: string;
+  title: string;
+  sort_title: string;
+  media_type: 'bd' | 'comic' | 'manga';
+  primary_metadata_provider: string;
+  status: 'continuing' | 'ended' | 'hiatus';
+  publisher: string;
+  start_year: number;
+  synopsis: string;
+  cover_url: string;
+  monitored: boolean;
+  have_count: number;
+  total_count: number;
+  external_ids: ExternalID[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SeriesDetail extends Series {
+  issues: Issue[];
+}
+
+export interface ScanResult {
+  series_scanned: number;
+  files_found: number;
+  files_matched: number;
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
@@ -144,6 +234,70 @@ export const api = {
     }),
   deleteRootFolder: (id: string) =>
     request<void>(`/api/v1/root-folders/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // Phase 2: Providers & Library
+  listProviders: () => request<{ providers: MetadataProviderConfig[] }>('/api/v1/providers'),
+  updateProvider: (
+    id: string,
+    payload: { enabled: boolean; base_url?: string; api_key?: string; rate_limit_rpm?: number },
+  ) =>
+    request<MetadataProviderConfig>(`/api/v1/providers/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testProvider: (id: string) =>
+    request<{ ok: boolean; latency_ms: number; message: string }>(
+      `/api/v1/providers/${encodeURIComponent(id)}/test`,
+      { method: 'POST' },
+    ),
+  searchMetadata: (query: string, provider = 'all') =>
+    request<{ results: SeriesSearchResult[] }>(
+      `/api/v1/metadata/search?query=${encodeURIComponent(query)}&provider=${encodeURIComponent(provider)}`,
+    ),
+  listSeries: (params?: { root_folder_id?: string; media_type?: string; query?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.root_folder_id && params.root_folder_id !== 'all') {
+      qs.set('root_folder_id', params.root_folder_id);
+    }
+    if (params?.media_type && params.media_type !== 'all') {
+      qs.set('media_type', params.media_type);
+    }
+    if (params?.query) {
+      qs.set('query', params.query);
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ series: Series[] }>(`/api/v1/series${suffix}`);
+  },
+  addSeries: (payload: {
+    root_folder_id: string;
+    folder_name?: string;
+    provider: string;
+    external_id: string;
+    media_type?: string;
+    monitor_strategy?: string;
+  }) =>
+    request<SeriesDetail>('/api/v1/series', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getSeries: (id: string) => request<SeriesDetail>(`/api/v1/series/${encodeURIComponent(id)}`),
+  setSeriesMonitored: (id: string, monitored: boolean) =>
+    request<SeriesDetail>(`/api/v1/series/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ monitored }),
+    }),
+  deleteSeries: (id: string) =>
+    request<void>(`/api/v1/series/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  refreshSeries: (id: string) =>
+    request<SeriesDetail>(`/api/v1/series/${encodeURIComponent(id)}/refresh`, { method: 'POST' }),
+  scanSeries: (id: string) =>
+    request<ScanResult>(`/api/v1/series/${encodeURIComponent(id)}/scan`, { method: 'POST' }),
+  scanLibrary: () => request<ScanResult>('/api/v1/library/scan', { method: 'POST' }),
+  setIssueMonitored: (id: string, monitored: boolean) =>
+    request<Issue>(`/api/v1/issues/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ monitored }),
+    }),
 };
 
 export function formatBytes(bytes: number): string {

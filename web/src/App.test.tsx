@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 
-describe('App Phase 1', () => {
+describe('App Phase 1 & 2', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -53,7 +53,7 @@ describe('App Phase 1', () => {
     );
   });
 
-  it('renders Root Folders shell when authenticated', async () => {
+  it('renders Library shell with series and supports mobile navigation drawer', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.endsWith('/api/v1/auth/status')) {
@@ -76,19 +76,29 @@ describe('App Phase 1', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.endsWith('/api/v1/root-folders')) {
+      if (url.includes('/api/v1/series')) {
         return new Response(
           JSON.stringify({
-            root_folders: [
+            series: [
               {
-                id: 'rf1',
-                name: 'BD Franco-Belge',
-                path: '/datas/medias/BDs',
+                id: 's1',
+                root_folder_id: 'rf1',
+                root_folder_name: 'BDs tous publics',
+                root_folder_path: '/datas/medias/BDs/Tous-publics',
+                folder_name: 'Blacksad',
+                title: 'Blacksad',
+                sort_title: 'blacksad',
                 media_type: 'bd',
-                default_metadata_provider: 'bedetheque',
-                default_naming_template: '{Series Title} - T{Issue:00}.{Ext}',
-                accessible: true,
-                free_space_bytes: 1099511627776,
+                primary_metadata_provider: 'bedetheque',
+                status: 'continuing',
+                publisher: 'Dargaud',
+                start_year: 2000,
+                synopsis: '',
+                cover_url: '',
+                monitored: true,
+                have_count: 6,
+                total_count: 7,
+                external_ids: [{ provider: 'bedetheque', external_id: '2753', external_url: '' }],
                 created_at: '2026-12-27T00:00:00Z',
                 updated_at: '2026-12-27T00:00:00Z',
               },
@@ -97,17 +107,19 @@ describe('App Phase 1', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
+      if (url.endsWith('/api/v1/root-folders')) {
+        return new Response(JSON.stringify({ root_folders: [] }), { status: 200 });
+      }
       return new Response('{}', { status: 200 });
     });
 
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText('BD Franco-Belge')).toBeInTheDocument();
+      expect(screen.getByText('Blacksad')).toBeInTheDocument();
     });
-    expect(screen.getByText('/datas/medias/BDs')).toBeInTheDocument();
+    expect(screen.getByText('6/7')).toBeInTheDocument();
 
-    // Verify mobile navigation drawer opens and closes cleanly.
     const menuBtn = screen.getByRole('button', { name: 'Open navigation menu' });
     fireEvent.click(menuBtn);
     expect(screen.getByRole('dialog', { name: 'Navigation menu' })).toBeInTheDocument();
