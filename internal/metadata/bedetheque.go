@@ -181,11 +181,17 @@ func (p *BedethequeProvider) loadLetterIndex(ctx context.Context, rawBaseURL, le
 
 func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, externalID string) (*SeriesDetails, error) {
 	baseURL := strings.TrimRight(cfg.BaseURL, "/")
-	seriesURL := fmt.Sprintf("%s/serie-%s-BD-_.html", baseURL, url.PathEscape(externalID))
+	// "__10000" tells Bedetheque to return all albums on a single page instead of paginating at 10.
+	seriesURL := fmt.Sprintf("%s/serie-%s-BD-___10000.html", baseURL, url.PathEscape(externalID))
 
 	doc, err := p.fetchHTML(ctx, seriesURL)
 	if err != nil {
-		return nil, err
+		fallbackURL := fmt.Sprintf("%s/serie-%s-BD-_.html", baseURL, url.PathEscape(externalID))
+		doc, err = p.fetchHTML(ctx, fallbackURL)
+		if err != nil {
+			return nil, err
+		}
+		seriesURL = fallbackURL
 	}
 
 	details := &SeriesDetails{

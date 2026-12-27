@@ -22,7 +22,7 @@ func TestBedethequeSearchAndGetSeries(t *testing.T) {
 			</ul>
 		</body></html>`))
 	})
-	mux.HandleFunc("/serie-186-BD-_.html", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/serie-186-BD-___10000.html", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`<html><body>
 			<section class="bdt-ah bdt-ah--serie">
 				<h1><span class="bdt-ah-type">Série :</span><a href="/serie-186-BD-Alix.html">Alix</a></h1>
