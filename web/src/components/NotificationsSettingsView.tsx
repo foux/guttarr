@@ -8,6 +8,7 @@ interface Props {
 export function NotificationsSettingsView({ isAdmin }: Props) {
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -42,12 +43,25 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
     e.preventDefault();
     setError(null);
     setFeedback(null);
+
+    const trimmedName = name.trim();
+    const trimmedUrl = url.trim();
+    if (!trimmedName) {
+      setError('Channel name is required.');
+      return;
+    }
+    if (!trimmedUrl || (!trimmedUrl.startsWith('http://') && !trimmedUrl.startsWith('https://'))) {
+      setError('Webhook / Server URL must start with http:// or https://.');
+      return;
+    }
+
+    setSaving(true);
     try {
       await api.createNotification({
-        name,
+        name: trimmedName,
         provider,
-        url,
-        token: token || undefined,
+        url: trimmedUrl,
+        token: token.trim() || undefined,
         on_grab: onGrab,
         on_import: onImport,
         on_new_issue: onNewIssue,
@@ -62,6 +76,8 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create channel');
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -123,6 +139,7 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
 
       {showForm && isAdmin && (
         <form
+          noValidate
           onSubmit={(e) => void handleCreate(e)}
           className="space-y-4 rounded-2xl border border-amber-500/40 bg-zinc-900/70 p-5"
         >
@@ -153,8 +170,8 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
             <label className="space-y-1 text-xs text-zinc-400 sm:col-span-2">
               <span>Webhook / Server URL</span>
               <input
-                type="url"
-                required
+                type="text"
+                inputMode="url"
                 placeholder={
                   provider === 'discord'
                     ? 'https://discord.com/api/webhooks/...'
@@ -212,9 +229,10 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
             </button>
             <button
               type="submit"
-              className="cursor-pointer rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
+              disabled={saving}
+              className="cursor-pointer rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
             >
-              Save Channel
+              {saving ? 'Saving…' : 'Save Channel'}
             </button>
           </div>
         </form>
