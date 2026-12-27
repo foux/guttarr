@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/nwaples/rardecode/v2"
 )
 
 // SafeImportFile imports srcPath to dstPath using a hardlink when useHardlink is true
@@ -74,8 +76,11 @@ func ConvertToCBZ(ctx context.Context, srcPath, dstPath string) error {
 
 	switch ext {
 	case ".cbr", ".rar":
-		if err := extractWith7z(ctx, srcPath, tmpDir); err != nil {
-			return err
+		if err := extractWithRAR(ctx, srcPath, tmpDir); err != nil {
+			// Fallback to 7z in case a .cbr is actually a misnamed ZIP/7z archive.
+			if err7z := extractWith7z(ctx, srcPath, tmpDir); err7z != nil {
+				return fmt.Errorf("rar extract failed (%v); 7z fallback failed (%w)", err, err7z)
+			}
 		}
 	case ".pdf":
 		if err := renderPDFPages(ctx, srcPath, tmpDir); err != nil {
@@ -86,6 +91,51 @@ func ConvertToCBZ(ctx context.Context, srcPath, dstPath string) error {
 	}
 
 	return packDirToCBZ(tmpDir, dstPath)
+}
+
+func extractWithRAR(ctx context.Context, srcPath, outDir string) error {
+	rr, err := rardecode.OpenReader(srcPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rr.Close() }()
+
+	cleanOut := filepath.Clean(outDir) + string(os.PathSeparator)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		hdr, err := rr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.IsDir {
+			continue
+		}
+		// Guard against path traversal.
+		target := filepath.Join(outDir, filepath.FromSlash(hdr.Name))
+		if !strings.HasPrefix(filepath.Clean(target), cleanOut) {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+			return err
+		}
+		out, err := os.Create(target)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, rr); err != nil {
+			_ = out.Close()
+			return err
+		}
+		if err := out.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func extractWith7z(ctx context.Context, srcPath, outDir string) error {

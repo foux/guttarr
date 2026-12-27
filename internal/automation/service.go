@@ -398,6 +398,8 @@ func (s *Service) runImportCompleted(ctx context.Context) (string, error) {
 	}
 
 	imported := 0
+	failed := 0
+	var lastErr string
 	for _, item := range queue {
 		if item.Status != "completed" || strings.TrimSpace(item.SavePath) == "" {
 			continue
@@ -433,6 +435,8 @@ func (s *Service) runImportCompleted(ctx context.Context) (string, error) {
 
 		if err := s.importSingleFile(ctx, settings, seriesID, issueID, comicFiles[0]); err != nil {
 			slog.Warn("auto-import failed", "title", item.Title, "error", err)
+			failed++
+			lastErr = err.Error()
 			continue
 		}
 
@@ -448,6 +452,9 @@ func (s *Service) runImportCompleted(ctx context.Context) (string, error) {
 		}
 	}
 
+	if failed > 0 {
+		return fmt.Sprintf("%d imported, %d failed (%s)", imported, failed, lastErr), nil
+	}
 	return fmt.Sprintf("%d imported", imported), nil
 }
 
