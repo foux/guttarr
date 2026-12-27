@@ -160,6 +160,59 @@ export interface DiscoveredFolder {
   detected_comicvine_id?: string;
 }
 
+export interface FileManagementSettings {
+  series_folder_template: string;
+  file_naming_template: string;
+  use_hardlinks: boolean;
+  auto_convert_mode: 'none' | 'cbr_to_cbz' | 'cbr_pdf_to_cbz';
+  embed_comicinfo: boolean;
+  auto_sync_comicinfo: boolean;
+  updated_at: string;
+}
+
+export interface RenamePreviewItem {
+  book_file_id: string;
+  issue_id: string;
+  issue_number: string;
+  current_path: string;
+  new_path: string;
+  format: string;
+  needs_rename: boolean;
+  needs_conversion: boolean;
+  comicinfo_synced: boolean;
+}
+
+export interface BatchOpResult {
+  processed: number;
+  skipped: number;
+  errors?: string[];
+}
+
+export interface ReadingListSummary {
+  id: string;
+  name: string;
+  description: string;
+  total_count: number;
+  owned_count: number;
+  created_at: string;
+}
+
+export interface ReadingListEntry {
+  id: string;
+  position: number;
+  series_name: string;
+  issue_number: string;
+  volume: string;
+  year: number;
+  matched_series_id?: string;
+  matched_issue_id?: string;
+  status: 'owned' | 'wanted' | 'unmatched';
+}
+
+export interface ReadingListDetail extends ReadingListSummary {
+  entries: ReadingListEntry[];
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
@@ -310,6 +363,41 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ monitored }),
     }),
+
+  // Phase 3: File Management, Tagging, Conversion & Reading Lists
+  getFileSettings: () => request<FileManagementSettings>('/api/v1/settings/file-management'),
+  updateFileSettings: (cfg: Omit<FileManagementSettings, 'updated_at'>) =>
+    request<FileManagementSettings>('/api/v1/settings/file-management', {
+      method: 'PUT',
+      body: JSON.stringify(cfg),
+    }),
+  previewSeriesRename: (seriesId: string) =>
+    request<{ items: RenamePreviewItem[] }>(
+      `/api/v1/series/${encodeURIComponent(seriesId)}/rename-preview`,
+    ),
+  applySeriesRename: (seriesId: string) =>
+    request<BatchOpResult>(`/api/v1/series/${encodeURIComponent(seriesId)}/rename`, {
+      method: 'POST',
+    }),
+  syncSeriesMetadata: (seriesId: string) =>
+    request<BatchOpResult>(`/api/v1/series/${encodeURIComponent(seriesId)}/sync-metadata`, {
+      method: 'POST',
+    }),
+  convertSeriesFiles: (seriesId: string) =>
+    request<BatchOpResult>(`/api/v1/series/${encodeURIComponent(seriesId)}/convert`, {
+      method: 'POST',
+    }),
+  listReadingLists: () =>
+    request<{ reading_lists: ReadingListSummary[] }>('/api/v1/reading-lists'),
+  importReadingList: (xml: string, description = '') =>
+    request<ReadingListDetail>('/api/v1/reading-lists/import', {
+      method: 'POST',
+      body: JSON.stringify({ xml, description }),
+    }),
+  getReadingList: (id: string) =>
+    request<ReadingListDetail>(`/api/v1/reading-lists/${encodeURIComponent(id)}`),
+  deleteReadingList: (id: string) =>
+    request<void>(`/api/v1/reading-lists/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };
 
 export function formatBytes(bytes: number): string {

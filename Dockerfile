@@ -18,7 +18,7 @@ COPY --from=web-builder /src/web/dist ./web/dist
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o /out/guttarr ./cmd/guttarr
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata 7zip poppler-utils
 WORKDIR /app
 COPY --from=go-builder /out/guttarr /usr/local/bin/guttarr
 ENV GUTTARR_ADDR=:8787 \

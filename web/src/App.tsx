@@ -8,8 +8,19 @@ import { SeriesDetailView } from './components/SeriesDetailView';
 import { AddSeriesView } from './components/AddSeriesView';
 import { ImportLibraryView } from './components/ImportLibraryView';
 import { ProvidersSettingsView } from './components/ProvidersSettingsView';
+import { FileManagementSettingsView } from './components/FileManagementSettingsView';
+import { ReadingListsView } from './components/ReadingListsView';
 
-type Section = 'library' | 'series-detail' | 'add-series' | 'import-library' | 'root-folders' | 'providers' | 'auth-settings';
+type Section =
+  | 'library'
+  | 'series-detail'
+  | 'add-series'
+  | 'import-library'
+  | 'reading-lists'
+  | 'root-folders'
+  | 'providers'
+  | 'file-management'
+  | 'auth-settings';
 
 export function App() {
   const [status, setStatus] = useState<AuthStatus | null>(null);
@@ -147,9 +158,14 @@ export function App() {
                 </li>
               </>
             )}
-            <li className="flex items-center justify-between rounded-lg px-3 py-2 text-zinc-500 opacity-60">
-              <span>Reading Lists</span>
-              <span className="font-mono text-xs">Phase 3</span>
+            <li>
+              <button
+                type="button"
+                onClick={() => selectSection('reading-lists')}
+                className={navBtnClass(section === 'reading-lists')}
+              >
+                <span>Reading Lists</span>
+              </button>
             </li>
             <li className="flex items-center justify-between rounded-lg px-3 py-2 text-zinc-500 opacity-60">
               <span>Activity &amp; Queue</span>
@@ -184,6 +200,15 @@ export function App() {
                 className={navBtnClass(section === 'providers')}
               >
                 <span>Metadata Providers</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                onClick={() => selectSection('file-management')}
+                className={navBtnClass(section === 'file-management')}
+              >
+                <span>File Management</span>
               </button>
             </li>
             <li>
@@ -282,10 +307,12 @@ export function App() {
         )}
         {section === 'add-series' && <AddSeriesView onAdded={openSeries} />}
         {section === 'import-library' && <ImportLibraryView onImported={openSeries} />}
+        {section === 'reading-lists' && <ReadingListsView isAdmin={isAdmin} />}
         {section === 'root-folders' && (
           <RootFoldersView isAdmin={isAdmin} onCountChange={setRfCount} />
         )}
         {section === 'providers' && <ProvidersSettingsView isAdmin={isAdmin} />}
+        {section === 'file-management' && <FileManagementSettingsView isAdmin={isAdmin} />}
         {section === 'auth-settings' && <AuthSettingsView isAdmin={isAdmin} />}
       </main>
     </div>

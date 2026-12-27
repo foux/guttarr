@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, formatBytes, type SeriesDetail } from '../lib/api';
+import { api, formatBytes, type RenamePreviewItem, type SeriesDetail } from '../lib/api';
 
 interface SeriesDetailViewProps {
   seriesId: string;
@@ -14,6 +14,7 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [renamePreview, setRenamePreview] = useState<RenamePreviewItem[] | null>(null);
 
   const loadSeries = useCallback(async () => {
     setLoading(true);
@@ -77,6 +78,74 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
   async function handleToggleIssue(issueId: string, currentMonitored: boolean) {
     await api.setIssueMonitored(issueId, !currentMonitored);
     await loadSeries();
+  }
+
+  async function handleOpenOrganize() {
+    if (!detail) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.previewSeriesRename(detail.id);
+      setRenamePreview(res.items);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load rename preview');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleApplyRename() {
+    if (!detail) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.applySeriesRename(detail.id);
+      setMessage(`Renamed ${res.processed} file(s), skipped ${res.skipped}.`);
+      const next = await api.previewSeriesRename(detail.id);
+      setRenamePreview(next.items);
+      await loadSeries();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Rename failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSyncMetadata() {
+    if (!detail) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.syncSeriesMetadata(detail.id);
+      setMessage(`Embedded ComicInfo.xml into ${res.processed} CBZ file(s), ${res.skipped} already up to date.`);
+      if (renamePreview) {
+        const next = await api.previewSeriesRename(detail.id);
+        setRenamePreview(next.items);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'ComicInfo.xml sync failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleConvert() {
+    if (!detail) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.convertSeriesFiles(detail.id);
+      setMessage(`Converted ${res.processed} file(s) to CBZ, skipped ${res.skipped}.`);
+      if (renamePreview) {
+        const next = await api.previewSeriesRename(detail.id);
+        setRenamePreview(next.items);
+      }
+      await loadSeries();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Conversion failed');
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handleDelete() {
@@ -239,6 +308,14 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                 </button>
                 <button
                   type="button"
+                  disabled={busy}
+                  onClick={() => void handleOpenOrganize()}
+                  className="cursor-pointer rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
+                >
+                  Organize / Tag
+                </button>
+                <button
+                  type="button"
                   onClick={() => void handleDelete()}
                   className="cursor-pointer rounded-lg border border-red-500/40 px-3 py-1.5 text-xs font-medium text-red-400 hover:bg-red-500/10"
                 >
@@ -306,6 +383,96 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
 
       {/* Specials & Omnibuses (HS / Intégrales) */}
       {extraIssues.length > 0 && renderIssueTable('Specials & Omnibuses (HS / Intégrales)', extraIssues)}
+
+      {/* Organize / Rename / Tag / Convert Modal */}
+      {renamePreview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="flex max-h-[85vh] w-full max-w-4xl flex-col space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-white">
+                  Organize, Convert &amp; Tag — {detail.title}
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Hardlink-safe operations: ComicInfo.xml and CBZ conversion never mutate seeded
+                  inodes in-place.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRenamePreview(null)}
+                className="cursor-pointer text-xs text-zinc-400 hover:text-white"
+              >
+                Close ✕
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConvert()}
+                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
+              >
+                Convert CBR/PDF → CBZ ({renamePreview.filter((x) => x.needs_conversion).length})
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSyncMetadata()}
+                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
+              >
+                Sync ComicInfo.xml ({renamePreview.filter((x) => !x.comicinfo_synced && x.format === 'cbz').length})
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleApplyRename()}
+                className="cursor-pointer rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+              >
+                Apply Rename ({renamePreview.filter((x) => x.needs_rename).length})
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-auto rounded-xl border border-zinc-800">
+              <table className="w-full text-left font-mono text-xs">
+                <thead className="border-b border-zinc-800 bg-zinc-950 text-zinc-400">
+                  <tr>
+                    <th className="px-3 py-2">Current Path</th>
+                    <th className="px-3 py-2">Target Path</th>
+                    <th className="px-3 py-2">Format</th>
+                    <th className="px-3 py-2">ComicInfo</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800">
+                  {renamePreview.map((item) => (
+                    <tr key={item.book_file_id}>
+                      <td className="px-3 py-2 text-zinc-400">{item.current_path}</td>
+                      <td className={`px-3 py-2 ${item.needs_rename ? 'text-emerald-400' : 'text-zinc-500'}`}>
+                        {item.new_path}
+                      </td>
+                      <td className="px-3 py-2 uppercase text-zinc-300">{item.format}</td>
+                      <td className="px-3 py-2">
+                        {item.comicinfo_synced ? (
+                          <span className="text-emerald-400">Synced ✓</span>
+                        ) : item.format === 'cbz' ? (
+                          <span className="text-amber-400">Out of date</span>
+                        ) : (
+                          <span className="text-zinc-500">Needs CBZ</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

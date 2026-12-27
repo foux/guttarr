@@ -1,0 +1,272 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { api, type FileManagementSettings } from '../lib/api';
+
+interface FileManagementSettingsViewProps {
+  isAdmin: boolean;
+}
+
+function previewFolder(tpl: string) {
+  return tpl
+    .replaceAll('{Series Title}', 'Aldébaran')
+    .replaceAll('{Year}', '1994')
+    .replaceAll('{Publisher}', 'Dargaud');
+}
+
+function previewFile(tpl: string, series: string, num: number, title: string, year: number) {
+  return tpl
+    .replaceAll('{Series Title}', series)
+    .replaceAll('{Publisher}', 'Dargaud')
+    .replaceAll('{Issue:000}', String(num).padStart(3, '0'))
+    .replaceAll('{Issue:00}', String(num).padStart(2, '0'))
+    .replaceAll('{Issue}', String(num))
+    .replaceAll('{Issue Title}', title)
+    .replaceAll('{Year}', String(year))
+    .replaceAll('{Ext}', 'cbz');
+}
+
+export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsViewProps) {
+  const [cfg, setCfg] = useState<FileManagementSettings | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api.getFileSettings();
+      setCfg(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load settings');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function handleSave(e: FormEvent) {
+    e.preventDefault();
+    if (!cfg) return;
+    setSaving(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const updated = await api.updateFileSettings({
+        series_folder_template: cfg.series_folder_template,
+        file_naming_template: cfg.file_naming_template,
+        use_hardlinks: cfg.use_hardlinks,
+        auto_convert_mode: cfg.auto_convert_mode,
+        embed_comicinfo: cfg.embed_comicinfo,
+        auto_sync_comicinfo: cfg.auto_sync_comicinfo,
+      });
+      setCfg(updated);
+      setMessage('File management settings saved.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save settings');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!cfg) return <p className="text-sm text-zinc-500">Loading file management settings…</p>;
+
+  return (
+    <form onSubmit={handleSave} className="max-w-4xl space-y-6">
+      <div>
+        <h1 className="text-xl font-bold tracking-tight text-white">
+          File Management, Naming &amp; Conversion
+        </h1>
+        <p className="mt-1 text-xs text-zinc-400">
+          Configure series folder naming, issue file naming, safe hardlinks, CBR/PDF conversion, and
+          ComicInfo.xml metadata embedding.
+        </p>
+      </div>
+
+      {/* Category 1: Series Folder Naming */}
+      <div className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
+        <div>
+          <h2 className="text-sm font-semibold text-white">Series Folder Naming</h2>
+          <p className="text-xs text-zinc-400">
+            Template used when creating or organizing a series directory inside a Root Folder.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 text-xs">
+          {['{Series Title}', '{Year}', '{Publisher}'].map((tok) => (
+            <button
+              key={tok}
+              type="button"
+              disabled={!isAdmin}
+              onClick={() =>
+                setCfg({
+                  ...cfg,
+                  series_folder_template: `${cfg.series_folder_template} ${tok}`.trim(),
+                })
+              }
+              className="cursor-pointer rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 font-mono text-zinc-200 hover:bg-zinc-700"
+            >
+              {tok}
+            </button>
+          ))}
+        </div>
+
+        <input
+          type="text"
+          disabled={!isAdmin}
+          value={cfg.series_folder_template}
+          onChange={(e) => setCfg({ ...cfg, series_folder_template: e.target.value })}
+          className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-white"
+        />
+
+        <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 text-xs">
+          <span className="text-zinc-500">Preview: </span>
+          <code className="font-mono text-emerald-400">
+            /datas/medias/BDs/Tous-publics/{previewFolder(cfg.series_folder_template)}
+          </code>
+        </div>
+      </div>
+
+      {/* Category 2: Issue / Volume File Naming */}
+      <div className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
+        <div>
+          <h2 className="text-sm font-semibold text-white">Issue / Volume File Naming</h2>
+          <p className="text-xs text-zinc-400">
+            Default template for book files (can be overridden per Root Folder).
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 text-xs">
+          {['{Series Title}', '{Year}', 'T{Issue:00}', '#{Issue:000}', '{Issue Title}', '{Ext}'].map(
+            (tok) => (
+              <button
+                key={tok}
+                type="button"
+                disabled={!isAdmin}
+                onClick={() =>
+                  setCfg({
+                    ...cfg,
+                    file_naming_template: `${cfg.file_naming_template} ${tok}`.trim(),
+                  })
+                }
+                className="cursor-pointer rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 font-mono text-zinc-200 hover:bg-zinc-700"
+              >
+                {tok}
+              </button>
+            ),
+          )}
+        </div>
+
+        <input
+          type="text"
+          disabled={!isAdmin}
+          value={cfg.file_naming_template}
+          onChange={(e) => setCfg({ ...cfg, file_naming_template: e.target.value })}
+          className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-white"
+        />
+
+        <div className="space-y-1 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 font-mono text-xs">
+          <div className="text-emerald-400">
+            BD: {previewFile(cfg.file_naming_template, 'Aldébaran', 1, 'La catastrophe', 1994)}
+          </div>
+          <div className="text-zinc-400">
+            Comic: {previewFile(cfg.file_naming_template, 'Saga', 1, 'Chapter One', 2012)}
+          </div>
+        </div>
+      </div>
+
+      {/* Hardlinks, Conversion & ComicInfo.xml */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 text-xs">
+          <h2 className="text-sm font-semibold text-white">Hardlinks &amp; Archive Conversion</h2>
+          <label className="flex cursor-pointer items-start gap-2.5">
+            <input
+              type="checkbox"
+              disabled={!isAdmin}
+              checked={cfg.use_hardlinks}
+              onChange={(e) => setCfg({ ...cfg, use_hardlinks: e.target.checked })}
+              className="mt-0.5 accent-amber-500"
+            />
+            <span>
+              <strong className="block text-zinc-200">Use Hardlinks when possible</strong>
+              <span className="text-zinc-400">
+                Zero-copy imports for torrent seeds. Embedding ComicInfo.xml or converting always
+                writes atomically to a new inode so seeded files are never mutated.
+              </span>
+            </span>
+          </label>
+          <div className="space-y-1">
+            <label className="block font-medium text-zinc-400">Automatic Format Conversion</label>
+            <select
+              disabled={!isAdmin}
+              value={cfg.auto_convert_mode}
+              onChange={(e) =>
+                setCfg({
+                  ...cfg,
+                  auto_convert_mode: e.target.value as FileManagementSettings['auto_convert_mode'],
+                })
+              }
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white"
+            >
+              <option value="cbr_pdf_to_cbz">Convert CBR &amp; PDF → CBZ</option>
+              <option value="cbr_to_cbz">Convert CBR → CBZ only</option>
+              <option value="none">Disabled (keep original format)</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 text-xs">
+          <h2 className="text-sm font-semibold text-white">ComicInfo.xml (ComicRack) Tagging</h2>
+          <label className="flex cursor-pointer items-start gap-2.5">
+            <input
+              type="checkbox"
+              disabled={!isAdmin}
+              checked={cfg.embed_comicinfo}
+              onChange={(e) => setCfg({ ...cfg, embed_comicinfo: e.target.checked })}
+              className="mt-0.5 accent-amber-500"
+            />
+            <span>
+              <strong className="block text-zinc-200">Embed ComicInfo.xml in CBZ archives</strong>
+              <span className="text-zinc-400">
+                Writes Series, Number, Title, Release Date, Publisher, Authors &amp; ISBN for Komga
+                and Kavita.
+              </span>
+            </span>
+          </label>
+          <label className="flex cursor-pointer items-start gap-2.5">
+            <input
+              type="checkbox"
+              disabled={!isAdmin}
+              checked={cfg.auto_sync_comicinfo}
+              onChange={(e) => setCfg({ ...cfg, auto_sync_comicinfo: e.target.checked })}
+              className="mt-0.5 accent-amber-500"
+            />
+            <span>
+              <strong className="block text-zinc-200">Track metadata hash for selective re-sync</strong>
+              <span className="text-zinc-400">
+                Only re-writes CBZ files whose embedded metadata is out of date.
+              </span>
+            </span>
+          </label>
+        </div>
+      </div>
+
+      {message && <p className="text-xs font-medium text-emerald-400">{message}</p>}
+      {error && (
+        <p role="alert" className="text-xs font-medium text-red-400">
+          {error}
+        </p>
+      )}
+
+      {isAdmin && (
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={saving}
+            className="cursor-pointer rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+          >
+            {saving ? 'Saving…' : 'Save File Management Settings'}
+          </button>
+        </div>
+      )}
+    </form>
+  );
+}

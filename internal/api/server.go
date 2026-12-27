@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/foux/guttarr/internal/auth"
+	"github.com/foux/guttarr/internal/files"
 	"github.com/foux/guttarr/internal/library"
 	"github.com/foux/guttarr/internal/metadata"
 	"github.com/foux/guttarr/internal/rootfolder"
@@ -34,6 +35,7 @@ type Server struct {
 	rootFolders *rootfolder.Service
 	metadata    *metadata.Manager
 	library     *library.Service
+	files       *files.Service
 	version     string
 	publicURL   string
 }
@@ -62,6 +64,7 @@ func NewServer(opts Options) *Server {
 		rootFolders: rootfolder.NewService(opts.DB),
 		metadata:    metaMgr,
 		library:     library.NewService(opts.DB, metaMgr),
+		files:       files.NewService(opts.DB),
 		version:     version,
 		publicURL:   strings.TrimRight(opts.PublicURL, "/"),
 	}
@@ -76,6 +79,8 @@ func NewServer(opts Options) *Server {
 	s.registerRootFolderRoutes()
 	s.registerProviderRoutes()
 	s.registerLibraryRoutes()
+	s.registerFileRoutes()
+	s.registerReadingListRoutes()
 
 	if opts.StaticFS != nil {
 		s.mountSPA(opts.StaticFS)
