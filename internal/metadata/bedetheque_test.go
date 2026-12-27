@@ -36,7 +36,7 @@ func TestBedethequeSearchAndGetSeries(t *testing.T) {
 				<dd><span itemprop="publisher">Casterman</span></dd>
 				<dd><span itemprop="isbn">2203312017</span></dd>
 			</dl>
-			<a itemprop="url" href="https://www.bedetheque.com/BD-Alix-Tome-2-Le-sphinx-d-or-27142.html"><span itemprop="name">2<span class="bdt-numa"></span>. Le sphinx d'or</span></a>
+			<a itemprop="url" href="https://www.bedetheque.com/BD-Alix-Tome-2-Le-sphinx-d-or-27142.html"><span itemprop="name">2<span class="bdt-numa">'</span>. Le sphinx d'or</span></a>
 			<a itemprop="url" href="https://www.bedetheque.com/BD-Alix-HS1-Guide-27143.html"><span itemprop="name">HS1<span class="bdt-numa"></span>. Hors-série</span></a>
 			<a itemprop="url" href="https://www.bedetheque.com/BD-Alix-Rom01-27144.html"><span itemprop="name">Rom01<span class="bdt-numa"></span>. Alix l'intrépide</span></a>
 			<a itemprop="url" href="https://www.bedetheque.com/BD-Alix-HS2007-27145.html"><span itemprop="name">HS2007 TL<span class="bdt-numa"></span>. Les Expéditions d'Alix</span></a>
@@ -82,6 +82,9 @@ func TestBedethequeSearchAndGetSeries(t *testing.T) {
 	assert.Equal(t, "2203312017", details.Issues[0].ISBN)
 	assert.Equal(t, "Jacques Martin", details.Issues[0].Writers)
 	assert.Equal(t, "Casterman", details.Publisher)
+
+	assert.Equal(t, "volume", details.Issues[1].IssueType)
+	assert.Equal(t, "2", details.Issues[1].Number)
 
 	// Verify specials (HS1, Rom01, HS2007 TL) and omnibus (INT en Cof) are classified outside main volumes.
 	byNum := map[string]string{}

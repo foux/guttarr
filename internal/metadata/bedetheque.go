@@ -451,7 +451,7 @@ var rePureNumericIssue = regexp.MustCompile(`^\d+(?:\.\d+)?$`)
 
 func splitBedethequeTitle(raw string) (num, title string) {
 	if idx := strings.Index(raw, "."); idx > 0 && idx <= 18 {
-		num = strings.TrimSpace(raw[:idx])
+		num = strings.TrimRight(strings.TrimSpace(raw[:idx]), " '\u2019\"")
 		title = strings.TrimSpace(raw[idx+1:])
 		return num, title
 	}
