@@ -268,14 +268,14 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 			case itemprop == "isbn" && currentIssue != nil && currentIssue.ISBN == "":
 				currentIssue.ISBN = cleanWhitespace(nodeText(n))
 			case itemprop == "author" && currentIssue != nil:
-				if w := cleanWhitespace(nodeText(n)); w != "" && !strings.Contains(currentIssue.Writers, w) {
+				if w := cleanWhitespace(nodeText(n)); w != "" && !strings.HasPrefix(w, "<") && !strings.Contains(currentIssue.Writers, w) {
 					if currentIssue.Writers != "" {
 						currentIssue.Writers += ", "
 					}
 					currentIssue.Writers += w
 				}
 			case itemprop == "illustrator" && currentIssue != nil:
-				if a := cleanWhitespace(nodeText(n)); a != "" && !strings.Contains(currentIssue.Artists, a) {
+				if a := cleanWhitespace(nodeText(n)); a != "" && !strings.HasPrefix(a, "<") && !strings.Contains(currentIssue.Artists, a) {
 					if currentIssue.Artists != "" {
 						currentIssue.Artists += ", "
 					}

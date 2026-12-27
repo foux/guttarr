@@ -10,6 +10,7 @@ import { ImportLibraryView } from './components/ImportLibraryView';
 import { ProvidersSettingsView } from './components/ProvidersSettingsView';
 import { FileManagementSettingsView } from './components/FileManagementSettingsView';
 import { ReadingListsView } from './components/ReadingListsView';
+import { JobProgressToast } from './components/JobProgressToast';
 
 type Section =
   | 'library'
@@ -315,6 +316,7 @@ export function App() {
         {section === 'file-management' && <FileManagementSettingsView isAdmin={isAdmin} />}
         {section === 'auth-settings' && <AuthSettingsView isAdmin={isAdmin} />}
       </main>
+      <JobProgressToast />
     </div>
   );
 }

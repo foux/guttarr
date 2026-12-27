@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/foux/guttarr/internal/jobs"
 )
 
 var ErrNotFound = errors.New("not found")
@@ -46,12 +48,17 @@ type BatchOpResult struct {
 
 // Service manages file operations, settings, ComicInfo.xml syncing, conversion, and CBL lists.
 type Service struct {
-	db *sql.DB
+	db      *sql.DB
+	tracker *jobs.Tracker
 }
 
 // NewService creates a new file management service.
-func NewService(db *sql.DB) *Service {
-	return &Service{db: db}
+func NewService(db *sql.DB, tracker ...*jobs.Tracker) *Service {
+	var t *jobs.Tracker
+	if len(tracker) > 0 {
+		t = tracker[0]
+	}
+	return &Service{db: db, tracker: t}
 }
 
 // GetSettings returns the global file management configuration.
@@ -258,7 +265,18 @@ func (s *Service) SyncSeriesMetadata(ctx context.Context, seriesID string) (*Bat
 	res := &BatchOpResult{}
 	now := time.Now().UTC()
 
-	for _, r := range items {
+	var jobID string
+	if s.tracker != nil {
+		jobID = s.tracker.Start("sync-metadata", "Sync ComicInfo.xml — "+sc.title, len(items))
+		defer func() {
+			s.tracker.Finish(jobID, fmt.Sprintf("%d synced, %d skipped", res.Processed, res.Skipped), len(res.Errors) > 0 && res.Processed == 0)
+		}()
+	}
+
+	for idx, r := range items {
+		if s.tracker != nil {
+			s.tracker.Advance(jobID, idx, r.relativePath)
+		}
 		if r.format != "cbz" {
 			res.Skipped++
 			continue
@@ -283,6 +301,9 @@ func (s *Service) SyncSeriesMetadata(ctx context.Context, seriesID string) (*Bat
 			continue
 		}
 		res.Processed++
+		if s.tracker != nil {
+			s.tracker.Advance(jobID, idx+1, r.relativePath)
+		}
 	}
 	return res, nil
 }
@@ -301,7 +322,18 @@ func (s *Service) ConvertSeriesFiles(ctx context.Context, seriesID string) (*Bat
 	seriesDir := filepath.Join(sc.rootFolderPath, sc.folderName)
 	res := &BatchOpResult{}
 
-	for _, r := range items {
+	var jobID string
+	if s.tracker != nil {
+		jobID = s.tracker.Start("convert-cbz", "Convert to CBZ — "+sc.title, len(items))
+		defer func() {
+			s.tracker.Finish(jobID, fmt.Sprintf("%d converted, %d skipped", res.Processed, res.Skipped), len(res.Errors) > 0 && res.Processed == 0)
+		}()
+	}
+
+	for idx, r := range items {
+		if s.tracker != nil {
+			s.tracker.Advance(jobID, idx, r.relativePath)
+		}
 		shouldConvert := r.format == "cbr" || (r.format == "pdf" && settings.AutoConvertMode == "cbr_pdf_to_cbz")
 		if !shouldConvert {
 			res.Skipped++

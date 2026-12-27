@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/foux/guttarr/internal/auth"
 	"github.com/foux/guttarr/internal/files"
+	"github.com/foux/guttarr/internal/jobs"
 	"github.com/foux/guttarr/internal/library"
 	"github.com/foux/guttarr/internal/metadata"
 	"github.com/foux/guttarr/internal/rootfolder"
@@ -36,6 +37,7 @@ type Server struct {
 	metadata    *metadata.Manager
 	library     *library.Service
 	files       *files.Service
+	jobs        *jobs.Tracker
 	version     string
 	publicURL   string
 }
@@ -56,6 +58,7 @@ func NewServer(opts Options) *Server {
 	if metaMgr == nil {
 		metaMgr = metadata.NewManager(opts.DB, nil)
 	}
+	jobTracker := jobs.NewTracker()
 
 	s := &Server{
 		router:      router,
@@ -64,7 +67,8 @@ func NewServer(opts Options) *Server {
 		rootFolders: rootfolder.NewService(opts.DB),
 		metadata:    metaMgr,
 		library:     library.NewService(opts.DB, metaMgr),
-		files:       files.NewService(opts.DB),
+		files:       files.NewService(opts.DB, jobTracker),
+		jobs:        jobTracker,
 		version:     version,
 		publicURL:   strings.TrimRight(opts.PublicURL, "/"),
 	}
@@ -81,6 +85,7 @@ func NewServer(opts Options) *Server {
 	s.registerLibraryRoutes()
 	s.registerFileRoutes()
 	s.registerReadingListRoutes()
+	s.registerJobRoutes()
 
 	if opts.StaticFS != nil {
 		s.mountSPA(opts.StaticFS)
