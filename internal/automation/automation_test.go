@@ -113,7 +113,7 @@ func TestCalendarRemotePathMappingAndAutoImport(t *testing.T) {
 
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO download_history (id, series_id, issue_id, release_title, indexer_name, protocol, client_id, status, created_at)
-		VALUES ('dh-1', 'ser-1', 'iss-45', 'Alix.T45.Le.secret.de.Cesar.CBZ', 'YGG', 'torrent', ?, 'grabbed', ?)`,
+		VALUES ('dh-1', 'ser-1', 'iss-45', 'Alix.T45.Le.secret.de.Cesar.CBZ-SHARIF', 'YGG', 'torrent', ?, 'grabbed', ?)`,
 		client.ID, now,
 	)
 	require.NoError(t, err)

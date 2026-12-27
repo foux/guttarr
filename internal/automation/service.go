@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/foux/guttarr/internal/downloader"
 	"github.com/foux/guttarr/internal/files"
@@ -19,6 +20,9 @@ import (
 	"github.com/foux/guttarr/internal/library"
 	"github.com/foux/guttarr/internal/notify"
 	"github.com/google/uuid"
+	"golang.org/x/text/runes"
+	"golang.org/x/text/transform"
+	"golang.org/x/text/unicode/norm"
 )
 
 // CalendarItem represents a single issue release on the calendar.
@@ -420,6 +424,13 @@ func (s *Service) runImportCompleted(ctx context.Context) (string, error) {
 			continue
 		}
 
+		// Skip if this issue already has a file in the library.
+		var hasFile int
+		_ = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM book_files WHERE issue_id = ?", issueID).Scan(&hasFile)
+		if hasFile > 0 {
+			continue
+		}
+
 		if err := s.importSingleFile(ctx, settings, seriesID, issueID, comicFiles[0]); err != nil {
 			slog.Warn("auto-import failed", "title", item.Title, "error", err)
 			continue
@@ -441,22 +452,34 @@ func (s *Service) runImportCompleted(ctx context.Context) (string, error) {
 }
 
 func (s *Service) matchDownloadTarget(ctx context.Context, releaseTitle string) (seriesID, issueID string) {
-	// 1. Exact match in download_history for grabbed releases.
-	var sID, iID sql.NullString
-	err := s.db.QueryRowContext(ctx, `
-		SELECT series_id, issue_id FROM download_history
-		WHERE LOWER(release_title) = LOWER(?) AND status = 'grabbed' AND series_id IS NOT NULL AND issue_id IS NOT NULL
-		ORDER BY created_at DESC LIMIT 1`, releaseTitle).Scan(&sID, &iID)
-	if err == nil && sID.Valid && iID.Valid {
-		return sID.String, iID.String
+	normTitle := normalizeForMatch(releaseTitle)
+
+	// 1. Match in download_history for grabbed releases (exact or normalized prefix/contains,
+	// since torrent names often omit the indexer's release-group suffix like "-SHARIF").
+	hRows, err := s.db.QueryContext(ctx, `
+		SELECT series_id, issue_id, release_title FROM download_history
+		WHERE status = 'grabbed' AND series_id IS NOT NULL AND issue_id IS NOT NULL
+		ORDER BY created_at DESC LIMIT 50`)
+	if err == nil {
+		defer func() { _ = hRows.Close() }()
+		for hRows.Next() {
+			var sID, iID, histTitle string
+			if err := hRows.Scan(&sID, &iID, &histTitle); err != nil {
+				continue
+			}
+			normHist := normalizeForMatch(histTitle)
+			if normHist != "" && normTitle != "" &&
+				(normHist == normTitle || strings.Contains(normHist, normTitle) || strings.Contains(normTitle, normHist)) {
+				return sID, iID
+			}
+		}
 	}
 
-	// 2. Fallback: parse issue number and match against series title.
+	// 2. Fallback: parse issue number and match against normalized series title (handles dots, underscores, accents).
 	parsed := indexer.ParseReleaseTitle(releaseTitle)
 	if parsed.IssueNumber == "" {
 		return "", ""
 	}
-	lowerTitle := strings.ToLower(releaseTitle)
 	rows, err := s.db.QueryContext(ctx, "SELECT id, title FROM series")
 	if err != nil {
 		return "", ""
@@ -467,7 +490,8 @@ func (s *Service) matchDownloadTarget(ctx context.Context, releaseTitle string) 
 		if err := rows.Scan(&id, &title); err != nil {
 			continue
 		}
-		if title != "" && strings.Contains(lowerTitle, strings.ToLower(title)) {
+		normSeries := normalizeForMatch(title)
+		if normSeries != "" && strings.Contains(normTitle, normSeries) {
 			var matchedIssue string
 			if err := s.db.QueryRowContext(ctx, `
 				SELECT id FROM issues WHERE series_id = ? AND number = ? LIMIT 1`,
@@ -478,6 +502,26 @@ func (s *Service) matchDownloadTarget(ctx context.Context, releaseTitle string) 
 		}
 	}
 	return "", ""
+}
+
+func normalizeForMatch(s string) string {
+	t := transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
+	folded, _, err := transform.String(t, s)
+	if err != nil {
+		folded = s
+	}
+	var b strings.Builder
+	lastSpace := true
+	for _, r := range strings.ToLower(folded) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			lastSpace = false
+		} else if !lastSpace {
+			b.WriteByte(' ')
+			lastSpace = true
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func (s *Service) importSingleFile(ctx context.Context, settings *files.FileManagementSettings, seriesID, issueID, srcPath string) error {
