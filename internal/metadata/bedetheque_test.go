@@ -30,6 +30,12 @@ func TestBedethequeSearchAndGetSeries(t *testing.T) {
 			</section>
 			<a class="bdt-img bdt-ecov"><img src="/media/Couvertures/alix1.jpg" /></a>
 			<a itemprop="url" href="https://www.bedetheque.com/BD-Alix-Tome-1-Alix-l-intrepide-27141.html"><span itemprop="name">1<span class="bdt-numa"></span>. Alix l'intrépide</span></a>
+			<dl class="bdt-sheet bdt-sheet--compact">
+				<dd><span itemprop="author">Jacques Martin</span></dd>
+				<dd><meta itemprop="datePublished" content="1956-01-01" /></dd>
+				<dd><span itemprop="publisher">Casterman</span></dd>
+				<dd><span itemprop="isbn">2203312017</span></dd>
+			</dl>
 			<a itemprop="url" href="https://www.bedetheque.com/BD-Alix-Tome-2-Le-sphinx-d-or-27142.html"><span itemprop="name">2<span class="bdt-numa"></span>. Le sphinx d'or</span></a>
 			<a itemprop="url" href="https://www.bedetheque.com/BD-Alix-HS1-Guide-27143.html"><span itemprop="name">HS1<span class="bdt-numa"></span>. Hors-série</span></a>
 		</body></html>`))
@@ -69,6 +75,10 @@ func TestBedethequeSearchAndGetSeries(t *testing.T) {
 	assert.Equal(t, "volume", details.Issues[0].IssueType)
 	assert.Equal(t, "1", details.Issues[0].Number)
 	assert.Equal(t, "Alix l'intrépide", details.Issues[0].Title)
+	assert.Equal(t, "1956-01-01", details.Issues[0].ReleaseDate)
+	assert.Equal(t, "2203312017", details.Issues[0].ISBN)
+	assert.Equal(t, "Jacques Martin", details.Issues[0].Writers)
+	assert.Equal(t, "Casterman", details.Publisher)
 
 	assert.Equal(t, "special", details.Issues[2].IssueType)
 	assert.Equal(t, "HS1", details.Issues[2].Number)

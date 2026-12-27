@@ -240,7 +240,7 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 		       s.media_type, s.primary_metadata_provider, s.status, s.publisher, s.start_year,
 		       s.synopsis, s.cover_url, s.monitored, s.created_at, s.updated_at,
 		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id AND i.status = 'downloaded') AS have_count,
-		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id) AS total_count
+		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id AND (i.monitored = 1 OR i.status = 'downloaded')) AS total_count
 		FROM series s
 		JOIN root_folders rf ON rf.id = s.root_folder_id
 		WHERE 1=1`
@@ -377,7 +377,9 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 		if iss.Status == "downloaded" {
 			detail.HaveCount++
 		}
-		detail.TotalCount++
+		if iss.Monitored || iss.Status == "downloaded" {
+			detail.TotalCount++
+		}
 		detail.Issues = append(detail.Issues, iss)
 	}
 

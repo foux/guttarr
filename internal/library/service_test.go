@@ -99,18 +99,20 @@ func TestAddSeriesScanDiskAndRefresh(t *testing.T) {
 	assert.Equal(t, "unmonitored", toggled.Status)
 
 	// Simulate a new volume released upstream and RefreshSeries.
+	// Note: T02 was unmonitored above, so monitored-or-downloaded total is 3 (T01, HS1, T03).
 	stub.details.Issues = append(stub.details.Issues, metadata.IssueMetadata{
 		ExternalID: "1004", Number: "3", SortOrder: 3, IssueType: "volume", Title: "Âme Rouge",
 	})
 	refreshed, err := libSvc.RefreshSeries(ctx, detail.ID)
 	require.NoError(t, err)
-	assert.Equal(t, 4, refreshed.TotalCount)
+	assert.Len(t, refreshed.Issues, 4)
+	assert.Equal(t, 3, refreshed.TotalCount)
 	assert.Equal(t, 2, refreshed.HaveCount) // Existing matched files preserved!
 
-	// ListSeries returns summary counts.
+	// ListSeries returns summary counts (monitored or downloaded only).
 	list, err := libSvc.ListSeries(ctx, library.ListFilter{RootFolderID: rf.ID})
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, 2, list[0].HaveCount)
-	assert.Equal(t, 4, list[0].TotalCount)
+	assert.Equal(t, 3, list[0].TotalCount)
 }

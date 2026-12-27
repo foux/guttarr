@@ -199,11 +199,13 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 
 	seenAlbums := make(map[string]bool)
 	idx := 0
+	var currentIssue *IssueMetadata
 
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
 		if n.Type == html.ElementNode {
 			class := getAttr(n, "class")
+			itemprop := getAttr(n, "itemprop")
 			switch {
 			case n.Data == "h1" && details.Title == "":
 				raw := cleanWhitespace(nodeText(n))
@@ -227,7 +229,7 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 				}
 			case n.Data == "p" && details.Synopsis == "" && (hasClass(class, "serie-synopsis") || hasClass(class, "synopsis")):
 				details.Synopsis = cleanWhitespace(nodeText(n))
-			case n.Data == "a" && getAttr(n, "itemprop") == "url":
+			case n.Data == "a" && itemprop == "url":
 				href := getAttr(n, "href")
 				rawName := cleanWhitespace(nodeText(n))
 				if rawName != "" && strings.Contains(href, "/BD-") {
@@ -246,8 +248,39 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 							IssueType:  classifyBedethequeIssueType(num, title),
 							Title:      title,
 						})
+						currentIssue = &details.Issues[len(details.Issues)-1]
 					}
 				}
+			case n.Data == "meta" && itemprop == "datePublished" && currentIssue != nil && currentIssue.ReleaseDate == "":
+				if content := strings.TrimSpace(getAttr(n, "content")); content != "" {
+					currentIssue.ReleaseDate = content
+				}
+			case itemprop == "publisher":
+				if pub := cleanWhitespace(nodeText(n)); pub != "" && details.Publisher == "" {
+					details.Publisher = pub
+				}
+			case itemprop == "isbn" && currentIssue != nil && currentIssue.ISBN == "":
+				currentIssue.ISBN = cleanWhitespace(nodeText(n))
+			case itemprop == "author" && currentIssue != nil:
+				if w := cleanWhitespace(nodeText(n)); w != "" && !strings.Contains(currentIssue.Writers, w) {
+					if currentIssue.Writers != "" {
+						currentIssue.Writers += ", "
+					}
+					currentIssue.Writers += w
+				}
+			case itemprop == "illustrator" && currentIssue != nil:
+				if a := cleanWhitespace(nodeText(n)); a != "" && !strings.Contains(currentIssue.Artists, a) {
+					if currentIssue.Artists != "" {
+						currentIssue.Artists += ", "
+					}
+					currentIssue.Artists += a
+				}
+			case n.Data == "img" && itemprop == "image" && currentIssue != nil && currentIssue.CoverURL == "":
+				src := getAttr(n, "src")
+				if strings.HasPrefix(src, "/") {
+					src = baseURL + src
+				}
+				currentIssue.CoverURL = src
 			case n.Data == "ul" && hasClass(class, "liste-albums"):
 				for _, iss := range parseLegacyBedethequeAlbums(n, baseURL) {
 					if !seenAlbums[iss.ExternalID] {
