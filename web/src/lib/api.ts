@@ -152,6 +152,14 @@ export interface ScanResult {
   files_matched: number;
 }
 
+export interface DiscoveredFolder {
+  folder_name: string;
+  parsed_title: string;
+  parsed_year: number;
+  file_count: number;
+  detected_comicvine_id?: string;
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
@@ -293,6 +301,10 @@ export const api = {
   scanSeries: (id: string) =>
     request<ScanResult>(`/api/v1/series/${encodeURIComponent(id)}/scan`, { method: 'POST' }),
   scanLibrary: () => request<ScanResult>('/api/v1/library/scan', { method: 'POST' }),
+  discoverRootFolder: (rootFolderId: string) =>
+    request<{ folders: DiscoveredFolder[] }>(
+      `/api/v1/root-folders/${encodeURIComponent(rootFolderId)}/discover`,
+    ),
   setIssueMonitored: (id: string, monitored: boolean) =>
     request<Issue>(`/api/v1/issues/${encodeURIComponent(id)}`, {
       method: 'PATCH',

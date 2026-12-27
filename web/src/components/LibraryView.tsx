@@ -5,9 +5,10 @@ interface LibraryViewProps {
   isAdmin: boolean;
   onSelectSeries: (seriesId: string) => void;
   onAddSeries: () => void;
+  onImportExisting: () => void;
 }
 
-export function LibraryView({ isAdmin, onSelectSeries, onAddSeries }: LibraryViewProps) {
+export function LibraryView({ isAdmin, onSelectSeries, onAddSeries, onImportExisting }: LibraryViewProps) {
   const [series, setSeries] = useState<Series[]>([]);
   const [rootFolders, setRootFolders] = useState<RootFolder[]>([]);
   const [rootFilter, setRootFilter] = useState('all');
@@ -69,7 +70,14 @@ export function LibraryView({ isAdmin, onSelectSeries, onAddSeries }: LibraryVie
           </p>
         </div>
         {isAdmin && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onImportExisting}
+              className="cursor-pointer rounded-xl border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+            >
+              Import Existing
+            </button>
             <button
               type="button"
               disabled={scanning}

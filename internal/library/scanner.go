@@ -20,10 +20,11 @@ type ScanResult struct {
 }
 
 var (
-	reSpecial = regexp.MustCompile(`(?i)\b(?:HS|Hors[- ]?S[eé]rie)\s*#?0*(\d+(?:\.\d+)?)?\b`)
-	reOmnibus = regexp.MustCompile(`(?i)\b(?:INT|Int[eé]grale|Omnibus)\s*#?0*(\d+(?:\.\d+)?)?\b`)
-	reTomeNum = regexp.MustCompile(`(?i)(?:\bT(?:ome)?\.?\s*|\bVol(?:ume)?\.?\s*|\bv|#)\s*0*(\d+(?:\.\d+)?)\b`)
-	reBareNum = regexp.MustCompile(`\b0*(\d+(?:\.\d+)?)\b`)
+	reSpecial    = regexp.MustCompile(`(?i)\b(?:HS|Hors[- ]?S[eé]rie)\s*#?0*(\d+(?:\.\d+)?)?\b`)
+	reOmnibus    = regexp.MustCompile(`(?i)\b(?:INT|Int[eé]grale|Omnibus)\s*#?0*(\d+(?:\.\d+)?)?\b`)
+	reTomeNum    = regexp.MustCompile(`(?i)(?:\bT(?:ome)?\.?\s*|\bVol(?:ume)?\.?\s*|\bv|#)\s*0*(\d+(?:\.\d+)?)\b`)
+	reBracketYr  = regexp.MustCompile(`[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]`)
+	reBareNum    = regexp.MustCompile(`\b0*(\d+(?:\.\d+)?)\b`)
 )
 
 // ScanSeries scans a single series directory on disk and matches archive files to issues.
@@ -164,9 +165,14 @@ func matchFilenameToIssue(filename string, byTypeAndNum, byNum map[string]string
 		}
 	}
 
-	if m := reBareNum.FindStringSubmatch(filename); len(m) >= 2 {
-		if id, ok := byNum[normalizeIssueNumber(m[1])]; ok {
-			return id
+	// Strip parenthesized/bracketed years like "(1994)" before extracting bare issue numbers
+	// so "Aldebaran 001 (1994)" matches "1" rather than "1994".
+	withoutYears := reBracketYr.ReplaceAllString(filename, " ")
+	if matches := reBareNum.FindAllStringSubmatch(withoutYears, -1); len(matches) > 0 {
+		for i := len(matches) - 1; i >= 0; i-- {
+			if id, ok := byNum[normalizeIssueNumber(matches[i][1])]; ok {
+				return id
+			}
 		}
 	}
 

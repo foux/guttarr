@@ -45,6 +45,12 @@ type ScanOutput struct {
 	Body *library.ScanResult
 }
 
+type DiscoverOutput struct {
+	Body struct {
+		Folders []library.DiscoveredFolder `json:"folders"`
+	}
+}
+
 func (s *Server) registerLibraryRoutes() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "list-series",
@@ -226,6 +232,30 @@ func (s *Server) registerLibraryRoutes() {
 			return nil, huma.Error500InternalServerError("library scan failed", err)
 		}
 		return &ScanOutput{Body: res}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "discover-root-folder",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/root-folders/{id}/discover",
+		Summary:     "Discover unmapped series folders inside a root folder (admin)",
+		Tags:        []string{"Library"},
+	}, func(ctx context.Context, in *struct {
+		ID string `path:"id"`
+	}) (*DiscoverOutput, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		folders, err := s.library.DiscoverUnmappedFolders(ctx, in.ID)
+		if errors.Is(err, library.ErrNotFound) {
+			return nil, huma.Error404NotFound("root folder not found")
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to discover folders", err)
+		}
+		out := &DiscoverOutput{}
+		out.Body.Folders = folders
+		return out, nil
 	})
 
 	huma.Register(s.api, huma.Operation{

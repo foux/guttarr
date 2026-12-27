@@ -6,9 +6,10 @@ import { AuthSettingsView } from './components/AuthSettingsView';
 import { LibraryView } from './components/LibraryView';
 import { SeriesDetailView } from './components/SeriesDetailView';
 import { AddSeriesView } from './components/AddSeriesView';
+import { ImportLibraryView } from './components/ImportLibraryView';
 import { ProvidersSettingsView } from './components/ProvidersSettingsView';
 
-type Section = 'library' | 'series-detail' | 'add-series' | 'root-folders' | 'providers' | 'auth-settings';
+type Section = 'library' | 'series-detail' | 'add-series' | 'import-library' | 'root-folders' | 'providers' | 'auth-settings';
 
 export function App() {
   const [status, setStatus] = useState<AuthStatus | null>(null);
@@ -125,15 +126,26 @@ export function App() {
               </button>
             </li>
             {isAdmin && (
-              <li>
-                <button
-                  type="button"
-                  onClick={() => selectSection('add-series')}
-                  className={navBtnClass(section === 'add-series')}
-                >
-                  <span>Add Series</span>
-                </button>
-              </li>
+              <>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => selectSection('add-series')}
+                    className={navBtnClass(section === 'add-series')}
+                  >
+                    <span>Add Series</span>
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => selectSection('import-library')}
+                    className={navBtnClass(section === 'import-library')}
+                  >
+                    <span>Import Existing</span>
+                  </button>
+                </li>
+              </>
             )}
             <li className="flex items-center justify-between rounded-lg px-3 py-2 text-zinc-500 opacity-60">
               <span>Reading Lists</span>
@@ -258,6 +270,7 @@ export function App() {
             isAdmin={isAdmin}
             onSelectSeries={openSeries}
             onAddSeries={() => selectSection('add-series')}
+            onImportExisting={() => selectSection('import-library')}
           />
         )}
         {section === 'series-detail' && selectedSeriesId && (
@@ -268,6 +281,7 @@ export function App() {
           />
         )}
         {section === 'add-series' && <AddSeriesView onAdded={openSeries} />}
+        {section === 'import-library' && <ImportLibraryView onImported={openSeries} />}
         {section === 'root-folders' && (
           <RootFoldersView isAdmin={isAdmin} onCountChange={setRfCount} />
         )}
