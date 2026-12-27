@@ -58,7 +58,7 @@ func (p *ComicVineProvider) SearchSeries(ctx context.Context, cfg ProviderConfig
 	}
 
 	endpoint := fmt.Sprintf(
-		"%s/volumes/?api_key=%s&format=json&limit=20&filter=name:%s&field_list=id,name,start_year,count_of_issues,publisher,image,deck,site_detail_url",
+		"%s/search/?api_key=%s&format=json&resources=volume&limit=20&query=%s&field_list=id,name,start_year,count_of_issues,publisher,image,deck,site_detail_url",
 		strings.TrimRight(cfg.BaseURL, "/"),
 		url.QueryEscape(cfg.APIKey),
 		url.QueryEscape(query),
@@ -163,51 +163,62 @@ func (p *ComicVineProvider) GetSeries(ctx context.Context, cfg ProviderConfig, e
 		cover = volPayload.Results.Image.MediumURL
 	}
 
-	issuesURL := fmt.Sprintf(
-		"%s/issues/?api_key=%s&format=json&filter=volume:%s&sort=issue_number:asc&limit=100&field_list=id,issue_number,name,cover_date,image",
-		baseURL, url.QueryEscape(cfg.APIKey), url.QueryEscape(externalID),
-	)
+	issues := make([]IssueMetadata, 0)
+	offset := 0
+	const pageSize = 100
 
-	var issPayload struct {
-		StatusCode int    `json:"status_code"`
-		Error      string `json:"error"`
-		Results    []struct {
-			ID          int    `json:"id"`
-			IssueNumber string `json:"issue_number"`
-			Name        string `json:"name"`
-			CoverDate   string `json:"cover_date"`
-			Image       *struct {
-				SmallURL string `json:"small_url"`
-			} `json:"image"`
-		} `json:"results"`
-	}
+	for offset < 1000 {
+		issuesURL := fmt.Sprintf(
+			"%s/issues/?api_key=%s&format=json&filter=volume:%s&sort=issue_number:asc&limit=%d&offset=%d&field_list=id,issue_number,name,cover_date,image",
+			baseURL, url.QueryEscape(cfg.APIKey), url.QueryEscape(externalID), pageSize, offset,
+		)
 
-	if err := p.getJSON(ctx, issuesURL, &issPayload); err != nil {
-		return nil, err
-	}
-	if issPayload.StatusCode != 1 {
-		return nil, fmt.Errorf("comic vine issues error: %s", issPayload.Error)
-	}
-
-	issues := make([]IssueMetadata, 0, len(issPayload.Results))
-	for i, it := range issPayload.Results {
-		num := strings.TrimSpace(it.IssueNumber)
-		if num == "" {
-			num = strconv.Itoa(i + 1)
+		var issPayload struct {
+			StatusCode           int    `json:"status_code"`
+			Error                string `json:"error"`
+			NumberOfTotalResults int    `json:"number_of_total_results"`
+			Results              []struct {
+				ID          int    `json:"id"`
+				IssueNumber string `json:"issue_number"`
+				Name        string `json:"name"`
+				CoverDate   string `json:"cover_date"`
+				Image       *struct {
+					SmallURL string `json:"small_url"`
+				} `json:"image"`
+			} `json:"results"`
 		}
-		issCover := ""
-		if it.Image != nil {
-			issCover = it.Image.SmallURL
+
+		if err := p.getJSON(ctx, issuesURL, &issPayload); err != nil {
+			return nil, err
 		}
-		issues = append(issues, IssueMetadata{
-			ExternalID:  strconv.Itoa(it.ID),
-			Number:      num,
-			SortOrder:   parseSortOrder(num, i+1),
-			IssueType:   "issue",
-			Title:       it.Name,
-			ReleaseDate: it.CoverDate,
-			CoverURL:    issCover,
-		})
+		if issPayload.StatusCode != 1 {
+			return nil, fmt.Errorf("comic vine issues error: %s", issPayload.Error)
+		}
+
+		for i, it := range issPayload.Results {
+			num := strings.TrimSpace(it.IssueNumber)
+			if num == "" {
+				num = strconv.Itoa(offset + i + 1)
+			}
+			issCover := ""
+			if it.Image != nil {
+				issCover = it.Image.SmallURL
+			}
+			issues = append(issues, IssueMetadata{
+				ExternalID:  strconv.Itoa(it.ID),
+				Number:      num,
+				SortOrder:   parseSortOrder(num, offset+i+1),
+				IssueType:   "issue",
+				Title:       it.Name,
+				ReleaseDate: it.CoverDate,
+				CoverURL:    issCover,
+			})
+		}
+
+		offset += len(issPayload.Results)
+		if len(issPayload.Results) < pageSize || offset >= issPayload.NumberOfTotalResults {
+			break
+		}
 	}
 	sortIssues(issues)
 

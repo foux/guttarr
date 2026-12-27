@@ -18,7 +18,9 @@ func TestComicVineSearchAndGetSeries(t *testing.T) {
 		assert.Equal(t, "secret-cv-key", r.URL.Query().Get("api_key"))
 		_ = json.NewEncoder(w).Encode(map[string]any{"status_code": 1, "error": "OK"})
 	})
-	mux.HandleFunc("/volumes/", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/search/", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "volume", r.URL.Query().Get("resources"))
+		assert.Equal(t, "Saga", r.URL.Query().Get("query"))
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status_code": 1,
 			"error":       "OK",
