@@ -213,6 +213,74 @@ export interface ReadingListDetail extends ReadingListSummary {
   entries: ReadingListEntry[];
 }
 
+export interface ProwlarrConfig {
+  enabled: boolean;
+  url: string;
+  has_api_key: boolean;
+  categories: string;
+  updated_at: string;
+}
+
+export interface IndexerInfo {
+  id: string;
+  name: string;
+  protocol: 'torznab' | 'newznab';
+  url: string;
+  has_api_key: boolean;
+  categories: string;
+  enabled: boolean;
+  prowlarr_id: number;
+  created_at: string;
+}
+
+export interface ReleaseItem {
+  guid: string;
+  title: string;
+  indexer: string;
+  protocol: 'torrent' | 'usenet';
+  download_url: string;
+  info_url?: string;
+  size_bytes: number;
+  seeders: number;
+  peers: number;
+  publish_date: string;
+  parsed: {
+    issue_number: string;
+    issue_type: string;
+    format: string;
+    language: string;
+    year: number;
+    score: number;
+  };
+}
+
+export interface DownloadClientInfo {
+  id: string;
+  name: string;
+  client_type: 'qbittorrent' | 'sabnzbd' | 'nzbget';
+  url: string;
+  username: string;
+  has_secret: boolean;
+  category: string;
+  priority: number;
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface QueueItem {
+  id: string;
+  client_id: string;
+  client_name: string;
+  client_type: string;
+  title: string;
+  status: string;
+  progress_pct: number;
+  size_bytes: number;
+  speed_bytes: number;
+  save_path?: string;
+  category: string;
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
@@ -398,6 +466,79 @@ export const api = {
     request<ReadingListDetail>(`/api/v1/reading-lists/${encodeURIComponent(id)}`),
   deleteReadingList: (id: string) =>
     request<void>(`/api/v1/reading-lists/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // Phase 4: Indexers, Downloaders, Releases & Queue
+  getProwlarrConfig: () => request<ProwlarrConfig>('/api/v1/settings/prowlarr'),
+  updateProwlarrConfig: (payload: {
+    enabled: boolean;
+    url: string;
+    api_key?: string;
+    categories?: string;
+  }) =>
+    request<ProwlarrConfig>('/api/v1/settings/prowlarr', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testProwlarr: () =>
+    request<{ ok: boolean; message: string }>('/api/v1/settings/prowlarr/test', { method: 'POST' }),
+  syncProwlarr: () =>
+    request<{ ok: boolean; count: number; message: string }>('/api/v1/settings/prowlarr/sync', {
+      method: 'POST',
+    }),
+  listIndexers: () => request<{ indexers: IndexerInfo[] }>('/api/v1/indexers'),
+  createIndexer: (payload: {
+    name: string;
+    protocol: 'torznab' | 'newznab';
+    url: string;
+    api_key?: string;
+    categories?: string;
+  }) =>
+    request<IndexerInfo>('/api/v1/indexers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteIndexer: (id: string) =>
+    request<void>(`/api/v1/indexers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  searchReleases: (query: string) =>
+    request<{ releases: ReleaseItem[] }>(
+      `/api/v1/releases/search?query=${encodeURIComponent(query)}`,
+    ),
+  grabRelease: (payload: {
+    series_id?: string;
+    issue_id?: string;
+    title: string;
+    indexer?: string;
+    protocol: 'torrent' | 'usenet';
+    download_url: string;
+  }) =>
+    request<{ ok: boolean; message: string }>('/api/v1/releases/grab', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listDownloadClients: () => request<{ clients: DownloadClientInfo[] }>('/api/v1/download-clients'),
+  createDownloadClient: (payload: {
+    name: string;
+    client_type: 'qbittorrent' | 'sabnzbd' | 'nzbget';
+    url: string;
+    username?: string;
+    password?: string;
+    api_key?: string;
+    category?: string;
+    priority?: number;
+    enabled: boolean;
+  }) =>
+    request<DownloadClientInfo>('/api/v1/download-clients', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteDownloadClient: (id: string) =>
+    request<void>(`/api/v1/download-clients/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testDownloadClient: (id: string) =>
+    request<{ ok: boolean; message: string }>(
+      `/api/v1/download-clients/${encodeURIComponent(id)}/test`,
+      { method: 'POST' },
+    ),
+  listQueue: () => request<{ items: QueueItem[] }>('/api/v1/queue'),
 };
 
 export function formatBytes(bytes: number): string {

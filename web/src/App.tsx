@@ -10,6 +10,9 @@ import { ImportLibraryView } from './components/ImportLibraryView';
 import { ProvidersSettingsView } from './components/ProvidersSettingsView';
 import { FileManagementSettingsView } from './components/FileManagementSettingsView';
 import { ReadingListsView } from './components/ReadingListsView';
+import { IndexersSettingsView } from './components/IndexersSettingsView';
+import { DownloadClientsSettingsView } from './components/DownloadClientsSettingsView';
+import { ActivityQueueView } from './components/ActivityQueueView';
 import { JobProgressToast } from './components/JobProgressToast';
 
 type Section =
@@ -18,9 +21,12 @@ type Section =
   | 'add-series'
   | 'import-library'
   | 'reading-lists'
+  | 'activity'
   | 'root-folders'
   | 'providers'
   | 'file-management'
+  | 'indexers'
+  | 'download-clients'
   | 'auth-settings';
 
 export function App() {
@@ -168,9 +174,14 @@ export function App() {
                 <span>Reading Lists</span>
               </button>
             </li>
-            <li className="flex items-center justify-between rounded-lg px-3 py-2 text-zinc-500 opacity-60">
-              <span>Activity &amp; Queue</span>
-              <span className="font-mono text-xs">Phase 4</span>
+            <li>
+              <button
+                type="button"
+                onClick={() => selectSection('activity')}
+                className={navBtnClass(section === 'activity')}
+              >
+                <span>Activity &amp; Queue</span>
+              </button>
             </li>
           </ul>
         </div>
@@ -210,6 +221,24 @@ export function App() {
                 className={navBtnClass(section === 'file-management')}
               >
                 <span>File Management</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                onClick={() => selectSection('indexers')}
+                className={navBtnClass(section === 'indexers')}
+              >
+                <span>Indexers &amp; Prowlarr</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                onClick={() => selectSection('download-clients')}
+                className={navBtnClass(section === 'download-clients')}
+              >
+                <span>Download Clients</span>
               </button>
             </li>
             <li>
@@ -309,11 +338,14 @@ export function App() {
         {section === 'add-series' && <AddSeriesView onAdded={openSeries} />}
         {section === 'import-library' && <ImportLibraryView onImported={openSeries} />}
         {section === 'reading-lists' && <ReadingListsView isAdmin={isAdmin} />}
+        {section === 'activity' && <ActivityQueueView />}
         {section === 'root-folders' && (
           <RootFoldersView isAdmin={isAdmin} onCountChange={setRfCount} />
         )}
         {section === 'providers' && <ProvidersSettingsView isAdmin={isAdmin} />}
         {section === 'file-management' && <FileManagementSettingsView isAdmin={isAdmin} />}
+        {section === 'indexers' && <IndexersSettingsView isAdmin={isAdmin} />}
+        {section === 'download-clients' && <DownloadClientsSettingsView isAdmin={isAdmin} />}
         {section === 'auth-settings' && <AuthSettingsView isAdmin={isAdmin} />}
       </main>
       <JobProgressToast />

@@ -1,0 +1,398 @@
+package downloader
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ClientConfig represents a configured download client.
+type ClientConfig struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	ClientType string    `json:"client_type"` // qbittorrent | sabnzbd | nzbget
+	URL        string    `json:"url"`
+	Username   string    `json:"username"`
+	Password   string    `json:"password,omitempty"`
+	APIKey     string    `json:"api_key,omitempty"`
+	HasSecret  bool      `json:"has_secret"`
+	Category   string    `json:"category"`
+	Priority   int       `json:"priority"`
+	Enabled    bool      `json:"enabled"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// QueueItem represents a single active or completed download across any client.
+type QueueItem struct {
+	ID          string  `json:"id"`
+	ClientID    string  `json:"client_id"`
+	ClientName  string  `json:"client_name"`
+	ClientType  string  `json:"client_type"`
+	Title       string  `json:"title"`
+	Status      string  `json:"status"` // downloading | paused | completed | queued | error
+	ProgressPct float64 `json:"progress_pct"`
+	SizeBytes   int64   `json:"size_bytes"`
+	SpeedBytes  int64   `json:"speed_bytes"`
+	SavePath    string  `json:"save_path,omitempty"`
+	Category    string  `json:"category"`
+}
+
+// Protocol returns "torrent" or "usenet" for a download client type.
+func ProtocolForType(clientType string) string {
+	if clientType == "qbittorrent" {
+		return "torrent"
+	}
+	return "usenet"
+}
+
+// --- qBittorrent WebUI API v2 ---
+
+func qbitClient(base *http.Client) *http.Client {
+	jar, _ := cookiejar.New(nil)
+	c := *base
+	c.Jar = jar
+	return &c
+}
+
+func qbitLogin(ctx context.Context, client *http.Client, cfg ClientConfig) error {
+	if cfg.Username == "" && cfg.Password == "" {
+		return nil
+	}
+	form := url.Values{}
+	form.Set("username", cfg.Username)
+	form.Set("password", cfg.Password)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL+"/api/v2/auth/login", strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("qbittorrent login failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 || strings.Contains(strings.ToLower(string(body)), "fails") {
+		return errors.New("qbittorrent authentication failed")
+	}
+	return nil
+}
+
+func testQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig) (string, error) {
+	c := qbitClient(base)
+	if err := qbitLogin(ctx, c, cfg); err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.URL+"/api/v2/app/version", nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("qbittorrent unreachable: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return "", fmt.Errorf("qbittorrent returned HTTP %d", resp.StatusCode)
+	}
+	ver, _ := io.ReadAll(resp.Body)
+	return "qBittorrent " + strings.TrimSpace(string(ver)), nil
+}
+
+func addQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig, downloadURL string) error {
+	c := qbitClient(base)
+	if err := qbitLogin(ctx, c, cfg); err != nil {
+		return err
+	}
+	form := url.Values{}
+	form.Set("urls", downloadURL)
+	if cfg.Category != "" {
+		form.Set("category", cfg.Category)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL+"/api/v2/torrents/add", strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("qbittorrent add failed: HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func queueQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig) ([]QueueItem, error) {
+	c := qbitClient(base)
+	if err := qbitLogin(ctx, c, cfg); err != nil {
+		return nil, err
+	}
+	endpoint := cfg.URL + "/api/v2/torrents/info"
+	if cfg.Category != "" {
+		endpoint += "?category=" + url.QueryEscape(cfg.Category)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("qbittorrent queue HTTP %d", resp.StatusCode)
+	}
+
+	var torrents []struct {
+		Hash        string  `json:"hash"`
+		Name        string  `json:"name"`
+		State       string  `json:"state"`
+		Progress    float64 `json:"progress"`
+		Size        int64   `json:"size"`
+		DlSpeed     int64   `json:"dlspeed"`
+		ContentPath string  `json:"content_path"`
+		Category    string  `json:"category"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&torrents); err != nil {
+		return nil, err
+	}
+
+	out := make([]QueueItem, 0, len(torrents))
+	for _, t := range torrents {
+		status := "downloading"
+		if t.Progress >= 1.0 || strings.Contains(strings.ToLower(t.State), "up") {
+			status = "completed"
+		} else if strings.Contains(strings.ToLower(t.State), "paused") || strings.Contains(strings.ToLower(t.State), "stopped") {
+			status = "paused"
+		} else if strings.Contains(strings.ToLower(t.State), "error") {
+			status = "error"
+		}
+		out = append(out, QueueItem{
+			ID:          t.Hash,
+			ClientID:    cfg.ID,
+			ClientName:  cfg.Name,
+			ClientType:  cfg.ClientType,
+			Title:       t.Name,
+			Status:      status,
+			ProgressPct: t.Progress * 100,
+			SizeBytes:   t.Size,
+			SpeedBytes:  t.DlSpeed,
+			SavePath:    t.ContentPath,
+			Category:    t.Category,
+		})
+	}
+	return out, nil
+}
+
+// --- SABnzbd JSON API ---
+
+func testSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig) (string, error) {
+	endpoint := fmt.Sprintf("%s/api?mode=version&output=json&apikey=%s", cfg.URL, url.QueryEscape(cfg.APIKey))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("sabnzbd unreachable: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return "", fmt.Errorf("sabnzbd HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Version string `json:"version"`
+		Error   string `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return "", err
+	}
+	if payload.Error != "" {
+		return "", errors.New(payload.Error)
+	}
+	return "SABnzbd v" + payload.Version, nil
+}
+
+func addSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig, downloadURL, title string) error {
+	u := fmt.Sprintf("%s/api?mode=addurl&output=json&apikey=%s&name=%s&nzbname=%s&cat=%s",
+		cfg.URL, url.QueryEscape(cfg.APIKey), url.QueryEscape(downloadURL), url.QueryEscape(title), url.QueryEscape(cfg.Category))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var payload struct {
+		Status bool   `json:"status"`
+		Error  string `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return err
+	}
+	if !payload.Status {
+		return fmt.Errorf("sabnzbd add failed: %s", payload.Error)
+	}
+	return nil
+}
+
+func queueSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig) ([]QueueItem, error) {
+	u := fmt.Sprintf("%s/api?mode=queue&output=json&apikey=%s&cat=%s", cfg.URL, url.QueryEscape(cfg.APIKey), url.QueryEscape(cfg.Category))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var payload struct {
+		Queue struct {
+			Slots []struct {
+				NzoID      string `json:"nzo_id"`
+				Filename   string `json:"filename"`
+				Status     string `json:"status"`
+				Percentage string `json:"percentage"`
+				MB         string `json:"mb"`
+				Cat        string `json:"cat"`
+			} `json:"slots"`
+		} `json:"queue"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, err
+	}
+
+	out := make([]QueueItem, 0, len(payload.Queue.Slots))
+	for _, s := range payload.Queue.Slots {
+		if cfg.Category != "" && s.Cat != "" && !strings.EqualFold(s.Cat, cfg.Category) {
+			continue
+		}
+		pct, _ := strconv.ParseFloat(s.Percentage, 64)
+		mb, _ := strconv.ParseFloat(s.MB, 64)
+		out = append(out, QueueItem{
+			ID:          s.NzoID,
+			ClientID:    cfg.ID,
+			ClientName:  cfg.Name,
+			ClientType:  cfg.ClientType,
+			Title:       s.Filename,
+			Status:      strings.ToLower(s.Status),
+			ProgressPct: pct,
+			SizeBytes:   int64(mb * 1024 * 1024),
+			Category:    s.Cat,
+		})
+	}
+	return out, nil
+}
+
+// --- NZBGet JSON-RPC API ---
+
+func callNZBGet(ctx context.Context, client *http.Client, cfg ClientConfig, method string, params []any, result any) error {
+	rpcBody, _ := json.Marshal(map[string]any{
+		"version": "1.1",
+		"method":  method,
+		"params":  params,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL+"/jsonrpc", bytes.NewReader(rpcBody))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if cfg.Username != "" {
+		req.SetBasicAuth(cfg.Username, cfg.Password)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("nzbget unreachable: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("nzbget HTTP %d", resp.StatusCode)
+	}
+	var envelope struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+		return err
+	}
+	if envelope.Error != nil {
+		return errors.New(envelope.Error.Message)
+	}
+	if result != nil {
+		return json.Unmarshal(envelope.Result, result)
+	}
+	return nil
+}
+
+func testNZBGet(ctx context.Context, client *http.Client, cfg ClientConfig) (string, error) {
+	var ver string
+	if err := callNZBGet(ctx, client, cfg, "version", []any{}, &ver); err != nil {
+		return "", err
+	}
+	return "NZBGet v" + ver, nil
+}
+
+func addNZBGet(ctx context.Context, client *http.Client, cfg ClientConfig, downloadURL, title string) error {
+	// append(NZBFilename, Content/URL, Category, Priority, AddToTop, AddPaused, DupeKey, DupeScore, DupeMode)
+	return callNZBGet(ctx, client, cfg, "append", []any{title + ".nzb", downloadURL, cfg.Category, 0, false, false, "", 0, "SCORE"}, nil)
+}
+
+func queueNZBGet(ctx context.Context, client *http.Client, cfg ClientConfig) ([]QueueItem, error) {
+	var groups []struct {
+		NZBID          int    `json:"NZBID"`
+		NZBName        string `json:"NZBName"`
+		Category       string `json:"Category"`
+		Status         string `json:"Status"`
+		FileSizeMB     int64  `json:"FileSizeMB"`
+		RemainingSize  int64  `json:"RemainingSizeMB"`
+		DestDir        string `json:"DestDir"`
+	}
+	if err := callNZBGet(ctx, client, cfg, "listgroups", []any{}, &groups); err != nil {
+		return nil, err
+	}
+	out := make([]QueueItem, 0, len(groups))
+	for _, g := range groups {
+		if cfg.Category != "" && !strings.EqualFold(g.Category, cfg.Category) {
+			continue
+		}
+		var pct float64
+		if g.FileSizeMB > 0 {
+			pct = float64(g.FileSizeMB-g.RemainingSize) / float64(g.FileSizeMB) * 100
+		}
+		out = append(out, QueueItem{
+			ID:          strconv.Itoa(g.NZBID),
+			ClientID:    cfg.ID,
+			ClientName:  cfg.Name,
+			ClientType:  cfg.ClientType,
+			Title:       g.NZBName,
+			Status:      strings.ToLower(g.Status),
+			ProgressPct: pct,
+			SizeBytes:   g.FileSizeMB * 1024 * 1024,
+			SavePath:    g.DestDir,
+			Category:    g.Category,
+		})
+	}
+	return out, nil
+}

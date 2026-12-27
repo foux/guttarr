@@ -1,0 +1,265 @@
+package downloader
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+var (
+	ErrNotFound = errors.New("download client not found")
+	ErrNoClient = errors.New("no enabled download client configured for this protocol")
+)
+
+// GrabInput defines parameters to send a release to a download client.
+type GrabInput struct {
+	SeriesID    string
+	IssueID     string
+	Title       string
+	Indexer     string
+	Protocol    string // torrent | usenet
+	DownloadURL string
+}
+
+// Service manages download clients, grabbing releases, and querying the unified queue.
+type Service struct {
+	db     *sql.DB
+	client *http.Client
+}
+
+// NewService creates a downloader service.
+func NewService(db *sql.DB, httpClient *http.Client) *Service {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 20 * time.Second}
+	}
+	return &Service{db: db, client: httpClient}
+}
+
+// ListClients returns all configured download clients with secrets stripped.
+func (s *Service) ListClients(ctx context.Context) ([]ClientConfig, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, client_type, url, username, password, api_key, category, priority, enabled, created_at
+		FROM download_clients ORDER BY priority ASC, name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]ClientConfig, 0)
+	for rows.Next() {
+		var c ClientConfig
+		var en int
+		if err := rows.Scan(&c.ID, &c.Name, &c.ClientType, &c.URL, &c.Username, &c.Password, &c.APIKey, &c.Category, &c.Priority, &en, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		c.Enabled = en == 1
+		c.HasSecret = c.Password != "" || c.APIKey != ""
+		c.Password = ""
+		c.APIKey = ""
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) getClientWithSecrets(ctx context.Context, id string) (*ClientConfig, error) {
+	var c ClientConfig
+	var en int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, name, client_type, url, username, password, api_key, category, priority, enabled, created_at
+		FROM download_clients WHERE id = ?`, id,
+	).Scan(&c.ID, &c.Name, &c.ClientType, &c.URL, &c.Username, &c.Password, &c.APIKey, &c.Category, &c.Priority, &en, &c.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	c.Enabled = en == 1
+	c.HasSecret = c.Password != "" || c.APIKey != ""
+	return &c, nil
+}
+
+// CreateClient adds a new download client.
+func (s *Service) CreateClient(ctx context.Context, cfg ClientConfig) (*ClientConfig, error) {
+	cfg.Name = strings.TrimSpace(cfg.Name)
+	cfg.URL = strings.TrimRight(strings.TrimSpace(cfg.URL), "/")
+	if cfg.Name == "" || cfg.URL == "" {
+		return nil, errors.New("name and URL are required")
+	}
+	switch cfg.ClientType {
+	case "qbittorrent", "sabnzbd", "nzbget":
+	default:
+		return nil, errors.New("client_type must be qbittorrent, sabnzbd, or nzbget")
+	}
+	if strings.TrimSpace(cfg.Category) == "" {
+		cfg.Category = "guttarr"
+	}
+	if cfg.Priority <= 0 {
+		cfg.Priority = 1
+	}
+
+	now := time.Now().UTC()
+	cfg.ID = uuid.NewString()
+	cfg.CreatedAt = now
+	cfg.HasSecret = cfg.Password != "" || cfg.APIKey != ""
+
+	enInt := 0
+	if cfg.Enabled {
+		enInt = 1
+	}
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO download_clients (id, name, client_type, url, username, password, api_key, category, priority, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		cfg.ID, cfg.Name, cfg.ClientType, cfg.URL, strings.TrimSpace(cfg.Username), cfg.Password,
+		strings.TrimSpace(cfg.APIKey), strings.TrimSpace(cfg.Category), cfg.Priority, enInt, now, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Password = ""
+	cfg.APIKey = ""
+	return &cfg, nil
+}
+
+// DeleteClient deletes a download client by ID.
+func (s *Service) DeleteClient(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, "DELETE FROM download_clients WHERE id = ?", id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// TestClient verifies connectivity against a configured download client.
+func (s *Service) TestClient(ctx context.Context, id string) (string, error) {
+	cfg, err := s.getClientWithSecrets(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	switch cfg.ClientType {
+	case "qbittorrent":
+		return testQBittorrent(ctx, s.client, *cfg)
+	case "sabnzbd":
+		return testSABnzbd(ctx, s.client, *cfg)
+	case "nzbget":
+		return testNZBGet(ctx, s.client, *cfg)
+	default:
+		return "", fmt.Errorf("unsupported client type: %s", cfg.ClientType)
+	}
+}
+
+// GrabRelease dispatches a release to the highest-priority enabled client matching its protocol.
+func (s *Service) GrabRelease(ctx context.Context, in GrabInput) (clientName string, err error) {
+	if strings.TrimSpace(in.DownloadURL) == "" {
+		return "", errors.New("download_url is required")
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id FROM download_clients WHERE enabled = 1 ORDER BY priority ASC, name ASC`)
+	if err != nil {
+		return "", err
+	}
+	var candidateIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			candidateIDs = append(candidateIDs, id)
+		}
+	}
+	_ = rows.Close()
+
+	var selected *ClientConfig
+	for _, id := range candidateIDs {
+		cfg, err := s.getClientWithSecrets(ctx, id)
+		if err != nil {
+			continue
+		}
+		if ProtocolForType(cfg.ClientType) == in.Protocol {
+			selected = cfg
+			break
+		}
+	}
+	if selected == nil {
+		return "", ErrNoClient
+	}
+
+	switch selected.ClientType {
+	case "qbittorrent":
+		err = addQBittorrent(ctx, s.client, *selected, in.DownloadURL)
+	case "sabnzbd":
+		err = addSABnzbd(ctx, s.client, *selected, in.DownloadURL, in.Title)
+	case "nzbget":
+		err = addNZBGet(ctx, s.client, *selected, in.DownloadURL, in.Title)
+	}
+	if err != nil {
+		return "", err
+	}
+
+	var seriesArg, issueArg any
+	if in.SeriesID != "" {
+		seriesArg = in.SeriesID
+	}
+	if in.IssueID != "" {
+		issueArg = in.IssueID
+	}
+
+	_, _ = s.db.ExecContext(ctx, `
+		INSERT INTO download_history (id, series_id, issue_id, release_title, indexer_name, protocol, client_id, status, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'grabbed', ?)`,
+		uuid.NewString(), seriesArg, issueArg, in.Title, in.Indexer, in.Protocol, selected.ID, time.Now().UTC(),
+	)
+
+	if in.IssueID != "" {
+		_, _ = s.db.ExecContext(ctx, "UPDATE issues SET status = 'downloading', updated_at = ? WHERE id = ?", time.Now().UTC(), in.IssueID)
+	}
+
+	return selected.Name, nil
+}
+
+// ListQueue aggregates live queue items across all enabled download clients.
+func (s *Service) ListQueue(ctx context.Context) ([]QueueItem, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id FROM download_clients WHERE enabled = 1 ORDER BY priority ASC, name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	_ = rows.Close()
+
+	all := make([]QueueItem, 0)
+	for _, id := range ids {
+		cfg, err := s.getClientWithSecrets(ctx, id)
+		if err != nil {
+			continue
+		}
+		var items []QueueItem
+		switch cfg.ClientType {
+		case "qbittorrent":
+			items, err = queueQBittorrent(ctx, s.client, *cfg)
+		case "sabnzbd":
+			items, err = queueSABnzbd(ctx, s.client, *cfg)
+		case "nzbget":
+			items, err = queueNZBGet(ctx, s.client, *cfg)
+		}
+		if err == nil {
+			all = append(all, items...)
+		}
+	}
+	return all, nil
+}

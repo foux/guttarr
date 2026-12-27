@@ -1,0 +1,530 @@
+package indexer
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+var ErrNotFound = errors.New("indexer not found")
+
+// ProwlarrConfig holds connection settings for a Prowlarr instance.
+type ProwlarrConfig struct {
+	Enabled    bool      `json:"enabled"`
+	URL        string    `json:"url"`
+	APIKey     string    `json:"api_key,omitempty"`
+	HasAPIKey  bool      `json:"has_api_key"`
+	Categories string    `json:"categories"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// Indexer represents a Torznab or Newznab indexer (manual or synced from Prowlarr).
+type Indexer struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Protocol   string    `json:"protocol"` // torznab | newznab
+	URL        string    `json:"url"`
+	APIKey     string    `json:"api_key,omitempty"`
+	HasAPIKey  bool      `json:"has_api_key"`
+	Categories string    `json:"categories"`
+	Enabled    bool      `json:"enabled"`
+	ProwlarrID int       `json:"prowlarr_id"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// Release represents a downloadable candidate returned by Prowlarr or a Torznab/Newznab indexer.
+type Release struct {
+	GUID        string        `json:"guid"`
+	Title       string        `json:"title"`
+	Indexer     string        `json:"indexer"`
+	Protocol    string        `json:"protocol"` // torrent | usenet
+	DownloadURL string        `json:"download_url"`
+	InfoURL     string        `json:"info_url,omitempty"`
+	SizeBytes   int64         `json:"size_bytes"`
+	Seeders     int           `json:"seeders"`
+	Peers       int           `json:"peers"`
+	PublishDate string        `json:"publish_date"`
+	Parsed      ParsedRelease `json:"parsed"`
+}
+
+// Service manages Prowlarr integration, manual indexers, and release searches.
+type Service struct {
+	db     *sql.DB
+	client *http.Client
+}
+
+// NewService constructs an indexer service.
+func NewService(db *sql.DB, httpClient *http.Client) *Service {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 25 * time.Second}
+	}
+	return &Service{db: db, client: httpClient}
+}
+
+// GetProwlarrConfig returns the Prowlarr config (internal includes APIKey).
+func (s *Service) GetProwlarrConfig(ctx context.Context, stripSecret bool) (*ProwlarrConfig, error) {
+	var cfg ProwlarrConfig
+	var enabled int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT enabled, url, api_key, categories, updated_at FROM prowlarr_config WHERE id = 1`,
+	).Scan(&enabled, &cfg.URL, &cfg.APIKey, &cfg.Categories, &cfg.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Enabled = enabled == 1
+	cfg.HasAPIKey = cfg.APIKey != ""
+	if stripSecret {
+		cfg.APIKey = ""
+	}
+	return &cfg, nil
+}
+
+// UpdateProwlarrConfig updates Prowlarr settings, keeping existing API key if blank.
+func (s *Service) UpdateProwlarrConfig(ctx context.Context, enabled bool, rawURL, apiKey, categories string) (*ProwlarrConfig, error) {
+	existing, err := s.GetProwlarrConfig(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(rawURL) == "" {
+		rawURL = existing.URL
+	}
+	if apiKey == "" {
+		apiKey = existing.APIKey
+	}
+	if strings.TrimSpace(categories) == "" {
+		categories = "7030,7020"
+	}
+
+	enInt := 0
+	if enabled {
+		enInt = 1
+	}
+	_, err = s.db.ExecContext(ctx, `
+		UPDATE prowlarr_config
+		SET enabled = ?, url = ?, api_key = ?, categories = ?, updated_at = ?
+		WHERE id = 1`,
+		enInt, strings.TrimRight(strings.TrimSpace(rawURL), "/"), strings.TrimSpace(apiKey),
+		strings.TrimSpace(categories), time.Now().UTC(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetProwlarrConfig(ctx, true)
+}
+
+// TestProwlarr verifies connectivity and API key against /api/v1/system/status.
+func (s *Service) TestProwlarr(ctx context.Context) (string, error) {
+	cfg, err := s.GetProwlarrConfig(ctx, false)
+	if err != nil {
+		return "", err
+	}
+	if cfg.URL == "" || cfg.APIKey == "" {
+		return "", errors.New("prowlarr URL and API key are required")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.URL+"/api/v1/system/status", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("X-Api-Key", cfg.APIKey)
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("prowlarr unreachable: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode >= 400 {
+		return "", fmt.Errorf("prowlarr returned HTTP %d", resp.StatusCode)
+	}
+
+	var status struct {
+		Version string `json:"version"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&status)
+	if status.Version == "" {
+		return "Connected", nil
+	}
+	return "Prowlarr v" + status.Version, nil
+}
+
+// SyncProwlarrIndexers pulls enabled indexers from Prowlarr into the local indexers table.
+func (s *Service) SyncProwlarrIndexers(ctx context.Context) (int, error) {
+	cfg, err := s.GetProwlarrConfig(ctx, false)
+	if err != nil {
+		return 0, err
+	}
+	if cfg.URL == "" || cfg.APIKey == "" {
+		return 0, errors.New("prowlarr URL and API key are required")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.URL+"/api/v1/indexer", nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("X-Api-Key", cfg.APIKey)
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("fetch prowlarr indexers: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return 0, fmt.Errorf("prowlarr returned HTTP %d", resp.StatusCode)
+	}
+
+	var remote []struct {
+		ID       int    `json:"id"`
+		Name     string `json:"name"`
+		Enable   bool   `json:"enable"`
+		Protocol string `json:"protocol"` // torrent | usenet
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&remote); err != nil {
+		return 0, fmt.Errorf("decode prowlarr indexers: %w", err)
+	}
+
+	now := time.Now().UTC()
+	_, _ = s.db.ExecContext(ctx, "DELETE FROM indexers WHERE prowlarr_id > 0")
+
+	synced := 0
+	for _, r := range remote {
+		if !r.Enable {
+			continue
+		}
+		proto := "torznab"
+		if strings.EqualFold(r.Protocol, "usenet") {
+			proto = "newznab"
+		}
+		proxyURL := fmt.Sprintf("%s/%d/api", cfg.URL, r.ID)
+		_, err := s.db.ExecContext(ctx, `
+			INSERT INTO indexers (id, name, protocol, url, api_key, categories, enabled, prowlarr_id, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+			uuid.NewString(), r.Name, proto, proxyURL, cfg.APIKey, cfg.Categories, r.ID, now, now,
+		)
+		if err == nil {
+			synced++
+		}
+	}
+	return synced, nil
+}
+
+// ListIndexers returns all configured indexers with secrets stripped.
+func (s *Service) ListIndexers(ctx context.Context) ([]Indexer, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, protocol, url, api_key, categories, enabled, prowlarr_id, created_at
+		FROM indexers ORDER BY name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]Indexer, 0)
+	for rows.Next() {
+		var ix Indexer
+		var en int
+		if err := rows.Scan(&ix.ID, &ix.Name, &ix.Protocol, &ix.URL, &ix.APIKey, &ix.Categories, &en, &ix.ProwlarrID, &ix.CreatedAt); err != nil {
+			return nil, err
+		}
+		ix.Enabled = en == 1
+		ix.HasAPIKey = ix.APIKey != ""
+		ix.APIKey = ""
+		out = append(out, ix)
+	}
+	return out, rows.Err()
+}
+
+// CreateIndexer adds a manual Torznab or Newznab indexer.
+func (s *Service) CreateIndexer(ctx context.Context, name, protocol, rawURL, apiKey, categories string) (*Indexer, error) {
+	name = strings.TrimSpace(name)
+	rawURL = strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	if name == "" || rawURL == "" {
+		return nil, errors.New("name and URL are required")
+	}
+	if protocol != "torznab" && protocol != "newznab" {
+		return nil, errors.New("protocol must be torznab or newznab")
+	}
+	if strings.TrimSpace(categories) == "" {
+		categories = "7030,7020"
+	}
+
+	now := time.Now().UTC()
+	ix := &Indexer{
+		ID:         uuid.NewString(),
+		Name:       name,
+		Protocol:   protocol,
+		URL:        rawURL,
+		HasAPIKey:  strings.TrimSpace(apiKey) != "",
+		Categories: strings.TrimSpace(categories),
+		Enabled:    true,
+		CreatedAt:  now,
+	}
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO indexers (id, name, protocol, url, api_key, categories, enabled, prowlarr_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`,
+		ix.ID, ix.Name, ix.Protocol, ix.URL, strings.TrimSpace(apiKey), ix.Categories, now, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return ix, nil
+}
+
+// DeleteIndexer removes an indexer by ID.
+func (s *Service) DeleteIndexer(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, "DELETE FROM indexers WHERE id = ?", id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SearchReleases searches Prowlarr (if enabled) and all manual enabled Torznab/Newznab indexers.
+func (s *Service) SearchReleases(ctx context.Context, query string) ([]Release, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return []Release{}, nil
+	}
+
+	releases := make([]Release, 0)
+	seen := make(map[string]bool)
+
+	// 1. Prowlarr unified search API.
+	if pCfg, err := s.GetProwlarrConfig(ctx, false); err == nil && pCfg.Enabled && pCfg.URL != "" && pCfg.APIKey != "" {
+		pRels, err := s.searchProwlarr(ctx, pCfg, query)
+		if err == nil {
+			for _, r := range pRels {
+				key := r.GUID
+				if key == "" {
+					key = r.Title + "|" + r.Indexer
+				}
+				if !seen[key] {
+					seen[key] = true
+					releases = append(releases, r)
+				}
+			}
+		}
+	}
+
+	// 2. Manual (non-Prowlarr) Torznab / Newznab indexers.
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT name, protocol, url, api_key, categories
+		FROM indexers WHERE enabled = 1 AND prowlarr_id = 0`)
+	if err == nil {
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var name, proto, rawURL, apiKey, cats string
+			if err := rows.Scan(&name, &proto, &rawURL, &apiKey, &cats); err != nil {
+				continue
+			}
+			mRels, err := s.searchTorznab(ctx, name, proto, rawURL, apiKey, cats, query)
+			if err != nil {
+				continue
+			}
+			for _, r := range mRels {
+				key := r.GUID
+				if key == "" {
+					key = r.Title + "|" + r.Indexer
+				}
+				if !seen[key] {
+					seen[key] = true
+					releases = append(releases, r)
+				}
+			}
+		}
+	}
+
+	sort.SliceStable(releases, func(i, j int) bool {
+		if releases[i].Parsed.Score != releases[j].Parsed.Score {
+			return releases[i].Parsed.Score > releases[j].Parsed.Score
+		}
+		return releases[i].Seeders > releases[j].Seeders
+	})
+
+	return releases, nil
+}
+
+func (s *Service) searchProwlarr(ctx context.Context, cfg *ProwlarrConfig, query string) ([]Release, error) {
+	u, err := url.Parse(cfg.URL + "/api/v1/search")
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("query", query)
+	q.Set("type", "search")
+	for _, c := range strings.Split(cfg.Categories, ",") {
+		if trimmed := strings.TrimSpace(c); trimmed != "" {
+			q.Add("categories", trimmed)
+		}
+	}
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Api-Key", cfg.APIKey)
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("prowlarr search HTTP %d", resp.StatusCode)
+	}
+
+	var items []struct {
+		GUID        string `json:"guid"`
+		Title       string `json:"title"`
+		Indexer     string `json:"indexer"`
+		Protocol    string `json:"protocol"`
+		DownloadURL string `json:"downloadUrl"`
+		MagnetURL   string `json:"magnetUrl"`
+		InfoURL     string `json:"infoUrl"`
+		Size        int64  `json:"size"`
+		Seeders     int    `json:"seeders"`
+		Leechers    int    `json:"leechers"`
+		PublishDate string `json:"publishDate"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
+		return nil, err
+	}
+
+	out := make([]Release, 0, len(items))
+	for _, it := range items {
+		dlURL := it.DownloadURL
+		if dlURL == "" {
+			dlURL = it.MagnetURL
+		}
+		proto := "torrent"
+		if strings.EqualFold(it.Protocol, "usenet") {
+			proto = "usenet"
+		}
+		out = append(out, Release{
+			GUID:        it.GUID,
+			Title:       it.Title,
+			Indexer:     it.Indexer,
+			Protocol:    proto,
+			DownloadURL: dlURL,
+			InfoURL:     it.InfoURL,
+			SizeBytes:   it.Size,
+			Seeders:     it.Seeders,
+			Peers:       it.Leechers,
+			PublishDate: it.PublishDate,
+			Parsed:      ParseReleaseTitle(it.Title),
+		})
+	}
+	return out, nil
+}
+
+func (s *Service) searchTorznab(ctx context.Context, name, proto, rawURL, apiKey, cats, query string) ([]Release, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("t", "search")
+	q.Set("q", query)
+	if cats != "" {
+		q.Set("cat", cats)
+	}
+	if apiKey != "" {
+		q.Set("apikey", apiKey)
+	}
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("indexer %s HTTP %d", name, resp.StatusCode)
+	}
+
+	var rss struct {
+		Channel struct {
+			Items []struct {
+				Title     string `xml:"title"`
+				GUID      string `xml:"guid"`
+				Link      string `xml:"link"`
+				PubDate   string `xml:"pubDate"`
+				Size      int64  `xml:"size"`
+				Enclosure struct {
+					URL    string `xml:"url,attr"`
+					Length int64  `xml:"length,attr"`
+				} `xml:"enclosure"`
+				Attrs []struct {
+					Name  string `xml:"name,attr"`
+					Value string `xml:"value,attr"`
+				} `xml:"attr"`
+			} `xml:"item"`
+		} `xml:"channel"`
+	}
+	if err := xml.NewDecoder(resp.Body).Decode(&rss); err != nil {
+		return nil, err
+	}
+
+	relProto := "torrent"
+	if proto == "newznab" {
+		relProto = "usenet"
+	}
+
+	out := make([]Release, 0, len(rss.Channel.Items))
+	for _, it := range rss.Channel.Items {
+		dlURL := it.Enclosure.URL
+		if dlURL == "" {
+			dlURL = it.Link
+		}
+		size := it.Size
+		if size == 0 {
+			size = it.Enclosure.Length
+		}
+		var seeders, peers int
+		for _, a := range it.Attrs {
+			switch strings.ToLower(a.Name) {
+			case "seeders":
+				seeders, _ = strconv.Atoi(a.Value)
+			case "peers":
+				peers, _ = strconv.Atoi(a.Value)
+			case "size":
+				if size == 0 {
+					size, _ = strconv.ParseInt(a.Value, 10, 64)
+				}
+			}
+		}
+		out = append(out, Release{
+			GUID:        it.GUID,
+			Title:       it.Title,
+			Indexer:     name,
+			Protocol:    relProto,
+			DownloadURL: dlURL,
+			SizeBytes:   size,
+			Seeders:     seeders,
+			Peers:       peers,
+			PublishDate: it.PubDate,
+			Parsed:      ParseReleaseTitle(it.Title),
+		})
+	}
+	return out, nil
+}

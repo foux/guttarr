@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, formatBytes, type RenamePreviewItem, type SeriesDetail } from '../lib/api';
+import { ReleaseSearchModal } from './ReleaseSearchModal';
 
 interface SeriesDetailViewProps {
   seriesId: string;
@@ -15,6 +16,7 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [renamePreview, setRenamePreview] = useState<RenamePreviewItem[] | null>(null);
+  const [searchTarget, setSearchTarget] = useState<{ query: string; issueId?: string } | null>(null);
 
   const loadSeries = useCallback(async () => {
     setLoading(true);
@@ -197,6 +199,7 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
               <th className="px-3 py-2.5">Type</th>
               <th className="px-3 py-2.5">Release</th>
               <th className="px-3 py-2.5">File / Status</th>
+              {isAdmin && <th className="px-3 py-2.5 text-right">Search</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-800">
@@ -234,6 +237,22 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                     </span>
                   )}
                 </td>
+                {isAdmin && (
+                  <td className="px-3 py-2.5 text-right">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSearchTarget({
+                          query: `${detail.title} ${iss.number}`,
+                          issueId: iss.id,
+                        })
+                      }
+                      className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                    >
+                      🔍 Search
+                    </button>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -282,6 +301,13 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
 
             {isAdmin && (
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSearchTarget({ query: detail.title })}
+                  className="cursor-pointer rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
+                >
+                  🔍 Search Series
+                </button>
                 <button
                   type="button"
                   disabled={busy}
@@ -472,6 +498,15 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
             </div>
           </div>
         </div>
+      )}
+      {searchTarget && (
+        <ReleaseSearchModal
+          initialQuery={searchTarget.query}
+          seriesId={detail.id}
+          issueId={searchTarget.issueId}
+          onClose={() => setSearchTarget(null)}
+          onGrabbed={() => void loadSeries()}
+        />
       )}
     </div>
   );
