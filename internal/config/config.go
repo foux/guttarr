@@ -12,21 +12,27 @@ import (
 
 // Config holds the runtime configuration for Guttarr.
 type Config struct {
-	Addr           string
-	DataDir        string
-	LogLevel       string
-	PublicURL      string
-	BrowseRoots    []string
-	TrustedProxies []string
+	Addr              string
+	DataDir           string
+	LogLevel          string
+	PublicURL         string
+	BrowseRoots       []string
+	TrustedProxies    []string
+	SecretKey         string
+	SecretKeyFile     string
+	SecretKeyPrevious string
 }
 
 // Load reads configuration from environment variables with sensible defaults.
 func Load() (Config, error) {
 	cfg := Config{
-		Addr:      envOrDefault("GUTTARR_ADDR", ":8787"),
-		DataDir:   envOrDefault("GUTTARR_DATA_DIR", "./data"),
-		LogLevel:  strings.ToLower(envOrDefault("GUTTARR_LOG_LEVEL", "info")),
-		PublicURL: strings.TrimRight(envOrDefault("GUTTARR_PUBLIC_URL", ""), "/"),
+		Addr:              envOrDefault("GUTTARR_ADDR", ":8787"),
+		DataDir:           envOrDefault("GUTTARR_DATA_DIR", "./data"),
+		LogLevel:          strings.ToLower(envOrDefault("GUTTARR_LOG_LEVEL", "info")),
+		PublicURL:         strings.TrimRight(envOrDefault("GUTTARR_PUBLIC_URL", ""), "/"),
+		SecretKey:         strings.TrimSpace(os.Getenv("GUTTARR_SECRET_KEY")),
+		SecretKeyFile:     strings.TrimSpace(os.Getenv("GUTTARR_SECRET_KEY_FILE")),
+		SecretKeyPrevious: strings.TrimSpace(os.Getenv("GUTTARR_SECRET_KEY_PREVIOUS")),
 	}
 
 	switch cfg.LogLevel {

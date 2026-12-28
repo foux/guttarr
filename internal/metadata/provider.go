@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/foux/guttarr/internal/secretbox"
 )
 
 var (
@@ -128,6 +130,12 @@ type Manager struct {
 	db        *sql.DB
 	providers map[string]Provider
 	limiter   *RateLimiter
+	secrets   *secretbox.Box
+}
+
+// SetSecretBox configures AES-256-GCM encryption at rest for provider API keys.
+func (m *Manager) SetSecretBox(box *secretbox.Box) {
+	m.secrets = box
 }
 
 // NewManager creates a Manager pre-populated with Bedetheque and Comic Vine providers.
@@ -217,6 +225,13 @@ func (m *Manager) GetConfig(ctx context.Context, id string) (*ProviderConfig, er
 		return nil, fmt.Errorf("get provider config: %w", err)
 	}
 	cfg.Enabled = enabled == 1
+	if cfg.APIKey != "" {
+		dec, decErr := m.secrets.Decrypt(cfg.APIKey)
+		if decErr != nil {
+			return nil, fmt.Errorf("decrypt provider api key: %w", decErr)
+		}
+		cfg.APIKey = dec
+	}
 	cfg.HasAPIKey = cfg.APIKey != ""
 	return &cfg, nil
 }
@@ -252,12 +267,17 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, enabled bool, bas
 		enabledInt = 1
 	}
 
+	encAPIKey, encErr := m.secrets.Encrypt(strings.TrimSpace(apiKey))
+	if encErr != nil {
+		return nil, fmt.Errorf("encrypt provider api key: %w", encErr)
+	}
+
 	now := time.Now().UTC()
 	_, err = m.db.ExecContext(ctx, `
 		UPDATE metadata_providers
 		SET enabled = ?, base_url = ?, api_key = ?, rate_limit_rpm = ?, default_language_iso = ?, updated_at = ?
 		WHERE id = ?`,
-		enabledInt, strings.TrimRight(strings.TrimSpace(baseURL), "/"), strings.TrimSpace(apiKey), rateLimitRPM, langISO, now, id,
+		enabledInt, strings.TrimRight(strings.TrimSpace(baseURL), "/"), encAPIKey, rateLimitRPM, langISO, now, id,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update provider config: %w", err)

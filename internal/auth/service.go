@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/foux/guttarr/internal/secretbox"
 	"github.com/google/uuid"
 )
 
@@ -66,12 +67,18 @@ type APIKey struct {
 
 // Service manages local authentication, OIDC, sessions, and API keys.
 type Service struct {
-	db *sql.DB
+	db      *sql.DB
+	secrets *secretbox.Box
 }
 
 // NewService creates a new authentication service backed by SQLite.
 func NewService(db *sql.DB) *Service {
 	return &Service{db: db}
+}
+
+// SetSecretBox configures AES-256-GCM encryption at rest for OIDC client secrets.
+func (s *Service) SetSecretBox(box *secretbox.Box) {
+	s.secrets = box
 }
 
 // NeedsSetup returns true when no user accounts exist yet.

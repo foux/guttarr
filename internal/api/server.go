@@ -24,6 +24,7 @@ import (
 	"github.com/foux/guttarr/internal/metadata"
 	"github.com/foux/guttarr/internal/notify"
 	"github.com/foux/guttarr/internal/rootfolder"
+	"github.com/foux/guttarr/internal/secretbox"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 )
@@ -38,6 +39,7 @@ type Options struct {
 	BrowseRoots     []string
 	DataDir         string
 	TrustedProxies  []string
+	SecretBox       *secretbox.Box
 }
 
 // Server wraps the Chi router and Huma OpenAPI instance.
@@ -97,10 +99,19 @@ func NewServer(opts Options) *Server {
 		fsBrowser.WithDeniedRoots(opts.DataDir)
 	}
 
+	authSvc := auth.NewService(opts.DB)
+	if opts.SecretBox != nil {
+		authSvc.SetSecretBox(opts.SecretBox)
+		metaMgr.SetSecretBox(opts.SecretBox)
+		idxSvc.SetSecretBox(opts.SecretBox)
+		dlSvc.SetSecretBox(opts.SecretBox)
+		notSvc.SetSecretBox(opts.SecretBox)
+	}
+
 	s := &Server{
 		router:      router,
 		db:          opts.DB,
-		auth:        auth.NewService(opts.DB),
+		auth:        authSvc,
 		rootFolders: rootfolder.NewService(opts.DB),
 		fsBrowser:   fsBrowser,
 		metadata:    metaMgr,

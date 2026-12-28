@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite"
@@ -16,12 +17,34 @@ import (
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
+func isFileDBPath(dbPath string) bool {
+	trimmed := strings.TrimSpace(dbPath)
+	return trimmed != "" && trimmed != ":memory:" && !strings.HasPrefix(trimmed, "file::memory:")
+}
+
+func enforceDBPermissions(dbPath string) {
+	if !isFileDBPath(dbPath) {
+		return
+	}
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			_ = os.Chmod(p, 0o600)
+		}
+	}
+}
+
 // Open initializes a SQLite database with WAL mode and foreign keys enabled,
-// then applies all embedded goose migrations.
+// enforces 0600 permissions on database files, and applies all embedded goose migrations.
 func Open(ctx context.Context, dbPath string) (*sql.DB, error) {
 	if dir := filepath.Dir(dbPath); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return nil, fmt.Errorf("create database directory: %w", err)
+		}
+	}
+
+	if isFileDBPath(dbPath) {
+		if f, err := os.OpenFile(dbPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+			_ = f.Close()
 		}
 	}
 
@@ -38,11 +61,13 @@ func Open(ctx context.Context, dbPath string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite database: %w", err)
 	}
+	enforceDBPermissions(dbPath)
 
 	if err := migrate(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
+	enforceDBPermissions(dbPath)
 
 	return db, nil
 }

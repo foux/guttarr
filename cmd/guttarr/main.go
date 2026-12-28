@@ -14,6 +14,7 @@ import (
 	"github.com/foux/guttarr/internal/api"
 	"github.com/foux/guttarr/internal/config"
 	"github.com/foux/guttarr/internal/database"
+	"github.com/foux/guttarr/internal/secretbox"
 	"github.com/foux/guttarr/web"
 )
 
@@ -52,6 +53,21 @@ func main() {
 		absDataDir = a
 	}
 
+	secretBox, err := secretbox.LoadOrCreate(absDataDir, cfg.SecretKey, cfg.SecretKeyFile, cfg.SecretKeyPrevious)
+	if err != nil {
+		logger.Error("failed to initialize secret encryption key", "error", err)
+		os.Exit(1)
+	}
+
+	migrated, err := database.MigrateSecrets(ctx, db, secretBox)
+	if err != nil {
+		logger.Error("failed to migrate encrypted secrets", "error", err)
+		os.Exit(1)
+	}
+	if migrated > 0 {
+		logger.Info("encrypted stored third-party secrets at rest", "count", migrated)
+	}
+
 	srv := api.NewServer(api.Options{
 		DB:             db,
 		Version:        Version,
@@ -60,6 +76,7 @@ func main() {
 		BrowseRoots:    cfg.BrowseRoots,
 		DataDir:        absDataDir,
 		TrustedProxies: cfg.TrustedProxies,
+		SecretBox:      secretBox,
 	})
 
 	go srv.StartScheduler(ctx)
