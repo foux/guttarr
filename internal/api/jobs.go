@@ -83,6 +83,13 @@ func (s *Server) registerJobRoutes() {
 		w.Header().Set("Connection", "keep-alive")
 		w.Header().Set("X-Accel-Buffering", "no")
 
+		// Subscribe before sending initial snapshots so no updates are missed on reconnect.
+		ch, unsub := s.jobs.Subscribe()
+		defer unsub()
+
+		queueCh, unsubQueue := s.automation.SubscribeQueue()
+		defer unsubQueue()
+
 		// Flush an initial SSE comment immediately so reverse proxies (Traefik/Nginx)
 		// establish the stream without buffering even when no jobs are currently active.
 		_, _ = fmt.Fprint(w, ": connected\n\n")
@@ -95,10 +102,14 @@ func (s *Server) registerJobRoutes() {
 				}
 			}
 		}
-		flusher.Flush()
 
-		ch, unsub := s.jobs.Subscribe()
-		defer unsub()
+		// Resynchronize the latest queue snapshot immediately on connect/reconnect.
+		if snap := s.automation.LastQueueSnapshot(); snap != nil {
+			if payload, err := json.Marshal(snap); err == nil {
+				_, _ = fmt.Fprintf(w, "event: queue\ndata: %s\n\n", payload)
+			}
+		}
+		flusher.Flush()
 
 		ticker := time.NewTicker(sseHeartbeatInterval)
 		defer ticker.Stop()
@@ -116,6 +127,14 @@ func (s *Server) registerJobRoutes() {
 				}
 				if payload, err := json.Marshal(job); err == nil {
 					_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+					flusher.Flush()
+				}
+			case snap, open := <-queueCh:
+				if !open {
+					return
+				}
+				if payload, err := json.Marshal(snap); err == nil {
+					_, _ = fmt.Fprintf(w, "event: queue\ndata: %s\n\n", payload)
 					flusher.Flush()
 				}
 			}

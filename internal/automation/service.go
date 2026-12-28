@@ -73,6 +73,7 @@ type Service struct {
 
 	mu      sync.Mutex
 	running map[string]bool
+	watcher *queueWatcher
 }
 
 // NewService creates a new automation service.
@@ -98,11 +99,14 @@ func NewService(
 		notifier:    notSvc,
 		jobs:        jt,
 		running:     make(map[string]bool),
+		watcher:     newQueueWatcher(),
 	}
 }
 
-// Start runs the background scheduler loop until ctx is canceled.
+// Start runs the background scheduler loop and adaptive queue watcher until ctx is canceled.
 func (s *Service) Start(ctx context.Context) {
+	go s.StartQueueWatcher(ctx)
+
 	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
 
@@ -308,6 +312,20 @@ func (s *Service) RunTaskNow(ctx context.Context, id string) (*ScheduledTask, er
 	)
 
 	t, err := s.getTask(ctx, id)
+	if id == "import_completed" {
+		// Refresh and broadcast updated import states (e.g. pending_import -> imported) to SSE subscribers,
+		// and run one follow-up pass if another download completed while this import was running.
+		runCtx := s.watcher.context()
+		if runCtx.Err() == nil {
+			retrigger := s.consumePendingInstantImport()
+			go func() {
+				_, _ = s.pollQueue(runCtx, false)
+				if retrigger {
+					s.triggerInstantAutoImport()
+				}
+			}()
+		}
+	}
 	if err != nil {
 		return nil, runErr
 	}
@@ -639,6 +657,7 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 			continue
 		}
 		grabbed++
+		s.NotifyGrab()
 		if s.notifier != nil {
 			_ = s.notifier.Dispatch(ctx, notify.EventGrab, "Grabbed Release",
 				fmt.Sprintf("%s #%s sent to %s (%s).", w.seriesTitle, w.number, clientName, best.Title))

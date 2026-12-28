@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { api, formatBytes, type BackgroundJob, type QueueItem } from '../lib/api';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  api,
+  formatBytes,
+  type BackgroundJob,
+  type QueueItem,
+  type QueueSnapshot,
+  type QueueWatcherStatus,
+} from '../lib/api';
 import { ManualImportModal } from './ManualImportModal';
 import { ReleaseSearchModal } from './ReleaseSearchModal';
 
@@ -19,10 +26,12 @@ function importStatePriority(state?: QueueItem['import_state']): number {
       return 2;
     case 'pending_import':
       return 3;
-    case 'imported':
+    case 'stalled':
       return 4;
-    default:
+    case 'imported':
       return 5;
+    default:
+      return 6;
   }
 }
 
@@ -70,15 +79,59 @@ function renderImportBadge(item: QueueItem) {
           Downloading
         </span>
       );
+    case 'stalled':
+      return (
+        <span className="inline-flex rounded-full border border-zinc-600/70 bg-zinc-800/80 px-2.5 py-0.5 text-[11px] font-medium text-zinc-300">
+          ⏸ Stalled
+        </span>
+      );
     default:
       return <span className="capitalize text-zinc-300">{item.status}</span>;
   }
 }
 
+function renderWatcherBadge(watcher: QueueWatcherStatus | null) {
+  if (!watcher) return null;
+  const secs = Math.max(1, Math.round(watcher.poll_interval_ms / 1000));
+  if (watcher.state === 'active') {
+    return (
+      <span
+        title="Monitoring active download(s) — auto-import triggers immediately on completion"
+        className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] text-emerald-300"
+      >
+        <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+        Live ({secs}s)
+      </span>
+    );
+  }
+  if (watcher.state === 'cooldown') {
+    return (
+      <span
+        title="No active download progress detected — backing off to idle"
+        className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-0.5 font-mono text-[11px] text-amber-300"
+      >
+        <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />
+        Cooling down ({secs}s)
+      </span>
+    );
+  }
+  return (
+    <span
+      title="Watcher paused while no download is actively progressing (scheduled auto-import still checks periodically)"
+      className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-800/80 px-2.5 py-0.5 font-mono text-[11px] text-zinc-400"
+    >
+      <span className="inline-block h-1.5 w-1.5 rounded-full bg-zinc-500" />
+      Idle{watcher.stalled_count > 0 ? ` · ${watcher.stalled_count} stalled` : ''}
+    </span>
+  );
+}
+
 export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
   const [items, setItems] = useState<QueueItem[]>([]);
+  const [watcher, setWatcher] = useState<QueueWatcherStatus | null>(null);
   const [jobs, setJobs] = useState<BackgroundJob[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [adhocQuery, setAdhocQuery] = useState('');
   const [modalQuery, setModalQuery] = useState<string | null>(null);
   const [manualImportItem, setManualImportItem] = useState<QueueItem | null>(null);
@@ -91,21 +144,52 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
     message: string;
   } | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const queueGenRef = useRef(0);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (silent = false) => {
+    const startGen = queueGenRef.current;
+    if (silent) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     try {
       const [qRes, jRes] = await Promise.all([api.listQueue(), api.listJobs()]);
-      setItems(qRes.items);
+      // Never let a slower HTTP response overwrite a newer live SSE queue snapshot.
+      if (queueGenRef.current === startGen) {
+        setItems(qRes.items);
+        if (qRes.watcher) {
+          setWatcher(qRes.watcher);
+        }
+      }
       setJobs(jRes.jobs);
     } finally {
-      setLoading(false);
+      if (silent) {
+        setRefreshing(false);
+      } else {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void loadData();
+    void loadData(false);
   }, [loadData]);
+
+  useEffect(() => {
+    const onQueueUpdate = (ev: Event) => {
+      const snap = (ev as CustomEvent<QueueSnapshot>).detail;
+      if (!snap || !Array.isArray(snap.items)) return;
+      queueGenRef.current += 1;
+      setItems(snap.items);
+      if (snap.watcher) {
+        setWatcher(snap.watcher);
+      }
+      setLoading(false);
+    };
+    window.addEventListener('guttarr:queue-update', onQueueUpdate);
+    return () => window.removeEventListener('guttarr:queue-update', onQueueUpdate);
+  }, []);
 
   useEffect(() => {
     const onJobUpdate = (ev: Event) => {
@@ -121,7 +205,7 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
         return [job, ...prev].slice(0, 25);
       });
       if (job.kind === 'import_completed' && job.status !== 'running') {
-        void loadData();
+        void loadData(true);
       }
     };
     window.addEventListener('guttarr:job-update', onJobUpdate);
@@ -192,7 +276,7 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
         tone: 'success',
         message: `Auto-Import finished: ${task.last_message || task.last_status}`,
       });
-      await loadData();
+      await loadData(true);
     } catch (err) {
       const raw = err instanceof Error ? err.message : 'Auto-Import failed';
       if (raw.toLowerCase().includes('already running')) {
@@ -252,10 +336,11 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
           )}
           <button
             type="button"
-            onClick={() => void loadData()}
-            className="cursor-pointer rounded-xl border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+            disabled={refreshing}
+            onClick={() => void loadData(true)}
+            className="cursor-pointer rounded-xl border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-60"
           >
-            Refresh
+            {refreshing ? 'Refreshing…' : 'Refresh'}
           </button>
         </div>
       </div>
@@ -301,12 +386,13 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
       {/* Download Queue */}
       <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-4 py-3 text-xs">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="font-semibold text-white">Download Queue</h2>
             <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-400">
               {visibleItems.length}
               {!showImported && importedCount > 0 ? ` / ${items.length}` : ''}
             </span>
+            {renderWatcherBadge(watcher)}
           </div>
           {importedCount > 0 && (
             <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-400 hover:text-zinc-200">
@@ -436,7 +522,13 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
                       <td className="w-36 px-3 py-2.5">
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
                           <div
-                            className={`h-full ${it.progress_pct >= 100 ? 'bg-emerald-400' : 'bg-amber-500'}`}
+                            className={`h-full transition-all duration-300 ${
+                              it.progress_pct >= 100
+                                ? 'bg-emerald-400'
+                                : it.import_state === 'stalled'
+                                  ? 'bg-zinc-500'
+                                  : 'bg-amber-500'
+                            }`}
                             style={{ width: `${Math.min(100, Math.round(it.progress_pct))}%` }}
                           />
                         </div>
@@ -460,6 +552,8 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
                             >
                               📥 Manual Import
                             </button>
+                          ) : it.import_state === 'stalled' ? (
+                            <span className="text-[11px] text-zinc-500">Stalled</span>
                           ) : (
                             <span className="text-[11px] text-zinc-500">Waiting…</span>
                           )}

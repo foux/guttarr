@@ -408,9 +408,28 @@ export interface QueueItem {
   category: string;
   added_at?: string;
   local_path?: string;
-  import_state?: 'downloading' | 'pending_import' | 'partial' | 'needs_manual_import' | 'imported';
+  import_state?:
+    | 'downloading'
+    | 'stalled'
+    | 'pending_import'
+    | 'partial'
+    | 'needs_manual_import'
+    | 'imported';
   import_detail?: string;
   file_count?: number;
+}
+
+export interface QueueWatcherStatus {
+  state: 'idle' | 'active' | 'cooldown';
+  poll_interval_ms: number;
+  active_count: number;
+  stalled_count: number;
+  updated_at?: string;
+}
+
+export interface QueueSnapshot {
+  items: QueueItem[];
+  watcher: QueueWatcherStatus;
 }
 
 export interface ImportFileCandidate {
@@ -811,7 +830,7 @@ export const api = {
       `/api/v1/download-clients/${encodeURIComponent(id)}/test`,
       { method: 'POST' },
     ),
-  listQueue: () => request<{ items: QueueItem[] }>('/api/v1/queue'),
+  listQueue: () => request<{ items: QueueItem[]; watcher?: QueueWatcherStatus }>('/api/v1/queue'),
   inspectDownload: (payload: { client_id?: string; title?: string; save_path: string }) =>
     request<ImportInspection>('/api/v1/import/inspect', {
       method: 'POST',

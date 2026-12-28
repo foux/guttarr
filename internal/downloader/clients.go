@@ -112,27 +112,54 @@ func testQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig) (
 	return "qBittorrent " + strings.TrimSpace(string(ver)), nil
 }
 
-func addQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig, downloadURL string) error {
-	c := qbitClient(base)
-	if err := qbitLogin(ctx, c, cfg); err != nil {
+func (s *Service) ensureQBitLoggedIn(ctx context.Context, sess *qbitSession, cfg ClientConfig) error {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.loggedIn {
+		return nil
+	}
+	if err := qbitLogin(ctx, sess.client, cfg); err != nil {
 		return err
 	}
+	sess.loggedIn = true
+	return nil
+}
 
-	// If downloadURL is an HTTP(S) URL (e.g. Prowlarr proxy), fetch the .torrent bytes
-	// directly in Guttarr (or follow redirects until a magnet: URI) so qBittorrent behind
-	// a VPN container doesn't need to reach Prowlarr directly.
+func (s *Service) addQBittorrentWithSession(ctx context.Context, cfg ClientConfig, downloadURL string) error {
+	// Fetch .torrent bytes or follow magnet redirect outside the qBit session first.
+	var torrentBytes []byte
 	if !strings.HasPrefix(strings.ToLower(downloadURL), "magnet:") {
-		torrentBytes, magnetURI, err := fetchTorrentOrMagnet(ctx, base, downloadURL)
+		tb, magnetURI, err := fetchTorrentOrMagnet(ctx, s.client, downloadURL)
 		if err != nil {
 			return fmt.Errorf("fetch torrent from indexer: %w", err)
 		}
 		if magnetURI != "" {
 			downloadURL = magnetURI
 		} else {
-			return uploadTorrentBytesToQBit(ctx, c, cfg, torrentBytes)
+			torrentBytes = tb
 		}
 	}
 
+	attempt := func(sess *qbitSession) (int, error) {
+		if err := s.ensureQBitLoggedIn(ctx, sess, cfg); err != nil {
+			return 0, err
+		}
+		if len(torrentBytes) > 0 {
+			return uploadTorrentBytesToQBit(ctx, sess.client, cfg, torrentBytes)
+		}
+		return addQBittorrentURL(ctx, sess.client, cfg, downloadURL)
+	}
+
+	sess := s.getQBitSession(cfg)
+	statusCode, err := attempt(sess)
+	if err != nil && statusCode == http.StatusForbidden {
+		sess = s.resetQBitSession(cfg, sess)
+		_, err = attempt(sess)
+	}
+	return err
+}
+
+func addQBittorrentURL(ctx context.Context, c *http.Client, cfg ClientConfig, downloadURL string) (int, error) {
 	form := url.Values{}
 	form.Set("urls", downloadURL)
 	if cfg.Category != "" {
@@ -140,20 +167,20 @@ func addQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig, do
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL+"/api/v2/torrents/add", strings.NewReader(form.Encode()))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	resp, err := c.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 || strings.Contains(strings.ToLower(string(respBody)), "fails") {
-		return fmt.Errorf("qbittorrent add failed: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return resp.StatusCode, fmt.Errorf("qbittorrent add failed: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
-	return nil
+	return resp.StatusCode, nil
 }
 
 func fetchTorrentOrMagnet(ctx context.Context, base *http.Client, rawURL string) (torrentBytes []byte, magnetURI string, err error) {
@@ -194,62 +221,93 @@ func fetchTorrentOrMagnet(ctx context.Context, base *http.Client, rawURL string)
 	return data, "", nil
 }
 
-func uploadTorrentBytesToQBit(ctx context.Context, client *http.Client, cfg ClientConfig, torrentBytes []byte) error {
+func uploadTorrentBytesToQBit(ctx context.Context, client *http.Client, cfg ClientConfig, torrentBytes []byte) (int, error) {
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 
 	part, err := mw.CreateFormFile("torrents", "release.torrent")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if _, err := part.Write(torrentBytes); err != nil {
-		return err
+		return 0, err
 	}
 	if cfg.Category != "" {
 		_ = mw.WriteField("category", cfg.Category)
 	}
 	if err := mw.Close(); err != nil {
-		return err
+		return 0, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL+"/api/v2/torrents/add", &body)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 || strings.Contains(strings.ToLower(string(respBody)), "fails") {
-		return fmt.Errorf("qbittorrent multipart add failed: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return resp.StatusCode, fmt.Errorf("qbittorrent multipart add failed: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
-	return nil
+	return resp.StatusCode, nil
 }
 
-func queueQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig) ([]QueueItem, error) {
-	c := qbitClient(base)
-	if err := qbitLogin(ctx, c, cfg); err != nil {
-		return nil, err
+func (s *Service) queueQBittorrentWithSession(ctx context.Context, cfg ClientConfig) ([]QueueItem, error) {
+	attempt := func(sess *qbitSession) ([]QueueItem, int, error) {
+		if err := s.ensureQBitLoggedIn(ctx, sess, cfg); err != nil {
+			return nil, 0, err
+		}
+		return fetchQBittorrentQueue(ctx, sess.client, cfg)
 	}
+
+	sess := s.getQBitSession(cfg)
+	items, statusCode, err := attempt(sess)
+	if err != nil && statusCode == http.StatusForbidden {
+		sess = s.resetQBitSession(cfg, sess)
+		items, _, err = attempt(sess)
+	}
+	return items, err
+}
+
+func mapQBittorrentState(state string, progress float64) string {
+	st := strings.ToLower(strings.TrimSpace(state))
+	switch {
+	case progress >= 1.0 || strings.Contains(st, "up"):
+		return "completed"
+	case strings.Contains(st, "stalleddl"):
+		return "stalled"
+	case strings.Contains(st, "queueddl"):
+		return "queued"
+	case strings.Contains(st, "paused") || strings.Contains(st, "stopped"):
+		return "paused"
+	case strings.Contains(st, "error") || strings.Contains(st, "missingfiles"):
+		return "error"
+	default:
+		return "downloading"
+	}
+}
+
+func fetchQBittorrentQueue(ctx context.Context, c *http.Client, cfg ClientConfig) ([]QueueItem, int, error) {
 	endpoint := cfg.URL + "/api/v2/torrents/info"
 	if cfg.Category != "" {
 		endpoint += "?category=" + url.QueryEscape(cfg.Category)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("qbittorrent queue HTTP %d", resp.StatusCode)
+		return nil, resp.StatusCode, fmt.Errorf("qbittorrent queue HTTP %d", resp.StatusCode)
 	}
 
 	var torrents []struct {
@@ -264,19 +322,12 @@ func queueQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig) 
 		AddedOn     int64   `json:"added_on"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&torrents); err != nil {
-		return nil, err
+		return nil, resp.StatusCode, err
 	}
 
 	out := make([]QueueItem, 0, len(torrents))
 	for _, t := range torrents {
-		status := "downloading"
-		if t.Progress >= 1.0 || strings.Contains(strings.ToLower(t.State), "up") {
-			status = "completed"
-		} else if strings.Contains(strings.ToLower(t.State), "paused") || strings.Contains(strings.ToLower(t.State), "stopped") {
-			status = "paused"
-		} else if strings.Contains(strings.ToLower(t.State), "error") {
-			status = "error"
-		}
+		status := mapQBittorrentState(t.State, t.Progress)
 		var addedAt *time.Time
 		if t.AddedOn > 0 {
 			tm := time.Unix(t.AddedOn, 0).UTC()
@@ -297,7 +348,7 @@ func queueQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig) 
 			AddedAt:     addedAt,
 		})
 	}
-	return out, nil
+	return out, resp.StatusCode, nil
 }
 
 // --- SABnzbd JSON API ---

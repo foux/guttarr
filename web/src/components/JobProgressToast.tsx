@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type BackgroundJob } from '../lib/api';
+import { api, type BackgroundJob, type QueueSnapshot } from '../lib/api';
 
 export function JobProgressToast() {
   const [jobs, setJobs] = useState<Record<string, BackgroundJob>>({});
@@ -76,6 +76,18 @@ export function JobProgressToast() {
           // Ignore malformed SSE frames.
         }
       };
+
+      next.addEventListener?.('queue', (ev) => {
+        retryDelayMs = MIN_RETRY_MS;
+        try {
+          const snap = JSON.parse((ev as MessageEvent).data) as QueueSnapshot;
+          window.dispatchEvent(
+            new CustomEvent<QueueSnapshot>('guttarr:queue-update', { detail: snap }),
+          );
+        } catch {
+          // Ignore malformed SSE frames.
+        }
+      });
 
       next.onerror = () => {
         // Browsers permanently close EventSource on 502/503 proxy errors during restarts;

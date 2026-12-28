@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/cookiejar"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,10 +29,19 @@ type GrabInput struct {
 	DownloadURL string
 }
 
+type qbitSession struct {
+	mu          sync.Mutex
+	fingerprint string
+	client      *http.Client
+	loggedIn    bool
+}
+
 // Service manages download clients, grabbing releases, and querying the unified queue.
 type Service struct {
-	db     *sql.DB
-	client *http.Client
+	db           *sql.DB
+	client       *http.Client
+	qbitMu       sync.Mutex
+	qbitSessions map[string]*qbitSession
 }
 
 // NewService creates a downloader service.
@@ -38,7 +49,45 @@ func NewService(db *sql.DB, httpClient *http.Client) *Service {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 20 * time.Second}
 	}
-	return &Service{db: db, client: httpClient}
+	return &Service{
+		db:           db,
+		client:       httpClient,
+		qbitSessions: make(map[string]*qbitSession),
+	}
+}
+
+func (s *Service) newQBitSession(cfg ClientConfig, fp string) *qbitSession {
+	jar, _ := cookiejar.New(nil)
+	c := *s.client
+	c.Jar = jar
+	return &qbitSession{
+		fingerprint: fp,
+		client:      &c,
+	}
+}
+
+func (s *Service) getQBitSession(cfg ClientConfig) *qbitSession {
+	fp := cfg.URL + "|" + cfg.Username + "|" + cfg.Password
+	s.qbitMu.Lock()
+	defer s.qbitMu.Unlock()
+	if sess, ok := s.qbitSessions[cfg.ID]; ok && sess.fingerprint == fp {
+		return sess
+	}
+	sess := s.newQBitSession(cfg, fp)
+	s.qbitSessions[cfg.ID] = sess
+	return sess
+}
+
+func (s *Service) resetQBitSession(cfg ClientConfig, stale *qbitSession) *qbitSession {
+	fp := cfg.URL + "|" + cfg.Username + "|" + cfg.Password
+	s.qbitMu.Lock()
+	defer s.qbitMu.Unlock()
+	if cur, ok := s.qbitSessions[cfg.ID]; ok && cur != stale && cur.fingerprint == fp {
+		return cur
+	}
+	sess := s.newQBitSession(cfg, fp)
+	s.qbitSessions[cfg.ID] = sess
+	return sess
 }
 
 // ListClients returns all configured download clients with secrets stripped.
@@ -137,6 +186,9 @@ func (s *Service) DeleteClient(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	s.qbitMu.Lock()
+	delete(s.qbitSessions, id)
+	s.qbitMu.Unlock()
 	return nil
 }
 
@@ -195,7 +247,7 @@ func (s *Service) GrabRelease(ctx context.Context, in GrabInput) (clientName str
 
 	switch selected.ClientType {
 	case "qbittorrent":
-		err = addQBittorrent(ctx, s.client, *selected, in.DownloadURL)
+		err = s.addQBittorrentWithSession(ctx, *selected, in.DownloadURL)
 	case "sabnzbd":
 		err = addSABnzbd(ctx, s.client, *selected, in.DownloadURL, in.Title)
 	case "nzbget":
@@ -251,7 +303,7 @@ func (s *Service) ListQueue(ctx context.Context) ([]QueueItem, error) {
 		var items []QueueItem
 		switch cfg.ClientType {
 		case "qbittorrent":
-			items, err = queueQBittorrent(ctx, s.client, *cfg)
+			items, err = s.queueQBittorrentWithSession(ctx, *cfg)
 		case "sabnzbd":
 			items, err = queueSABnzbd(ctx, s.client, *cfg)
 		case "nzbget":

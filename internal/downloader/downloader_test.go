@@ -204,3 +204,68 @@ func TestQBittorrentMultipartTorrentUploadAndMagnetRedirect(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "magnet:?xt=urn:btih:abcdef1234567890", receivedMagnet)
 }
+
+func TestQBittorrentStalledMappingAndSessionReuse(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "qbit-session.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	loginCalls := 0
+	currentSID := "sid-1"
+	qbitMux := http.NewServeMux()
+	qbitMux.HandleFunc("/api/v2/auth/login", func(w http.ResponseWriter, _ *http.Request) {
+		loginCalls++
+		http.SetCookie(w, &http.Cookie{Name: "SID", Value: currentSID, Path: "/"})
+		_, _ = w.Write([]byte("Ok."))
+	})
+	qbitMux.HandleFunc("/api/v2/torrents/info", func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie("SID")
+		if err != nil || c.Value != currentSID {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"hash": "h1", "name": "Active.T01.cbz", "state": "downloading", "progress": 0.4, "size": 1000, "dlspeed": 500000, "category": "guttarr"},
+			{"hash": "h2", "name": "Young.Black.Jack.T01-T05", "state": "stalledDL", "progress": 0.0, "size": 4000, "dlspeed": 0, "category": "guttarr"},
+			{"hash": "h3", "name": "Queued.T02.cbz", "state": "queuedDL", "progress": 0.0, "size": 2000, "dlspeed": 0, "category": "guttarr"},
+			{"hash": "h4", "name": "Paused.T03.cbz", "state": "pausedDL", "progress": 0.2, "size": 2000, "dlspeed": 0, "category": "guttarr"},
+			{"hash": "h5", "name": "Done.T04.cbz", "state": "stalledUP", "progress": 1.0, "size": 3000, "dlspeed": 0, "category": "guttarr"},
+		})
+	})
+	qbitSrv := httptest.NewServer(qbitMux)
+	defer qbitSrv.Close()
+
+	svc := downloader.NewService(db, qbitSrv.Client())
+	_, err = svc.CreateClient(ctx, downloader.ClientConfig{
+		Name: "qBittorrent", ClientType: "qbittorrent", URL: qbitSrv.URL,
+		Username: "admin", Password: "secret", Category: "guttarr", Priority: 1, Enabled: true,
+	})
+	require.NoError(t, err)
+
+	// Poll 3 times: should reuse the cookie and login only once.
+	var items []downloader.QueueItem
+	for range 3 {
+		items, err = svc.ListQueue(ctx)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 1, loginCalls, "expected qBittorrent session cookie to be reused across polls")
+	require.Len(t, items, 5)
+
+	statusByID := make(map[string]string, len(items))
+	for _, it := range items {
+		statusByID[it.ID] = it.Status
+	}
+	assert.Equal(t, "downloading", statusByID["h1"])
+	assert.Equal(t, "stalled", statusByID["h2"])
+	assert.Equal(t, "queued", statusByID["h3"])
+	assert.Equal(t, "paused", statusByID["h4"])
+	assert.Equal(t, "completed", statusByID["h5"])
+
+	// Simulate expired session cookie -> service must automatically re-login once and retry.
+	currentSID = "sid-2"
+	items, err = svc.ListQueue(ctx)
+	require.NoError(t, err)
+	assert.Len(t, items, 5)
+	assert.Equal(t, 2, loginCalls, "expected automatic re-login after HTTP 403")
+}

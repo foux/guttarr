@@ -80,4 +80,21 @@ func TestJobsSSEInitialFlushHeartbeatAndUpdates(t *testing.T) {
 		}
 	}
 	assert.True(t, foundJob, "expected live job JSON frame on SSE stream")
+
+	// 4. Queue snapshot update arrives as a named "event: queue" SSE frame.
+	_, err = srv.automation.CheckQueueSnapshot(ctx)
+	require.NoError(t, err)
+
+	foundQueueEvent := false
+	for i := 0; i < 12; i++ {
+		line := readLine()
+		if line == "event: queue" {
+			dataLine := readLine()
+			if strings.HasPrefix(dataLine, "data: ") && strings.Contains(dataLine, `"watcher"`) {
+				foundQueueEvent = true
+				break
+			}
+		}
+	}
+	assert.True(t, foundQueueEvent, "expected named 'event: queue' snapshot frame on SSE stream")
 }
