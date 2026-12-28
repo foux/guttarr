@@ -24,6 +24,9 @@ describe('RootFoldersView with Folder Browser and Edit support', () => {
         media_type: 'bd',
         default_metadata_provider: 'bedetheque',
         default_naming_template: '{Series Title} - T{Issue:00}.{Ext}',
+        default_monitor_policy: 'main_only',
+        default_monitor_specials: false,
+        default_monitor_omnibuses: false,
         accessible: true,
         free_space_bytes: 1024 * 1024 * 1024,
         created_at: '2026-12-27T00:00:00Z',
@@ -98,6 +101,9 @@ describe('RootFoldersView with Folder Browser and Edit support', () => {
         media_type: 'bd',
         default_metadata_provider: 'bedetheque',
         default_naming_template: '{Series Title} - T{Issue:00}.{Ext}',
+        default_monitor_policy: 'main_only',
+        default_monitor_specials: false,
+        default_monitor_omnibuses: false,
         accessible: true,
         free_space_bytes: 1024 * 1024 * 1024,
         created_at: '2026-12-27T00:00:00Z',
@@ -161,6 +167,58 @@ describe('RootFoldersView with Folder Browser and Edit support', () => {
       expect(updatedPayload).toMatchObject({
         name: 'BDs Tous Publics',
         path: '/datas/medias/BDs/Tous-publics',
+      });
+    });
+  });
+
+  it('allows configuring default monitoring policy, specials, and omnibuses on a root folder', async () => {
+    let createdPayload: Record<string, unknown> | null = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost');
+      if (url.pathname === '/api/v1/root-folders' && (!init?.method || init.method === 'GET')) {
+        return jsonResponse({
+          root_folders: [
+            {
+              id: 'rf-1',
+              name: 'BD Franco-Belge',
+              path: '/datas/medias/BDs',
+              media_type: 'bd',
+              default_metadata_provider: 'bedetheque',
+              default_naming_template: '{Series Title} - T{Issue:00}.{Ext}',
+              default_monitor_policy: 'main_only',
+              default_monitor_specials: true,
+              default_monitor_omnibuses: false,
+              accessible: true,
+              free_space_bytes: 1024 * 1024 * 1024,
+              created_at: '2026-12-27T00:00:00Z',
+              updated_at: '2026-12-27T00:00:00Z',
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/root-folders' && init?.method === 'POST') {
+        createdPayload = JSON.parse(String(init.body));
+        return jsonResponse({ id: 'rf-2', ...createdPayload, accessible: true, free_space_bytes: 0 });
+      }
+      return jsonResponse({}, 200);
+    });
+
+    render(<RootFoldersView isAdmin={true} />);
+    expect(await screen.findByText(/Main \+ HS/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Root Folder' }));
+    fireEvent.change(screen.getByLabelText('Library Name'), { target: { value: 'Mangas' } });
+    fireEvent.change(screen.getByLabelText('Filesystem Path'), { target: { value: '/datas/medias/Mangas' } });
+    fireEvent.change(screen.getByLabelText('Monitoring Preset'), { target: { value: 'future' } });
+    fireEvent.click(screen.getByLabelText(/Specials \(HS\)/i));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Library' }));
+
+    await waitFor(() => {
+      expect(createdPayload).toMatchObject({
+        name: 'Mangas',
+        default_monitor_policy: 'future',
+        default_monitor_specials: true,
+        default_monitor_omnibuses: false,
       });
     });
   });

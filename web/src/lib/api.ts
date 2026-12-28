@@ -49,6 +49,8 @@ export interface OIDCConfig {
   auto_register: boolean;
 }
 
+export type MonitorPolicy = 'main_only' | 'all' | 'future' | 'none';
+
 export interface RootFolder {
   id: string;
   name: string;
@@ -56,6 +58,9 @@ export interface RootFolder {
   media_type: 'bd' | 'comic' | 'manga' | 'mixed';
   default_metadata_provider: string;
   default_naming_template: string;
+  default_monitor_policy: MonitorPolicy;
+  default_monitor_specials: boolean;
+  default_monitor_omnibuses: boolean;
   accessible: boolean;
   free_space_bytes: number;
   created_at: string;
@@ -148,6 +153,10 @@ export interface Series {
   synopsis: string;
   cover_url: string;
   monitored: boolean;
+  monitor_policy: MonitorPolicy;
+  monitor_specials: boolean;
+  monitor_omnibuses: boolean;
+  monitor_policy_inherited: boolean;
   have_count: number;
   total_count: number;
   external_ids: ExternalID[];
@@ -156,6 +165,9 @@ export interface Series {
 }
 
 export interface SeriesDetail extends Series {
+  root_folder_monitor_policy: MonitorPolicy;
+  root_folder_monitor_specials: boolean;
+  root_folder_monitor_omnibuses: boolean;
   issues: Issue[];
 }
 
@@ -370,6 +382,9 @@ export const api = {
     media_type: RootFolder['media_type'];
     default_metadata_provider: string;
     default_naming_template: string;
+    default_monitor_policy?: MonitorPolicy;
+    default_monitor_specials?: boolean;
+    default_monitor_omnibuses?: boolean;
   }) =>
     request<RootFolder>('/api/v1/root-folders', {
       method: 'POST',
@@ -383,6 +398,9 @@ export const api = {
       media_type: RootFolder['media_type'];
       default_metadata_provider: string;
       default_naming_template: string;
+      default_monitor_policy?: MonitorPolicy;
+      default_monitor_specials?: boolean;
+      default_monitor_omnibuses?: boolean;
     },
   ) =>
     request<RootFolder>(`/api/v1/root-folders/${encodeURIComponent(id)}`, {
@@ -443,6 +461,9 @@ export const api = {
     external_id: string;
     media_type?: string;
     monitor_strategy?: string;
+    monitor_policy?: MonitorPolicy | 'inherit';
+    monitor_specials?: boolean;
+    monitor_omnibuses?: boolean;
   }) =>
     request<SeriesDetail>('/api/v1/series', {
       method: 'POST',
@@ -453,6 +474,21 @@ export const api = {
     request<SeriesDetail>(`/api/v1/series/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify({ monitored }),
+    }),
+  updateSeriesMonitoring: (
+    id: string,
+    payload: {
+      monitored?: boolean;
+      inherit?: boolean;
+      monitor_policy?: MonitorPolicy | 'inherit';
+      monitor_specials?: boolean;
+      monitor_omnibuses?: boolean;
+      apply_to_existing?: boolean;
+    },
+  ) =>
+    request<SeriesDetail>(`/api/v1/series/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     }),
   deleteSeries: (id: string) =>
     request<void>(`/api/v1/series/${encodeURIComponent(id)}`, { method: 'DELETE' }),

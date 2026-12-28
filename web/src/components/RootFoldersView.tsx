@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { api, formatBytes, type RootFolder } from '../lib/api';
+import { api, formatBytes, type MonitorPolicy, type RootFolder } from '../lib/api';
+import { formatMonitoringPolicy, policyBadgeClass } from '../lib/monitoring';
 import { FolderBrowserModal } from './FolderBrowserModal';
+import { MonitoringPolicyFields } from './MonitoringPolicyFields';
 
 interface RootFoldersViewProps {
   isAdmin: boolean;
@@ -22,6 +24,9 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
   const [mediaType, setMediaType] = useState<RootFolder['media_type']>('bd');
   const [provider, setProvider] = useState('bedetheque');
   const [template, setTemplate] = useState(DEFAULT_NAMING_TEMPLATE);
+  const [monitorPolicy, setMonitorPolicy] = useState<MonitorPolicy>('main_only');
+  const [monitorSpecials, setMonitorSpecials] = useState(false);
+  const [monitorOmnibuses, setMonitorOmnibuses] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const loadFolders = useCallback(async () => {
@@ -49,6 +54,9 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
     setMediaType('bd');
     setProvider('bedetheque');
     setTemplate(DEFAULT_NAMING_TEMPLATE);
+    setMonitorPolicy('main_only');
+    setMonitorSpecials(false);
+    setMonitorOmnibuses(false);
     setShowModal(true);
   }
 
@@ -59,6 +67,9 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
     setMediaType(folder.media_type);
     setProvider(folder.default_metadata_provider);
     setTemplate(folder.default_naming_template);
+    setMonitorPolicy(folder.default_monitor_policy || 'main_only');
+    setMonitorSpecials(Boolean(folder.default_monitor_specials));
+    setMonitorOmnibuses(Boolean(folder.default_monitor_omnibuses));
     setShowModal(true);
   }
 
@@ -91,6 +102,9 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
         media_type: mediaType,
         default_metadata_provider: provider,
         default_naming_template: template,
+        default_monitor_policy: monitorPolicy,
+        default_monitor_specials: monitorPolicy === 'none' ? false : monitorSpecials,
+        default_monitor_omnibuses: monitorPolicy === 'none' ? false : monitorOmnibuses,
       };
       if (editingFolder) {
         await api.updateRootFolder(editingFolder.id, payload);
@@ -173,6 +187,18 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
                   </span>
                   <span className="rounded-full border border-zinc-700 px-2 py-0.5 text-xs text-zinc-400">
                     Provider: <strong className="text-zinc-200">{f.default_metadata_provider}</strong>
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-xs font-medium ${policyBadgeClass(
+                      f.default_monitor_policy || 'main_only',
+                    )}`}
+                  >
+                    ★{' '}
+                    {formatMonitoringPolicy(
+                      f.default_monitor_policy || 'main_only',
+                      Boolean(f.default_monitor_specials),
+                      Boolean(f.default_monitor_omnibuses),
+                    )}
                   </span>
                   {!f.accessible && (
                     <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-xs text-red-400">
@@ -333,6 +359,28 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-white"
                   />
                 </div>
+              </div>
+
+              <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-white">Default Monitoring Policy</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${policyBadgeClass(monitorPolicy)}`}
+                  >
+                    {formatMonitoringPolicy(monitorPolicy, monitorSpecials, monitorOmnibuses)}
+                  </span>
+                </div>
+                <MonitoringPolicyFields
+                  idPrefix="rf-mon"
+                  policy={monitorPolicy}
+                  specials={monitorSpecials}
+                  omnibuses={monitorOmnibuses}
+                  onChange={(next) => {
+                    setMonitorPolicy(next.policy);
+                    setMonitorSpecials(next.specials);
+                    setMonitorOmnibuses(next.omnibuses);
+                  }}
+                />
               </div>
 
               <div className="flex justify-end gap-2 border-t border-zinc-800 pt-3">

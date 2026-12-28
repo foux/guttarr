@@ -73,6 +73,10 @@ type Series struct {
 	Synopsis                string       `json:"synopsis"`
 	CoverURL                string       `json:"cover_url"`
 	Monitored               bool         `json:"monitored"`
+	MonitorPolicy           string       `json:"monitor_policy"`
+	MonitorSpecials         bool         `json:"monitor_specials"`
+	MonitorOmnibuses        bool         `json:"monitor_omnibuses"`
+	MonitorPolicyInherited  bool         `json:"monitor_policy_inherited"`
 	HaveCount               int          `json:"have_count"`
 	TotalCount              int          `json:"total_count"`
 	ExternalIDs             []ExternalID `json:"external_ids"`
@@ -83,17 +87,23 @@ type Series struct {
 // SeriesDetail includes the full ordered list of issues and attached files.
 type SeriesDetail struct {
 	Series
-	Issues []Issue `json:"issues"`
+	RootFolderMonitorPolicy    string  `json:"root_folder_monitor_policy"`
+	RootFolderMonitorSpecials  bool    `json:"root_folder_monitor_specials"`
+	RootFolderMonitorOmnibuses bool    `json:"root_folder_monitor_omnibuses"`
+	Issues                     []Issue `json:"issues"`
 }
 
 // AddSeriesInput defines parameters to add a series from a metadata provider.
 type AddSeriesInput struct {
-	RootFolderID    string
-	FolderName      string
-	Provider        string
-	ExternalID      string
-	MediaType       string
-	MonitorStrategy string // "all", "none"
+	RootFolderID     string
+	FolderName       string
+	Provider         string
+	ExternalID       string
+	MediaType        string
+	MonitorStrategy  string // deprecated alias for MonitorPolicy
+	MonitorPolicy    string // "", "inherit", "main_only", "all", "future", "none"
+	MonitorSpecials  *bool
+	MonitorOmnibuses *bool
 }
 
 // ListFilter filters series returned by ListSeries.
@@ -121,13 +131,34 @@ func (s *Service) AddSeries(ctx context.Context, in AddSeriesInput) (*SeriesDeta
 		return nil, fmt.Errorf("%w: root_folder_id, provider, and external_id are required", ErrValidation)
 	}
 
-	var rfMediaType string
-	err := s.db.QueryRowContext(ctx, "SELECT media_type FROM root_folders WHERE id = ?", in.RootFolderID).Scan(&rfMediaType)
+	var rfMediaType, rfPolicy string
+	var rfSpec, rfOmni int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT media_type, default_monitor_policy, default_monitor_specials, default_monitor_omnibuses
+		FROM root_folders WHERE id = ?`, in.RootFolderID,
+	).Scan(&rfMediaType, &rfPolicy, &rfSpec, &rfOmni)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: root folder not found", ErrValidation)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("lookup root folder: %w", err)
+	}
+
+	rfRule := MonitoringRule{
+		Policy:           normalizePolicyName(rfPolicy),
+		MonitorSpecials:  rfSpec == 1,
+		MonitorOmnibuses: rfOmni == 1,
+		Inherited:        true,
+	}
+	rawPolicy := strings.TrimSpace(in.MonitorPolicy)
+	if rawPolicy == "" {
+		rawPolicy = strings.TrimSpace(in.MonitorStrategy)
+	}
+	storedPolicy, storedSpec, storedOmni, effectiveRule, err := resolvePolicyInput(
+		rfRule, rawPolicy, in.MonitorSpecials, in.MonitorOmnibuses, false,
+	)
+	if err != nil {
+		return nil, err
 	}
 
 	details, err := s.metadata.GetSeries(ctx, in.Provider, in.ExternalID)
@@ -154,12 +185,7 @@ func (s *Service) AddSeries(ctx context.Context, in AddSeriesInput) (*SeriesDeta
 		}
 	}
 
-	monitorIssues := in.MonitorStrategy != "none"
-	monitoredInt := 0
-	if monitorIssues {
-		monitoredInt = 1
-	}
-
+	seriesMonitored := effectiveRule.Policy != "none"
 	now := time.Now().UTC()
 	seriesID := uuid.NewString()
 
@@ -173,11 +199,11 @@ func (s *Service) AddSeries(ctx context.Context, in AddSeriesInput) (*SeriesDeta
 		INSERT INTO series (
 			id, root_folder_id, folder_name, title, sort_title, media_type,
 			primary_metadata_provider, status, publisher, start_year, synopsis, cover_url,
-			monitored, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			monitored, monitor_policy, monitor_specials, monitor_omnibuses, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		seriesID, in.RootFolderID, folderName, details.Title, computeSortTitle(details.Title), mediaType,
 		in.Provider, normalizeStatus(details.Status), details.Publisher, details.StartYear, details.Synopsis, details.CoverURL,
-		monitoredInt, now, now,
+		boolToInt(seriesMonitored), storedPolicy, storedSpec, storedOmni, now, now,
 	)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -200,18 +226,20 @@ func (s *Service) AddSeries(ctx context.Context, in AddSeriesInput) (*SeriesDeta
 
 	for _, iss := range details.Issues {
 		issueID := uuid.NewString()
-		status := "wanted"
-		if !monitorIssues {
-			status = "unmonitored"
+		issueType := normalizeIssueType(iss.IssueType)
+		monIssue := shouldMonitorIssue(issueType, iss.ReleaseDate, effectiveRule, now)
+		status := "unmonitored"
+		if monIssue {
+			status = "wanted"
 		}
 		_, err = tx.ExecContext(ctx, `
 			INSERT OR IGNORE INTO issues (
 				id, series_id, number, sort_order, issue_type, title, release_date,
 				isbn, writers, artists, cover_url, monitored, status, created_at, updated_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			issueID, seriesID, iss.Number, iss.SortOrder, normalizeIssueType(iss.IssueType),
+			issueID, seriesID, iss.Number, iss.SortOrder, issueType,
 			iss.Title, iss.ReleaseDate, iss.ISBN, iss.Writers, iss.Artists, iss.CoverURL,
-			monitoredInt, status, now, now,
+			boolToInt(monIssue), status, now, now,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("insert issue %s: %w", iss.Number, err)
@@ -238,7 +266,9 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 	query := `
 		SELECT s.id, s.root_folder_id, rf.name, rf.path, s.folder_name, s.title, s.sort_title,
 		       s.media_type, s.primary_metadata_provider, s.status, s.publisher, s.start_year,
-		       s.synopsis, s.cover_url, s.monitored, s.created_at, s.updated_at,
+		       s.synopsis, s.cover_url, s.monitored, s.monitor_policy, s.monitor_specials, s.monitor_omnibuses,
+		       rf.default_monitor_policy, rf.default_monitor_specials, rf.default_monitor_omnibuses,
+		       s.created_at, s.updated_at,
 		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id AND i.status = 'downloaded') AS have_count,
 		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id AND (i.monitored = 1 OR i.status = 'downloaded')) AS total_count
 		FROM series s
@@ -271,21 +301,32 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 	for rows.Next() {
 		var sr Series
 		var mon int
+		var sPolicy, rfPolicy string
+		var sSpec, sOmni sql.NullInt64
+		var rfSpec, rfOmni int
 		if err := rows.Scan(
 			&sr.ID, &sr.RootFolderID, &sr.RootFolderName, &sr.RootFolderPath, &sr.FolderName,
 			&sr.Title, &sr.SortTitle, &sr.MediaType, &sr.PrimaryMetadataProvider, &sr.Status,
-			&sr.Publisher, &sr.StartYear, &sr.Synopsis, &sr.CoverURL, &mon, &sr.CreatedAt, &sr.UpdatedAt,
+			&sr.Publisher, &sr.StartYear, &sr.Synopsis, &sr.CoverURL, &mon,
+			&sPolicy, &sSpec, &sOmni, &rfPolicy, &rfSpec, &rfOmni,
+			&sr.CreatedAt, &sr.UpdatedAt,
 			&sr.HaveCount, &sr.TotalCount,
 		); err != nil {
 			return nil, err
 		}
 		sr.Monitored = mon == 1
+		eff := computeEffectiveRule(sPolicy, sSpec, sOmni, rfPolicy, rfSpec, rfOmni)
+		sr.MonitorPolicy = eff.Policy
+		sr.MonitorSpecials = eff.MonitorSpecials
+		sr.MonitorOmnibuses = eff.MonitorOmnibuses
+		sr.MonitorPolicyInherited = eff.Inherited
 		sr.ExternalIDs = make([]ExternalID, 0)
 		list = append(list, sr)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	_ = rows.Close()
 
 	for i := range list {
 		extIDs, _ := s.loadExternalIDs(ctx, list[i].ID)
@@ -299,17 +340,24 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, error) {
 	var detail SeriesDetail
 	var mon int
+	var sPolicy, rfPolicy string
+	var sSpec, sOmni sql.NullInt64
+	var rfSpec, rfOmni int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT s.id, s.root_folder_id, rf.name, rf.path, s.folder_name, s.title, s.sort_title,
 		       s.media_type, s.primary_metadata_provider, s.status, s.publisher, s.start_year,
-		       s.synopsis, s.cover_url, s.monitored, s.created_at, s.updated_at
+		       s.synopsis, s.cover_url, s.monitored, s.monitor_policy, s.monitor_specials, s.monitor_omnibuses,
+		       rf.default_monitor_policy, rf.default_monitor_specials, rf.default_monitor_omnibuses,
+		       s.created_at, s.updated_at
 		FROM series s
 		JOIN root_folders rf ON rf.id = s.root_folder_id
 		WHERE s.id = ?`, id,
 	).Scan(
 		&detail.ID, &detail.RootFolderID, &detail.RootFolderName, &detail.RootFolderPath, &detail.FolderName,
 		&detail.Title, &detail.SortTitle, &detail.MediaType, &detail.PrimaryMetadataProvider, &detail.Status,
-		&detail.Publisher, &detail.StartYear, &detail.Synopsis, &detail.CoverURL, &mon, &detail.CreatedAt, &detail.UpdatedAt,
+		&detail.Publisher, &detail.StartYear, &detail.Synopsis, &detail.CoverURL, &mon,
+		&sPolicy, &sSpec, &sOmni, &rfPolicy, &rfSpec, &rfOmni,
+		&detail.CreatedAt, &detail.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -318,6 +366,14 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 		return nil, fmt.Errorf("get series: %w", err)
 	}
 	detail.Monitored = mon == 1
+	eff := computeEffectiveRule(sPolicy, sSpec, sOmni, rfPolicy, rfSpec, rfOmni)
+	detail.MonitorPolicy = eff.Policy
+	detail.MonitorSpecials = eff.MonitorSpecials
+	detail.MonitorOmnibuses = eff.MonitorOmnibuses
+	detail.MonitorPolicyInherited = eff.Inherited
+	detail.RootFolderMonitorPolicy = normalizePolicyName(rfPolicy)
+	detail.RootFolderMonitorSpecials = rfSpec == 1
+	detail.RootFolderMonitorOmnibuses = rfOmni == 1
 
 	extIDs, err := s.loadExternalIDs(ctx, id)
 	if err != nil {
@@ -421,11 +477,11 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 		return nil, fmt.Errorf("update series metadata: %w", err)
 	}
 
-	monitoredInt := 0
-	defaultStatus := "unmonitored"
-	if current.Monitored {
-		monitoredInt = 1
-		defaultStatus = "wanted"
+	effectiveRule := MonitoringRule{
+		Policy:           current.MonitorPolicy,
+		MonitorSpecials:  current.MonitorSpecials,
+		MonitorOmnibuses: current.MonitorOmnibuses,
+		Inherited:        current.MonitorPolicyInherited,
 	}
 
 	for _, iss := range details.Issues {
@@ -442,13 +498,18 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			issueID := uuid.NewString()
+			monIssue := current.Monitored && shouldMonitorIssue(issueType, iss.ReleaseDate, effectiveRule, current.CreatedAt)
+			status := "unmonitored"
+			if monIssue {
+				status = "wanted"
+			}
 			_, err = s.db.ExecContext(ctx, `
 				INSERT INTO issues (
 					id, series_id, number, sort_order, issue_type, title, release_date,
 					isbn, writers, artists, cover_url, monitored, status, created_at, updated_at
 				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				issueID, id, iss.Number, iss.SortOrder, issueType, iss.Title, iss.ReleaseDate,
-				iss.ISBN, iss.Writers, iss.Artists, iss.CoverURL, monitoredInt, defaultStatus, now, now,
+				iss.ISBN, iss.Writers, iss.Artists, iss.CoverURL, boolToInt(monIssue), status, now, now,
 			)
 			if err != nil {
 				return nil, err
