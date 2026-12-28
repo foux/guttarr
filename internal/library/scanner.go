@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/foux/guttarr/internal/files"
 	"github.com/google/uuid"
 )
 
@@ -86,13 +87,16 @@ func (s *Service) ScanSeries(ctx context.Context, seriesID string) (*ScanResult,
 			result.FilesMatched++
 		}
 
+		detectedFormat := files.DetectArchiveFormat(path)
+
 		_, err = s.db.ExecContext(ctx, `
 			INSERT INTO book_files (id, series_id, issue_id, relative_path, format, size_bytes, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(series_id, relative_path) DO UPDATE SET
 				issue_id = excluded.issue_id,
+				format = excluded.format,
 				size_bytes = excluded.size_bytes`,
-			uuid.NewString(), seriesID, issueIDArg, filepath.ToSlash(relPath), ext, fi.Size(), now,
+			uuid.NewString(), seriesID, issueIDArg, filepath.ToSlash(relPath), detectedFormat, fi.Size(), now,
 		)
 		if err != nil {
 			return err

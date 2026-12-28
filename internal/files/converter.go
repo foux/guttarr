@@ -66,33 +66,118 @@ func SafeImportFile(srcPath, dstPath string, useHardlink bool) (usedHardlink boo
 	return false, nil
 }
 
-// ConvertToCBZ converts a CBR (RAR) or PDF file into a new CBZ (ZIP) archive at dstPath.
-// The original file is never modified in-place.
+// DetectArchiveFormat inspects the file's magic bytes to determine its true archive format
+// ("cbz", "cbr", "pdf"), falling back to its filename extension if unreadable or unrecognized.
+// This catches misnamed comic files such as RAR4/RAR5 or 7z archives distributed with a .cbz extension.
+func DetectArchiveFormat(path string) string {
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+	f, err := os.Open(path)
+	if err != nil {
+		return ext
+	}
+	var hdr [8]byte
+	n, _ := io.ReadFull(f, hdr[:])
+	_ = f.Close()
+
+	if n >= 4 {
+		// ZIP: PK\x03\x04 (local header), PK\x05\x06 (empty zip), PK\x07\x08 (spanned)
+		if hdr[0] == 'P' && hdr[1] == 'K' && ((hdr[2] == 3 && hdr[3] == 4) || (hdr[2] == 5 && hdr[3] == 6) || (hdr[2] == 7 && hdr[3] == 8)) {
+			if ext == "epub" {
+				return "epub"
+			}
+			return "cbz"
+		}
+		// PDF: %PDF-
+		if n >= 5 && string(hdr[:5]) == "%PDF-" {
+			return "pdf"
+		}
+		// RAR4 (Rar!\x1a\x07\x00) and RAR5 (Rar!\x1a\x07\x01\x00)
+		if n >= 6 && hdr[0] == 'R' && hdr[1] == 'a' && hdr[2] == 'r' && hdr[3] == '!' && hdr[4] == 0x1a && hdr[5] == 0x07 {
+			return "cbr"
+		}
+		// 7-Zip: 7z\xbc\xaf\x27\x1c
+		if n >= 6 && hdr[0] == '7' && hdr[1] == 'z' && hdr[2] == 0xbc && hdr[3] == 0xaf && hdr[4] == 0x27 && hdr[5] == 0x1c {
+			return "cbr"
+		}
+	}
+	return ext
+}
+
+// ConvertToCBZ converts a CBR (RAR/7z), PDF, or misnamed archive into a real CBZ (ZIP) archive at dstPath.
+// The original file is never modified in-place (writes to a temp file and atomically renames onto dstPath).
 func ConvertToCBZ(ctx context.Context, srcPath, dstPath string) error {
-	ext := strings.ToLower(filepath.Ext(srcPath))
+	detected := DetectArchiveFormat(srcPath)
 	tmpDir, err := os.MkdirTemp("", "guttarr-convert-*")
 	if err != nil {
 		return fmt.Errorf("create temp dir: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	switch ext {
-	case ".cbr", ".rar":
+	switch detected {
+	case "cbr", "rar", "7z", "cb7":
 		if err := extractWithRAR(ctx, srcPath, tmpDir); err != nil {
-			// Fallback to 7z in case a .cbr is actually a misnamed ZIP/7z archive.
+			// Fallback to 7z in case a .cbr is actually a 7z or misnamed archive.
 			if err7z := extractWith7z(ctx, srcPath, tmpDir); err7z != nil {
 				return fmt.Errorf("rar extract failed (%v); 7z fallback failed (%w)", err, err7z)
 			}
 		}
-	case ".pdf":
+	case "cbz", "zip":
+		if err := extractWithZIP(ctx, srcPath, tmpDir); err != nil {
+			return fmt.Errorf("zip extract failed: %w", err)
+		}
+	case "pdf":
 		if err := renderPDFPages(ctx, srcPath, tmpDir); err != nil {
 			return err
 		}
 	default:
-		return fmt.Errorf("unsupported source format for CBZ conversion: %s", ext)
+		return fmt.Errorf("unsupported source format for CBZ conversion: %s", detected)
 	}
 
 	return packDirToCBZ(tmpDir, dstPath)
+}
+
+func extractWithZIP(ctx context.Context, srcPath, outDir string) error {
+	zr, err := zip.OpenReader(srcPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = zr.Close() }()
+
+	cleanOut := filepath.Clean(outDir) + string(os.PathSeparator)
+	for _, f := range zr.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		target := filepath.Join(outDir, filepath.FromSlash(f.Name))
+		if !strings.HasPrefix(filepath.Clean(target), cleanOut) {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+			return err
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		out, err := os.Create(target)
+		if err != nil {
+			_ = rc.Close()
+			return err
+		}
+		_, copyErr := io.Copy(out, rc)
+		_ = rc.Close()
+		closeErr := out.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+	return nil
 }
 
 func extractWithRAR(ctx context.Context, srcPath, outDir string) error {

@@ -464,10 +464,10 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 		return err
 	}
 
-	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(srcPath)), ".")
-	needConvert := (settings.AutoConvertMode == "cbr_to_cbz" && ext == "cbr") ||
-		(settings.AutoConvertMode == "cbr_pdf_to_cbz" && (ext == "cbr" || ext == "pdf"))
-	targetExt := ext
+	detectedFmt := files.DetectArchiveFormat(srcPath)
+	needConvert := (settings.AutoConvertMode == "cbr_to_cbz" && detectedFmt == "cbr") ||
+		(settings.AutoConvertMode == "cbr_pdf_to_cbz" && (detectedFmt == "cbr" || detectedFmt == "pdf"))
+	targetExt := detectedFmt
 	if needConvert {
 		targetExt = "cbz"
 	}

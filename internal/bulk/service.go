@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -516,6 +517,10 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*PreviewResp
 				default:
 					skip = fmt.Sprintf("Unsupported format (%s)", strings.ToUpper(p.Format))
 				}
+				detail := fmt.Sprintf("%s → CBZ (atomic, hardlink-safe)", strings.ToUpper(p.Format))
+				if strings.EqualFold(filepath.Ext(p.CurrentPath), ".cbz") && p.Format != "cbz" {
+					detail = fmt.Sprintf("Misnamed %s (.cbz) → real CBZ (atomic, hardlink-safe)", strings.ToUpper(p.Format))
+				}
 				grp.Items = append(grp.Items, PreviewItem{
 					Key:        "conv:" + p.BookFileID,
 					Kind:       "file",
@@ -523,7 +528,7 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*PreviewResp
 					IssueID:    p.IssueID,
 					BookFileID: p.BookFileID,
 					Label:      p.CurrentPath,
-					Detail:     fmt.Sprintf("%s → CBZ (atomic, hardlink-safe)", strings.ToUpper(p.Format)),
+					Detail:     detail,
 					SkipReason: skip,
 				})
 			}
