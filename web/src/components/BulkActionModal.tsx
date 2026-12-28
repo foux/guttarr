@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   api,
+  type BackgroundJob,
   type BulkAction,
   type BulkOptions,
   type BulkPreviewResponse,
@@ -86,8 +87,20 @@ export function BulkActionModal({
   const [expandedSeries, setExpandedSeries] = useState<Set<string>>(() => new Set());
   const [searchText, setSearchText] = useState('');
   const [showSkipped, setShowSkipped] = useState(false);
+  const [liveActiveJobId, setLiveActiveJobId] = useState<string | undefined>(undefined);
 
-  const isIssueScoped = Boolean(issueIds && issueIds.length > 0);
+  const seriesIdsKey = (seriesIds ?? []).join(',');
+  const issueIdsKey = (issueIds ?? []).join(',');
+  const stableSeriesIds = useMemo(
+    () => (seriesIdsKey ? seriesIdsKey.split(',') : undefined),
+    [seriesIdsKey],
+  );
+  const stableIssueIds = useMemo(
+    () => (issueIdsKey ? issueIdsKey.split(',') : undefined),
+    [issueIdsKey],
+  );
+
+  const isIssueScoped = Boolean(stableIssueIds && stableIssueIds.length > 0);
 
   const loadPreview = useCallback(async () => {
     setLoading(true);
@@ -95,11 +108,12 @@ export function BulkActionModal({
     try {
       const res = await api.previewBulkAction({
         action,
-        series_ids: seriesIds,
-        issue_ids: issueIds,
+        series_ids: stableSeriesIds,
+        issue_ids: stableIssueIds,
         options,
       });
       setPreview(res);
+      setLiveActiveJobId(res.active_bulk_job_id);
       setExpandedSeries((prev) => {
         if (prev.size > 0) return prev;
         if (res.groups.length <= 2) {
@@ -112,11 +126,26 @@ export function BulkActionModal({
     } finally {
       setLoading(false);
     }
-  }, [action, seriesIds, issueIds, options]);
+  }, [action, stableSeriesIds, stableIssueIds, options]);
 
   useEffect(() => {
     void loadPreview();
   }, [loadPreview]);
+
+  // Keep the single-job lock indicator synced with live SSE without re-fetching preview.
+  useEffect(() => {
+    const onJobUpdate = (ev: Event) => {
+      const job = (ev as CustomEvent<BackgroundJob>).detail;
+      if (!job || !job.kind.startsWith('bulk-')) return;
+      if (job.status === 'running') {
+        setLiveActiveJobId(job.id);
+      } else {
+        setLiveActiveJobId((cur) => (cur === job.id ? undefined : cur));
+      }
+    };
+    window.addEventListener('guttarr:job-update', onJobUpdate);
+    return () => window.removeEventListener('guttarr:job-update', onJobUpdate);
+  }, []);
 
   // Lock background page scrolling while the dry-run modal is open.
   useEffect(() => {
@@ -228,8 +257,8 @@ export function BulkActionModal({
     try {
       const res = await api.runBulkAction({
         action,
-        series_ids: seriesIds,
-        issue_ids: issueIds,
+        series_ids: stableSeriesIds,
+        issue_ids: stableIssueIds,
         excluded_keys: Array.from(excludedKeys),
         options,
       });
@@ -737,12 +766,12 @@ export function BulkActionModal({
                 loading ||
                 submitting ||
                 stats.included === 0 ||
-                Boolean(preview?.active_bulk_job_id)
+                Boolean(liveActiveJobId)
               }
               onClick={() => void handleRun()}
               className="cursor-pointer rounded-lg bg-amber-500 px-4 py-2 font-semibold text-zinc-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
             >
-              {preview?.active_bulk_job_id
+              {liveActiveJobId
                 ? 'Another Bulk Job is Running…'
                 : submitting
                   ? 'Starting…'

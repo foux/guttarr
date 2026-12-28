@@ -185,6 +185,7 @@ export function LibraryView({
   const totalHave = visibleSeries.reduce((acc, s) => acc + s.have_count, 0);
   const totalIssues = visibleSeries.reduce((acc, s) => acc + s.total_count, 0);
   const showStickyBar = isAdmin && bulkMode && selectedIds.size > 0;
+  const selectedSeriesIdList = useMemo(() => Array.from(selectedIds), [selectedIds]);
 
   return (
     <div className={`max-w-6xl space-y-5 ${showStickyBar ? 'pb-24' : ''}`}>
@@ -580,7 +581,7 @@ export function LibraryView({
       {activeModalAction && (
         <BulkActionModal
           action={activeModalAction}
-          seriesIds={Array.from(selectedIds)}
+          seriesIds={selectedSeriesIdList}
           onClose={() => setActiveModalAction(null)}
           onStarted={(res) => {
             setActiveModalAction(null);
