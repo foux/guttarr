@@ -75,15 +75,16 @@ type RunRequest struct {
 
 // PreviewItem represents a single target (series, book, file, or folder) in a bulk preview.
 type PreviewItem struct {
-	Key        string `json:"key"`
-	Kind       string `json:"kind"` // series | issue | file | folder
-	SeriesID   string `json:"series_id"`
-	IssueID    string `json:"issue_id,omitempty"`
-	BookFileID string `json:"book_file_id,omitempty"`
-	Label      string `json:"label"`
-	Detail     string `json:"detail"`
-	Provider   string `json:"provider,omitempty"`
-	SkipReason string `json:"skip_reason,omitempty"`
+	Key         string `json:"key"`
+	Kind        string `json:"kind"` // series | issue | file | folder
+	SeriesID    string `json:"series_id"`
+	SeriesTitle string `json:"series_title,omitempty"`
+	IssueID     string `json:"issue_id,omitempty"`
+	BookFileID  string `json:"book_file_id,omitempty"`
+	Label       string `json:"label"`
+	Detail      string `json:"detail"`
+	Provider    string `json:"provider,omitempty"`
+	SkipReason  string `json:"skip_reason,omitempty"`
 }
 
 // PreviewGroup groups preview items under their parent series.
@@ -531,7 +532,9 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*PreviewResp
 		if len(grp.Items) == 0 {
 			continue
 		}
-		for _, it := range grp.Items {
+		for i := range grp.Items {
+			grp.Items[i].SeriesTitle = sr.title
+			it := grp.Items[i]
 			if it.SkipReason == "" {
 				grp.EligibleCount++
 				resp.TotalEligible++
@@ -685,7 +688,11 @@ func (s *Service) executeBulkJob(
 			return
 		}
 
-		s.tracker.AdvanceStats(jobID, idx, processed, skipped, len(errs), fmt.Sprintf("Processing %s", item.Label))
+		displayLabel := item.Label
+		if item.SeriesTitle != "" && item.Kind != "series" && !strings.HasPrefix(strings.ToLower(item.Label), strings.ToLower(item.SeriesTitle)) {
+			displayLabel = item.SeriesTitle + " · " + item.Label
+		}
+		s.tracker.AdvanceStats(jobID, idx, processed, skipped, len(errs), fmt.Sprintf("Processing %s", displayLabel))
 
 		var itemProcessed bool
 		var itemErr error
@@ -734,7 +741,7 @@ func (s *Service) executeBulkJob(
 				)
 				return
 			}
-			errs = append(errs, fmt.Sprintf("%s: %v", item.Label, itemErr))
+			errs = append(errs, fmt.Sprintf("%s: %v", displayLabel, itemErr))
 			if errors.Is(itemErr, metadata.ErrRateLimited) {
 				// Stop early on upstream rate limit instead of hammering the provider.
 				finish(
@@ -752,7 +759,7 @@ func (s *Service) executeBulkJob(
 			skipped++
 		}
 
-		s.tracker.AdvanceStats(jobID, idx+1, processed, skipped, len(errs), item.Label)
+		s.tracker.AdvanceStats(jobID, idx+1, processed, skipped, len(errs), displayLabel)
 	}
 
 	finalStatus := "completed"
