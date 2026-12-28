@@ -25,6 +25,7 @@ var (
 	bedethequeAlbumIDRe  = regexp.MustCompile(`(?:bt-album-|album-|-)(\d+)(?:\.html)?$`)
 	bedethequeISBNRe     = regexp.MustCompile(`\b(97[89][0-9\-]{10,15}|[0-9]{10})\b`)
 	bedethequeYearRe     = regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
+	bedethequeDateRe     = regexp.MustCompile(`^(?:1[89]|20|21)\d{2}(?:-\d{2}(?:-\d{2})?)?$`)
 	bedethequeNoteRe     = regexp.MustCompile(`(?i)note\s*:\s*([0-9]+(?:[.,][0-9]+)?)\s*/\s*([0-9]+)`)
 	bedethequeCurrentRe  = regexp.MustCompile(`(?i)currently\s+([0-9]+(?:[.,][0-9]+)?)\s*/\s*10`)
 )
@@ -213,15 +214,27 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 		Issues:      make([]IssueMetadata, 0),
 	}
 
+	type parsedIssue struct {
+		issue   IssueMetadata
+		isEO    bool
+		pending bool
+	}
+	parsedIssues := make([]parsedIssue, 0)
 	seenAlbums := make(map[string]bool)
 	idx := 0
 	var currentIssue *IssueMetadata
+	var currentParsed *parsedIssue
 
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
 		if n.Type == html.ElementNode {
 			class := getAttr(n, "class")
 			itemprop := getAttr(n, "itemprop")
+			if n.Data == "article" && hasClass(class, "is-attente") {
+				// Skip unvalidated Bedetheque user submissions ("En attente de validation")
+				// which frequently carry typos, wrong release dates, or duplicate issue numbers.
+				return
+			}
 			switch {
 			case n.Data == "h1" && details.Title == "":
 				raw := cleanWhitespace(nodeText(n))
@@ -263,6 +276,10 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 				}
 			case currentIssue == nil && n.Data == "div" && hasClass(class, "bdt-sh-meta"):
 				parseBedethequeSeriesMetaTags(n, details)
+			case currentParsed != nil && hasClass(class, "bdt-badge--attente"):
+				currentParsed.pending = true
+			case currentParsed != nil && hasClass(class, "bdt-badge") && strings.EqualFold(cleanWhitespace(nodeText(n)), "EO"):
+				currentParsed.isEO = true
 			case currentIssue != nil && currentIssue.Summary == "" &&
 				(hasClass(class, "bdt-ah-resume") || hasClass(class, "bdt-album-synopsis") || hasClass(class, "album-synopsis") || itemprop == "description"):
 				currentIssue.Summary = cleanWhitespace(nodeText(n))
@@ -294,19 +311,22 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 						if strings.HasPrefix(fullAlbumURL, "/") {
 							fullAlbumURL = baseURL + fullAlbumURL
 						}
-						details.Issues = append(details.Issues, IssueMetadata{
-							ExternalID:  extAlbumID,
-							ExternalURL: fullAlbumURL,
-							Number:      num,
-							SortOrder:   parseSortOrder(num, idx),
-							IssueType:   classifyBedethequeIssueType(num, title),
-							Title:       title,
+						parsedIssues = append(parsedIssues, parsedIssue{
+							issue: IssueMetadata{
+								ExternalID:  extAlbumID,
+								ExternalURL: fullAlbumURL,
+								Number:      num,
+								SortOrder:   parseSortOrder(num, idx),
+								IssueType:   classifyBedethequeIssueType(num, title),
+								Title:       title,
+							},
 						})
-						currentIssue = &details.Issues[len(details.Issues)-1]
+						currentParsed = &parsedIssues[len(parsedIssues)-1]
+						currentIssue = &currentParsed.issue
 					}
 				}
 			case n.Data == "meta" && itemprop == "datePublished" && currentIssue != nil && currentIssue.ReleaseDate == "":
-				if content := strings.TrimSpace(getAttr(n, "content")); content != "" {
+				if content := cleanBedethequeReleaseDate(getAttr(n, "content")); content != "" {
 					currentIssue.ReleaseDate = content
 				}
 			case itemprop == "publisher":
@@ -337,7 +357,7 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 				for _, iss := range parseLegacyBedethequeAlbums(n, baseURL) {
 					if !seenAlbums[iss.ExternalID] {
 						seenAlbums[iss.ExternalID] = true
-						details.Issues = append(details.Issues, iss)
+						parsedIssues = append(parsedIssues, parsedIssue{issue: iss})
 					}
 				}
 			case n.Data == "a" && hasClass(class, "bdt-ecov") && details.CoverURL == "":
@@ -354,6 +374,31 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 		}
 	}
 	walk(doc)
+
+	// Deduplicate by (issue_type, number): discard pending entries and prefer EO (Édition Originale)
+	// or the first canonical edition so reprints/duplicates never overwrite the original release.
+	type issueKey struct {
+		issueType string
+		number    string
+	}
+	dedupIndex := make(map[issueKey]int, len(parsedIssues))
+	dedupEO := make(map[issueKey]bool, len(parsedIssues))
+	for _, pi := range parsedIssues {
+		if pi.pending {
+			continue
+		}
+		key := issueKey{issueType: pi.issue.IssueType, number: pi.issue.Number}
+		if existingIdx, exists := dedupIndex[key]; exists {
+			if pi.isEO && !dedupEO[key] {
+				details.Issues[existingIdx] = pi.issue
+				dedupEO[key] = true
+			}
+			continue
+		}
+		dedupIndex[key] = len(details.Issues)
+		dedupEO[key] = pi.isEO
+		details.Issues = append(details.Issues, pi.issue)
+	}
 
 	if details.Title == "" {
 		details.Title = "Bedetheque #" + externalID
@@ -512,7 +557,7 @@ func extractBedethequeDDMicrodata(dd *html.Node, details *SeriesDetails, current
 			itemprop := getAttr(n, "itemprop")
 			switch {
 			case n.Data == "meta" && itemprop == "datePublished" && currentIssue != nil && currentIssue.ReleaseDate == "":
-				if content := strings.TrimSpace(getAttr(n, "content")); content != "" {
+				if content := cleanBedethequeReleaseDate(getAttr(n, "content")); content != "" {
 					currentIssue.ReleaseDate = content
 				}
 			case itemprop == "publisher":
@@ -632,6 +677,16 @@ func applyBedethequeIssueField(iss *IssueMetadata, label, val string) {
 			iss.Summary = val
 		}
 	}
+}
+
+// cleanBedethequeReleaseDate filters Bedetheque placeholders like "NULL" or "0000-00-00"
+// and only accepts ISO date prefixes (YYYY, YYYY-MM, or YYYY-MM-DD).
+func cleanBedethequeReleaseDate(raw string) string {
+	s := strings.TrimSpace(raw)
+	if !bedethequeDateRe.MatchString(s) {
+		return ""
+	}
+	return s
 }
 
 // cleanBedethequeValue strips Bedetheque placeholders like "<Quadrichromie>", "<N&B>", "<Indéterminé>".

@@ -116,3 +116,84 @@ func TestAddSeriesScanDiskAndRefresh(t *testing.T) {
 	assert.Equal(t, 2, list[0].HaveCount)
 	assert.Equal(t, 3, list[0].TotalCount)
 }
+
+func TestRefreshSeriesResetsEnrichedAtWhenExternalIDChanges(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "lib.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	rootDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(rootDir, "Spirou"), 0o750))
+
+	rf, err := rootfolder.NewService(db).Create(ctx, rootfolder.CreateInput{
+		Name:      "BDs",
+		Path:      rootDir,
+		MediaType: "bd",
+	})
+	require.NoError(t, err)
+
+	stub := &stubProvider{
+		details: &metadata.SeriesDetails{
+			Provider:    "bedetheque",
+			ExternalID:  "9",
+			ExternalURL: "https://www.bedetheque.com/serie-9-BD-___10000.html",
+			Title:       "Spirou et Fantasio",
+			MediaType:   "bd",
+			Issues: []metadata.IssueMetadata{
+				{
+					ExternalID:  "550414",
+					ExternalURL: "https://www.bedetheque.com/BD-Spirou-et-Fantasio-Tome-7-Le-Dictacteur-et-le-Champignon-550414.html",
+					Number:      "7",
+					SortOrder:   7,
+					IssueType:   "volume",
+					Title:       "Le Dictacteur et le Champignon",
+					ReleaseDate: "2026-12-02",
+				},
+			},
+		},
+	}
+
+	metaMgr := metadata.NewManager(db, nil)
+	metaMgr.Register(stub)
+	libSvc := library.NewService(db, metaMgr)
+
+	detail, err := libSvc.AddSeries(ctx, library.AddSeriesInput{
+		RootFolderID:    rf.ID,
+		FolderName:      "Spirou",
+		Provider:        "bedetheque",
+		ExternalID:      "9",
+		MonitorStrategy: "all",
+	})
+	require.NoError(t, err)
+	require.Len(t, detail.Issues, 1)
+	issueID := detail.Issues[0].ID
+
+	// Simulate that the bad edition was already marked enriched.
+	_, err = db.ExecContext(ctx, "UPDATE issues SET enriched_at = CURRENT_TIMESTAMP WHERE id = ?", issueID)
+	require.NoError(t, err)
+
+	// Now provider returns the canonical EO #18736 for volume 7.
+	stub.details.Issues[0] = metadata.IssueMetadata{
+		ExternalID:  "18736",
+		ExternalURL: "https://www.bedetheque.com/BD-Spirou-et-Fantasio-Tome-7-Le-dictateur-et-le-champignon-18736.html",
+		Number:      "7",
+		SortOrder:   7,
+		IssueType:   "volume",
+		Title:       "Le dictateur et le champignon",
+		ReleaseDate: "1956-01-01",
+	}
+
+	refreshed, err := libSvc.RefreshSeries(ctx, detail.ID)
+	require.NoError(t, err)
+	require.Len(t, refreshed.Issues, 1)
+	assert.Equal(t, "Le dictateur et le champignon", refreshed.Issues[0].Title)
+	assert.Equal(t, "1956-01-01", refreshed.Issues[0].ReleaseDate)
+	assert.Nil(t, refreshed.Issues[0].EnrichedAt, "enriched_at should be cleared when issue external_id changes")
+
+	var extID string
+	require.NoError(t, db.QueryRowContext(ctx,
+		"SELECT external_id FROM issue_external_ids WHERE issue_id = ? AND provider = 'bedetheque'", issueID,
+	).Scan(&extID))
+	assert.Equal(t, "18736", extID)
+}
