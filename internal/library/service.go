@@ -651,6 +651,11 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 				"SELECT id FROM issues WHERE series_id = ? AND issue_type = ? AND number = ?",
 				id, issueType, iss.Number,
 			).Scan(&existingIssueID); err == nil {
+				var prevExtID string
+				_ = s.db.QueryRowContext(ctx,
+					"SELECT external_id FROM issue_external_ids WHERE issue_id = ? AND provider = ?",
+					existingIssueID, current.PrimaryMetadataProvider,
+				).Scan(&prevExtID)
 				_, _ = s.db.ExecContext(ctx, `
 					INSERT INTO issue_external_ids (issue_id, provider, external_id, external_url)
 					VALUES (?, ?, ?, ?)
@@ -659,6 +664,12 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 						external_url = COALESCE(NULLIF(excluded.external_url, ''), issue_external_ids.external_url)`,
 					existingIssueID, current.PrimaryMetadataProvider, iss.ExternalID, iss.ExternalURL,
 				)
+				if prevExtID != "" && prevExtID != iss.ExternalID {
+					_, _ = s.db.ExecContext(ctx,
+						"UPDATE issues SET enriched_at = NULL WHERE id = ?",
+						existingIssueID,
+					)
+				}
 			}
 		}
 	}

@@ -278,3 +278,90 @@ func TestBedethequeRealModernMarkupAndGetIssue(t *testing.T) {
 	assert.Equal(t, "53 av. J.-C., Alix est un jeune esclave dans les ruines de Khorsabad.", issDetail.Summary)
 	assert.Equal(t, "https://www.bedetheque.com/BD-Alix-Tome-1-Alix-l-intrepide-27141.html", issDetail.ExternalURL)
 }
+
+func TestBedethequeSkipsPendingEditionsDeduplicatesAndSanitizesNullDate(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/serie-9-BD-___10000.html", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<html><body>
+			<section class="bdt-ah bdt-ah--serie">
+				<h1><span class="bdt-ah-type">Série :</span><a href="/serie-9-BD-Spirou-et-Fantasio.html">Spirou et Fantasio</a></h1>
+				<div class="bdt-ah-by">· <b class="bdt-sh-parution">Série en cours</b> · 1950-2026</div>
+			</section>
+			<article class="bdt-edition bdt-edition--detail" id="ed-18736" itemscope itemtype="https://schema.org/Book">
+				<div class="bdt-edition-head">
+					<h3><a itemprop="url" href="https://www.bedetheque.com/BD-Spirou-et-Fantasio-Tome-7-Le-dictateur-et-le-champignon-18736.html"><span itemprop="name">7<span class="bdt-numa"></span>. Le dictateur et le champignon</span></a></h3>
+					<span class="bdt-badge">EO</span>
+				</div>
+				<dl class="bdt-sheet bdt-sheet--compact">
+					<dt>Scénario</dt><dd><span itemprop="author">Franquin, André</span></dd>
+					<dt>Dessin</dt><dd><span itemprop="illustrator">Franquin, André</span></dd>
+					<dt>Dépôt légal</dt><dd>01/1956 <meta itemprop="datePublished" content="1956-01-01"></dd>
+					<dt>Éditeur</dt><dd><span itemprop="publisher">Dupuis</span></dd>
+				</dl>
+			</article>
+			<article class="bdt-edition bdt-edition--detail is-attente" id="ed-550414" itemscope itemtype="https://schema.org/Book">
+				<div class="bdt-edition-head">
+					<h3><a itemprop="url" href="https://www.bedetheque.com/BD-Spirou-et-Fantasio-Tome-7-Le-Dictacteur-et-le-Champignon-550414.html"><span itemprop="name">7<span class="bdt-numa"></span>. Le Dictacteur et le Champignon</span></a></h3>
+					<span class="bdt-badge bdt-badge--attente">En attente de validation</span>
+				</div>
+				<dl class="bdt-sheet bdt-sheet--compact">
+					<dt>Scénario</dt><dd><span itemprop="author">Franquin, André</span></dd>
+					<dt>Dessin</dt><dd><span itemprop="illustrator">Greg</span></dd>
+					<dt>Dépôt légal</dt><dd>01/1962 <meta itemprop="datePublished" content="2026-12-02"></dd>
+				</dl>
+			</article>
+			<article class="bdt-edition bdt-edition--detail" id="ed-32825-reprint" itemscope itemtype="https://schema.org/Book">
+				<div class="bdt-edition-head">
+					<h3><a itemprop="url" href="https://www.bedetheque.com/BD-Spirou-et-Fantasio-Tome-8-La-mauvaise-tete-reprint-99999.html"><span itemprop="name">8<span class="bdt-numa"></span>. La mauvaise tête (Réédition)</span></a></h3>
+				</div>
+				<dl class="bdt-sheet bdt-sheet--compact">
+					<dt>Dépôt légal</dt><dd>01/1980 <meta itemprop="datePublished" content="1980-01-01"></dd>
+				</dl>
+			</article>
+			<article class="bdt-edition bdt-edition--detail" id="ed-32825" itemscope itemtype="https://schema.org/Book">
+				<div class="bdt-edition-head">
+					<h3><a itemprop="url" href="https://www.bedetheque.com/BD-Spirou-et-Fantasio-Tome-8-La-mauvaise-tete-32825.html"><span itemprop="name">8<span class="bdt-numa"></span>. La mauvaise tête</span></a></h3>
+					<span class="bdt-badge">EO</span>
+				</div>
+				<dl class="bdt-sheet bdt-sheet--compact">
+					<dt>Dépôt légal</dt><dd>01/1956 <meta itemprop="datePublished" content="1956-01-01"></dd>
+				</dl>
+			</article>
+			<article class="bdt-edition bdt-edition--detail" id="ed-32556" itemscope itemtype="https://schema.org/Book">
+				<div class="bdt-edition-head">
+					<h3><a itemprop="url" href="https://www.bedetheque.com/BD-Spirou-et-Fantasio-Tome-9-Sans-date-32556.html"><span itemprop="name">9<span class="bdt-numa"></span>. Sans date</span></a></h3>
+				</div>
+				<dl class="bdt-sheet bdt-sheet--compact">
+					<dt>Dépôt légal</dt><dd><meta itemprop="datePublished" content="NULL"></dd>
+				</dl>
+			</article>
+		</body></html>`))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	provider := metadata.NewBedethequeProvider(srv.Client())
+	cfg := metadata.ProviderConfig{ID: "bedetheque", Enabled: true, BaseURL: srv.URL}
+
+	details, err := provider.GetSeries(context.Background(), cfg, "9")
+	require.NoError(t, err)
+	require.Len(t, details.Issues, 3, "pending and duplicate editions must be filtered/deduplicated")
+
+	// Volume 7 must keep the validated EO #18736 instead of the pending #550414.
+	assert.Equal(t, "7", details.Issues[0].Number)
+	assert.Equal(t, "18736", details.Issues[0].ExternalID)
+	assert.Equal(t, "Le dictateur et le champignon", details.Issues[0].Title)
+	assert.Equal(t, "1956-01-01", details.Issues[0].ReleaseDate)
+	assert.Equal(t, "Franquin, André", details.Issues[0].Artists)
+
+	// Volume 8 must prefer the EO #32825 over an earlier non-EO reprint.
+	assert.Equal(t, "8", details.Issues[1].Number)
+	assert.Equal(t, "32825", details.Issues[1].ExternalID)
+	assert.Equal(t, "La mauvaise tête", details.Issues[1].Title)
+	assert.Equal(t, "1956-01-01", details.Issues[1].ReleaseDate)
+
+	// Volume 9 must sanitize literal "NULL" datePublished to empty string.
+	assert.Equal(t, "9", details.Issues[2].Number)
+	assert.Empty(t, details.Issues[2].ReleaseDate)
+}
