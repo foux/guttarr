@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, type RootFolder, type SeriesSearchResult } from '../lib/api';
+import { api, type MonitorPolicy, type RootFolder, type SeriesSearchResult } from '../lib/api';
+import { describeMonitoringPolicy, formatMonitoringPolicy } from '../lib/monitoring';
+import { MonitoringPolicyFields } from './MonitoringPolicyFields';
 
 interface AddSeriesViewProps {
   onAdded: (seriesId: string) => void;
@@ -16,7 +18,10 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
   const [selected, setSelected] = useState<SeriesSearchResult | null>(null);
   const [rootFolderID, setRootFolderID] = useState('');
   const [folderName, setFolderName] = useState('');
-  const [monitorStrategy, setMonitorStrategy] = useState('all');
+  const [inheritPolicy, setInheritPolicy] = useState(true);
+  const [monitorPolicy, setMonitorPolicy] = useState<MonitorPolicy>('main_only');
+  const [monitorSpecials, setMonitorSpecials] = useState(false);
+  const [monitorOmnibuses, setMonitorOmnibuses] = useState(false);
   const [adding, setAdding] = useState(false);
 
   useEffect(() => {
@@ -46,10 +51,28 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
     }
   }
 
+  const selectedRootFolder = rootFolders.find((rf) => rf.id === rootFolderID);
+
+  function syncDraftFromRootFolder(rf: RootFolder | undefined) {
+    if (!rf) return;
+    setMonitorPolicy(rf.default_monitor_policy || 'main_only');
+    setMonitorSpecials(Boolean(rf.default_monitor_specials));
+    setMonitorOmnibuses(Boolean(rf.default_monitor_omnibuses));
+  }
+
   function openAddModal(r: SeriesSearchResult) {
     setSelected(r);
     setFolderName(r.title);
+    setInheritPolicy(true);
+    syncDraftFromRootFolder(selectedRootFolder);
     setError(null);
+  }
+
+  function handleRootFolderChange(nextID: string) {
+    setRootFolderID(nextID);
+    if (inheritPolicy) {
+      syncDraftFromRootFolder(rootFolders.find((rf) => rf.id === nextID));
+    }
   }
 
   async function handleAdd(e: FormEvent) {
@@ -58,13 +81,24 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
     setAdding(true);
     setError(null);
     try {
-      const created = await api.addSeries({
-        root_folder_id: rootFolderID,
-        folder_name: folderName,
-        provider: selected.provider,
-        external_id: selected.external_id,
-        monitor_strategy: monitorStrategy,
-      });
+      const payload = inheritPolicy
+        ? {
+            root_folder_id: rootFolderID,
+            folder_name: folderName,
+            provider: selected.provider,
+            external_id: selected.external_id,
+            monitor_policy: 'inherit' as const,
+          }
+        : {
+            root_folder_id: rootFolderID,
+            folder_name: folderName,
+            provider: selected.provider,
+            external_id: selected.external_id,
+            monitor_policy: monitorPolicy,
+            monitor_specials: monitorPolicy === 'none' ? false : monitorSpecials,
+            monitor_omnibuses: monitorPolicy === 'none' ? false : monitorOmnibuses,
+          };
+      const created = await api.addSeries(payload);
       setSelected(null);
       onAdded(created.id);
     } catch (err) {
@@ -168,11 +202,14 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
             </div>
             <form onSubmit={handleAdd} className="space-y-3 text-xs">
               <div>
-                <label className="mb-1 block font-medium text-zinc-400">Root Folder</label>
+                <label htmlFor="add-rf" className="mb-1 block font-medium text-zinc-400">
+                  Root Folder
+                </label>
                 <select
+                  id="add-rf"
                   required
                   value={rootFolderID}
-                  onChange={(e) => setRootFolderID(e.target.value)}
+                  onChange={(e) => handleRootFolderChange(e.target.value)}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
                 >
                   {rootFolders.map((rf) => (
@@ -183,8 +220,11 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
                 </select>
               </div>
               <div>
-                <label className="mb-1 block font-medium text-zinc-400">Series Folder Name</label>
+                <label htmlFor="add-folder-name" className="mb-1 block font-medium text-zinc-400">
+                  Series Folder Name
+                </label>
                 <input
+                  id="add-folder-name"
                   type="text"
                   required
                   value={folderName}
@@ -192,16 +232,68 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-sm text-white"
                 />
               </div>
-              <div>
-                <label className="mb-1 block font-medium text-zinc-400">Monitoring Strategy</label>
-                <select
-                  value={monitorStrategy}
-                  onChange={(e) => setMonitorStrategy(e.target.value)}
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                >
-                  <option value="all">Monitor All Issues</option>
-                  <option value="none">Unmonitored</option>
-                </select>
+
+              <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-white">Monitoring Rules</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                      inheritPolicy
+                        ? 'border border-sky-500/30 bg-sky-500/15 text-sky-300'
+                        : 'border border-amber-500/30 bg-amber-500/15 text-amber-300'
+                    }`}
+                  >
+                    {inheritPolicy ? 'Inherited from Root Folder' : 'Custom override'}
+                  </span>
+                </div>
+
+                <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-700/80 bg-zinc-900/70 px-3 py-2 text-xs text-zinc-200">
+                  <input
+                    type="checkbox"
+                    checked={inheritPolicy}
+                    onChange={(e) => {
+                      const nextInherit = e.target.checked;
+                      setInheritPolicy(nextInherit);
+                      if (!nextInherit) {
+                        syncDraftFromRootFolder(selectedRootFolder);
+                      }
+                    }}
+                    className="h-4 w-4 accent-amber-500"
+                  />
+                  <span>
+                    Use Root Folder default (
+                    <strong className="text-white">
+                      {formatMonitoringPolicy(
+                        selectedRootFolder?.default_monitor_policy || 'main_only',
+                        Boolean(selectedRootFolder?.default_monitor_specials),
+                        Boolean(selectedRootFolder?.default_monitor_omnibuses),
+                      )}
+                    </strong>
+                    )
+                  </span>
+                </label>
+
+                {inheritPolicy ? (
+                  <p className="rounded-lg border border-amber-500/20 bg-amber-500/8 px-3 py-2 text-[11px] leading-relaxed text-zinc-300">
+                    {describeMonitoringPolicy(
+                      selectedRootFolder?.default_monitor_policy || 'main_only',
+                      Boolean(selectedRootFolder?.default_monitor_specials),
+                      Boolean(selectedRootFolder?.default_monitor_omnibuses),
+                    )}
+                  </p>
+                ) : (
+                  <MonitoringPolicyFields
+                    idPrefix="add-mon"
+                    policy={monitorPolicy}
+                    specials={monitorSpecials}
+                    omnibuses={monitorOmnibuses}
+                    onChange={(next) => {
+                      setMonitorPolicy(next.policy);
+                      setMonitorSpecials(next.specials);
+                      setMonitorOmnibuses(next.omnibuses);
+                    }}
+                  />
+                )}
               </div>
               <div className="flex justify-end gap-2 border-t border-zinc-800 pt-3">
                 <button

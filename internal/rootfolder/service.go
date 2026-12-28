@@ -28,6 +28,9 @@ type RootFolder struct {
 	MediaType               string    `json:"media_type"`
 	DefaultMetadataProvider string    `json:"default_metadata_provider"`
 	DefaultNamingTemplate   string    `json:"default_naming_template"`
+	DefaultMonitorPolicy    string    `json:"default_monitor_policy"`
+	DefaultMonitorSpecials  bool      `json:"default_monitor_specials"`
+	DefaultMonitorOmnibuses bool      `json:"default_monitor_omnibuses"`
 	Accessible              bool      `json:"accessible"`
 	FreeSpaceBytes          uint64    `json:"free_space_bytes"`
 	CreatedAt               time.Time `json:"created_at"`
@@ -41,6 +44,9 @@ type CreateInput struct {
 	MediaType               string
 	DefaultMetadataProvider string
 	DefaultNamingTemplate   string
+	DefaultMonitorPolicy    string
+	DefaultMonitorSpecials  *bool
+	DefaultMonitorOmnibuses *bool
 }
 
 // UpdateInput defines fields for updating an existing root folder.
@@ -59,7 +65,9 @@ func NewService(db *sql.DB) *Service {
 // List returns all configured root folders enriched with live disk status.
 func (s *Service) List(ctx context.Context) ([]RootFolder, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, path, media_type, default_metadata_provider, default_naming_template, created_at, updated_at
+		SELECT id, name, path, media_type, default_metadata_provider, default_naming_template,
+		       default_monitor_policy, default_monitor_specials, default_monitor_omnibuses,
+		       created_at, updated_at
 		FROM root_folders
 		ORDER BY name ASC`)
 	if err != nil {
@@ -70,13 +78,17 @@ func (s *Service) List(ctx context.Context) ([]RootFolder, error) {
 	folders := make([]RootFolder, 0)
 	for rows.Next() {
 		var rf RootFolder
+		var monSpec, monOmni int
 		if err := rows.Scan(
 			&rf.ID, &rf.Name, &rf.Path, &rf.MediaType,
 			&rf.DefaultMetadataProvider, &rf.DefaultNamingTemplate,
+			&rf.DefaultMonitorPolicy, &monSpec, &monOmni,
 			&rf.CreatedAt, &rf.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
+		rf.DefaultMonitorSpecials = monSpec == 1
+		rf.DefaultMonitorOmnibuses = monOmni == 1
 		enrichDiskInfo(&rf)
 		folders = append(folders, rf)
 	}
@@ -96,9 +108,14 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*RootFolder, erro
 	rf.UpdatedAt = now
 
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, default_naming_template, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		rf.ID, rf.Name, rf.Path, rf.MediaType, rf.DefaultMetadataProvider, rf.DefaultNamingTemplate, rf.CreatedAt, rf.UpdatedAt,
+		INSERT INTO root_folders (
+			id, name, path, media_type, default_metadata_provider, default_naming_template,
+			default_monitor_policy, default_monitor_specials, default_monitor_omnibuses,
+			created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rf.ID, rf.Name, rf.Path, rf.MediaType, rf.DefaultMetadataProvider, rf.DefaultNamingTemplate,
+		rf.DefaultMonitorPolicy, boolToInt(rf.DefaultMonitorSpecials), boolToInt(rf.DefaultMonitorOmnibuses),
+		rf.CreatedAt, rf.UpdatedAt,
 	)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -123,9 +140,13 @@ func (s *Service) Update(ctx context.Context, id string, in UpdateInput) (*RootF
 
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE root_folders
-		SET name = ?, path = ?, media_type = ?, default_metadata_provider = ?, default_naming_template = ?, updated_at = ?
+		SET name = ?, path = ?, media_type = ?, default_metadata_provider = ?, default_naming_template = ?,
+		    default_monitor_policy = ?, default_monitor_specials = ?, default_monitor_omnibuses = ?,
+		    updated_at = ?
 		WHERE id = ?`,
-		rf.Name, rf.Path, rf.MediaType, rf.DefaultMetadataProvider, rf.DefaultNamingTemplate, rf.UpdatedAt, id,
+		rf.Name, rf.Path, rf.MediaType, rf.DefaultMetadataProvider, rf.DefaultNamingTemplate,
+		rf.DefaultMonitorPolicy, boolToInt(rf.DefaultMonitorSpecials), boolToInt(rf.DefaultMonitorOmnibuses),
+		rf.UpdatedAt, id,
 	)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -189,13 +210,56 @@ func normalizeInput(in CreateInput) (RootFolder, error) {
 		template = "{Series Title} - T{Issue:00} - {Issue Title}.{Ext}"
 	}
 
+	policy := strings.ToLower(strings.TrimSpace(in.DefaultMonitorPolicy))
+	if policy == "" {
+		policy = "main_only"
+	}
+	switch policy {
+	case "main_only", "all", "future", "none":
+	default:
+		return RootFolder{}, fmt.Errorf("%w: default_monitor_policy must be one of main_only, all, future, none", ErrValidation)
+	}
+
+	var monitorSpecials, monitorOmnibuses bool
+	switch policy {
+	case "none":
+		monitorSpecials = false
+		monitorOmnibuses = false
+	case "all":
+		monitorSpecials = true
+		if in.DefaultMonitorSpecials != nil {
+			monitorSpecials = *in.DefaultMonitorSpecials
+		}
+		monitorOmnibuses = true
+		if in.DefaultMonitorOmnibuses != nil {
+			monitorOmnibuses = *in.DefaultMonitorOmnibuses
+		}
+	default: // "main_only", "future"
+		if in.DefaultMonitorSpecials != nil {
+			monitorSpecials = *in.DefaultMonitorSpecials
+		}
+		if in.DefaultMonitorOmnibuses != nil {
+			monitorOmnibuses = *in.DefaultMonitorOmnibuses
+		}
+	}
+
 	return RootFolder{
 		Name:                    name,
 		Path:                    cleanPath,
 		MediaType:               mediaType,
 		DefaultMetadataProvider: provider,
 		DefaultNamingTemplate:   template,
+		DefaultMonitorPolicy:    policy,
+		DefaultMonitorSpecials:  monitorSpecials,
+		DefaultMonitorOmnibuses: monitorOmnibuses,
 	}, nil
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 func enrichDiskInfo(rf *RootFolder) {

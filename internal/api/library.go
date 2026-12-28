@@ -21,12 +21,27 @@ type SeriesDetailOutput struct {
 
 type AddSeriesInput struct {
 	Body struct {
-		RootFolderID    string `json:"root_folder_id" minLength:"1"`
-		FolderName      string `json:"folder_name,omitempty"`
-		Provider        string `json:"provider" minLength:"1"`
-		ExternalID      string `json:"external_id" minLength:"1"`
-		MediaType       string `json:"media_type,omitempty"`
-		MonitorStrategy string `json:"monitor_strategy,omitempty"`
+		RootFolderID     string `json:"root_folder_id" minLength:"1"`
+		FolderName       string `json:"folder_name,omitempty"`
+		Provider         string `json:"provider" minLength:"1"`
+		ExternalID       string `json:"external_id" minLength:"1"`
+		MediaType        string `json:"media_type,omitempty"`
+		MonitorStrategy  string `json:"monitor_strategy,omitempty"`
+		MonitorPolicy    string `json:"monitor_policy,omitempty"`
+		MonitorSpecials  *bool  `json:"monitor_specials,omitempty"`
+		MonitorOmnibuses *bool  `json:"monitor_omnibuses,omitempty"`
+	}
+}
+
+type PatchSeriesInput struct {
+	ID   string `path:"id"`
+	Body struct {
+		Monitored        *bool  `json:"monitored,omitempty"`
+		Inherit          *bool  `json:"inherit,omitempty"`
+		MonitorPolicy    string `json:"monitor_policy,omitempty"`
+		MonitorSpecials  *bool  `json:"monitor_specials,omitempty"`
+		MonitorOmnibuses *bool  `json:"monitor_omnibuses,omitempty"`
+		ApplyToExisting  bool   `json:"apply_to_existing,omitempty"`
 	}
 }
 
@@ -90,12 +105,15 @@ func (s *Server) registerLibraryRoutes() {
 			return nil, err
 		}
 		detail, err := s.library.AddSeries(ctx, library.AddSeriesInput{
-			RootFolderID:    in.Body.RootFolderID,
-			FolderName:      in.Body.FolderName,
-			Provider:        in.Body.Provider,
-			ExternalID:      in.Body.ExternalID,
-			MediaType:       in.Body.MediaType,
-			MonitorStrategy: in.Body.MonitorStrategy,
+			RootFolderID:     in.Body.RootFolderID,
+			FolderName:       in.Body.FolderName,
+			Provider:         in.Body.Provider,
+			ExternalID:       in.Body.ExternalID,
+			MediaType:        in.Body.MediaType,
+			MonitorStrategy:  in.Body.MonitorStrategy,
+			MonitorPolicy:    in.Body.MonitorPolicy,
+			MonitorSpecials:  in.Body.MonitorSpecials,
+			MonitorOmnibuses: in.Body.MonitorOmnibuses,
 		})
 		if errors.Is(err, library.ErrValidation) {
 			return nil, huma.Error400BadRequest(err.Error())
@@ -135,15 +153,25 @@ func (s *Server) registerLibraryRoutes() {
 		OperationID: "patch-series",
 		Method:      http.MethodPatch,
 		Path:        "/api/v1/series/{id}",
-		Summary:     "Update series monitoring state (admin)",
+		Summary:     "Update series monitoring state and rules (admin)",
 		Tags:        []string{"Library"},
-	}, func(ctx context.Context, in *PatchMonitorInput) (*SeriesDetailOutput, error) {
+	}, func(ctx context.Context, in *PatchSeriesInput) (*SeriesDetailOutput, error) {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
-		detail, err := s.library.SetSeriesMonitored(ctx, in.ID, in.Body.Monitored)
+		detail, err := s.library.UpdateSeriesMonitoring(ctx, in.ID, library.UpdateSeriesMonitoringInput{
+			Monitored:        in.Body.Monitored,
+			Inherit:          in.Body.Inherit,
+			MonitorPolicy:    in.Body.MonitorPolicy,
+			MonitorSpecials:  in.Body.MonitorSpecials,
+			MonitorOmnibuses: in.Body.MonitorOmnibuses,
+			ApplyToExisting:  in.Body.ApplyToExisting,
+		})
 		if errors.Is(err, library.ErrNotFound) {
 			return nil, huma.Error404NotFound("series not found")
+		}
+		if errors.Is(err, library.ErrValidation) {
+			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to update series", err)

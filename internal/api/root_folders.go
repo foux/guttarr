@@ -26,6 +26,9 @@ type RootFolderCreateInput struct {
 		MediaType               string `json:"media_type" enum:"bd,comic,manga,mixed"`
 		DefaultMetadataProvider string `json:"default_metadata_provider,omitempty"`
 		DefaultNamingTemplate   string `json:"default_naming_template,omitempty"`
+		DefaultMonitorPolicy    string `json:"default_monitor_policy,omitempty"`
+		DefaultMonitorSpecials  *bool  `json:"default_monitor_specials,omitempty"`
+		DefaultMonitorOmnibuses *bool  `json:"default_monitor_omnibuses,omitempty"`
 	}
 }
 
@@ -37,6 +40,9 @@ type RootFolderUpdateInput struct {
 		MediaType               string `json:"media_type" enum:"bd,comic,manga,mixed"`
 		DefaultMetadataProvider string `json:"default_metadata_provider,omitempty"`
 		DefaultNamingTemplate   string `json:"default_naming_template,omitempty"`
+		DefaultMonitorPolicy    string `json:"default_monitor_policy,omitempty"`
+		DefaultMonitorSpecials  *bool  `json:"default_monitor_specials,omitempty"`
+		DefaultMonitorOmnibuses *bool  `json:"default_monitor_omnibuses,omitempty"`
 	}
 }
 
@@ -76,6 +82,9 @@ func (s *Server) registerRootFolderRoutes() {
 			MediaType:               in.Body.MediaType,
 			DefaultMetadataProvider: in.Body.DefaultMetadataProvider,
 			DefaultNamingTemplate:   in.Body.DefaultNamingTemplate,
+			DefaultMonitorPolicy:    in.Body.DefaultMonitorPolicy,
+			DefaultMonitorSpecials:  in.Body.DefaultMonitorSpecials,
+			DefaultMonitorOmnibuses: in.Body.DefaultMonitorOmnibuses,
 		})
 		if errors.Is(err, rootfolder.ErrValidation) {
 			return nil, huma.Error400BadRequest(err.Error())
@@ -105,6 +114,9 @@ func (s *Server) registerRootFolderRoutes() {
 			MediaType:               in.Body.MediaType,
 			DefaultMetadataProvider: in.Body.DefaultMetadataProvider,
 			DefaultNamingTemplate:   in.Body.DefaultNamingTemplate,
+			DefaultMonitorPolicy:    in.Body.DefaultMonitorPolicy,
+			DefaultMonitorSpecials:  in.Body.DefaultMonitorSpecials,
+			DefaultMonitorOmnibuses: in.Body.DefaultMonitorOmnibuses,
 		})
 		if errors.Is(err, rootfolder.ErrNotFound) {
 			return nil, huma.Error404NotFound("root folder not found")

@@ -1,5 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
-import { api, formatBytes, type RenamePreviewItem, type SeriesDetail } from '../lib/api';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import {
+  api,
+  formatBytes,
+  type MonitorPolicy,
+  type RenamePreviewItem,
+  type SeriesDetail,
+} from '../lib/api';
+import {
+  describeMonitoringPolicy,
+  formatMonitoringPolicy,
+  policyBadgeClass,
+  shouldMonitorIssuePreview,
+} from '../lib/monitoring';
+import { MonitoringPolicyFields } from './MonitoringPolicyFields';
 import { ReleaseSearchModal } from './ReleaseSearchModal';
 
 interface SeriesDetailViewProps {
@@ -21,6 +34,12 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     issueId?: string;
     issueNumber?: string;
   } | null>(null);
+  const [showPolicyModal, setShowPolicyModal] = useState(false);
+  const [draftInherit, setDraftInherit] = useState(true);
+  const [draftPolicy, setDraftPolicy] = useState<MonitorPolicy>('main_only');
+  const [draftSpecials, setDraftSpecials] = useState(false);
+  const [draftOmnibuses, setDraftOmnibuses] = useState(false);
+  const [draftApplyExisting, setDraftApplyExisting] = useState(false);
 
   const loadSeries = useCallback(async (silent = false) => {
     if (!silent) {
@@ -49,6 +68,52 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     try {
       const updated = await api.setSeriesMonitored(detail.id, !detail.monitored);
       setDetail(updated);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openPolicyModal() {
+    if (!detail) return;
+    setDraftInherit(detail.monitor_policy_inherited);
+    setDraftPolicy(detail.monitor_policy || 'main_only');
+    setDraftSpecials(Boolean(detail.monitor_specials));
+    setDraftOmnibuses(Boolean(detail.monitor_omnibuses));
+    setDraftApplyExisting(false);
+    setShowPolicyModal(true);
+  }
+
+  async function handleSavePolicy(e: FormEvent) {
+    e.preventDefault();
+    if (!detail) return;
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const payload = draftInherit
+        ? {
+            inherit: true,
+            apply_to_existing: draftApplyExisting,
+          }
+        : {
+            inherit: false,
+            monitor_policy: draftPolicy,
+            monitor_specials: draftPolicy === 'none' ? false : draftSpecials,
+            monitor_omnibuses: draftPolicy === 'none' ? false : draftOmnibuses,
+            apply_to_existing: draftApplyExisting,
+          };
+      const updated = await api.updateSeriesMonitoring(detail.id, payload);
+      setDetail(updated);
+      setShowPolicyModal(false);
+      setMessage(
+        `Monitoring rules updated to "${formatMonitoringPolicy(
+          updated.monitor_policy,
+          updated.monitor_specials,
+          updated.monitor_omnibuses,
+        )}" (${updated.monitor_policy_inherited ? 'inherited' : 'series override'}).`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update monitoring rules');
     } finally {
       setBusy(false);
     }
@@ -330,6 +395,14 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                 <button
                   type="button"
                   disabled={busy}
+                  onClick={openPolicyModal}
+                  className="cursor-pointer rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
+                >
+                  Monitoring Rules
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
                   onClick={() => void handleRefresh()}
                   className="cursor-pointer rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
                 >
@@ -366,12 +439,38 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
             <p className="text-xs leading-relaxed text-zinc-400">{detail.synopsis}</p>
           )}
 
-          <div className="grid grid-cols-1 gap-3 border-t border-zinc-800 pt-3 text-xs sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 border-t border-zinc-800 pt-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
             <div>
               <span className="block text-zinc-500">Root Folder &amp; Path</span>
               <code className="break-all font-mono text-zinc-200">
                 {detail.root_folder_path}/{detail.folder_name}
               </code>
+            </div>
+            <div>
+              <span className="block text-zinc-500">Monitoring Policy</span>
+              <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${policyBadgeClass(
+                    detail.monitor_policy || 'main_only',
+                  )}`}
+                >
+                  ★{' '}
+                  {formatMonitoringPolicy(
+                    detail.monitor_policy || 'main_only',
+                    Boolean(detail.monitor_specials),
+                    Boolean(detail.monitor_omnibuses),
+                  )}
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] ${
+                    detail.monitor_policy_inherited
+                      ? 'border border-sky-500/30 bg-sky-500/15 text-sky-300'
+                      : 'border border-zinc-700 text-zinc-300'
+                  }`}
+                >
+                  {detail.monitor_policy_inherited ? 'Inherited' : 'Series Override'}
+                </span>
+              </div>
             </div>
             <div>
               <span className="block text-zinc-500">External IDs</span>
@@ -510,6 +609,150 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
           </div>
         </div>
       )}
+      {showPolicyModal && (() => {
+        const rfPolicy = detail.root_folder_monitor_policy || 'main_only';
+        const rfSpecials = Boolean(detail.root_folder_monitor_specials);
+        const rfOmnibuses = Boolean(detail.root_folder_monitor_omnibuses);
+        const effectiveDraft = draftInherit
+          ? { policy: rfPolicy, specials: rfSpecials, omnibuses: rfOmnibuses }
+          : {
+              policy: draftPolicy,
+              specials: draftPolicy === 'none' ? false : draftSpecials,
+              omnibuses: draftPolicy === 'none' ? false : draftOmnibuses,
+            };
+
+        let toMonitor = 0;
+        let toUnmonitor = 0;
+        let downloadedCount = 0;
+        for (const iss of detail.issues) {
+          if (iss.status === 'downloaded' || iss.status === 'downloading') {
+            downloadedCount++;
+            continue;
+          }
+          const nextMon = shouldMonitorIssuePreview(iss, effectiveDraft);
+          if (nextMon && !iss.monitored) toMonitor++;
+          if (!nextMon && iss.monitored) toUnmonitor++;
+        }
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="series-policy-title"
+              className="w-full max-w-lg space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 id="series-policy-title" className="text-base font-semibold text-white">
+                  Monitoring Rules — {detail.title}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setShowPolicyModal(false)}
+                  className="cursor-pointer text-xs text-zinc-400 hover:text-white"
+                >
+                  Close ✕
+                </button>
+              </div>
+
+              <form onSubmit={handleSavePolicy} className="space-y-4 text-xs">
+                <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white">Rule Source</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                        draftInherit
+                          ? 'border border-sky-500/30 bg-sky-500/15 text-sky-300'
+                          : 'border border-amber-500/30 bg-amber-500/15 text-amber-300'
+                      }`}
+                    >
+                      {draftInherit ? 'Inherited from Root Folder' : 'Series Override'}
+                    </span>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-700/80 bg-zinc-900/70 px-3 py-2 text-xs text-zinc-200">
+                    <input
+                      type="checkbox"
+                      checked={draftInherit}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setDraftInherit(next);
+                        if (!next) {
+                          setDraftPolicy(effectiveDraft.policy);
+                          setDraftSpecials(effectiveDraft.specials);
+                          setDraftOmnibuses(effectiveDraft.omnibuses);
+                        }
+                      }}
+                      className="h-4 w-4 accent-amber-500"
+                    />
+                    <span>
+                      Inherit from Root Folder &ldquo;{detail.root_folder_name}&rdquo; (
+                      <strong className="text-white">
+                        {formatMonitoringPolicy(rfPolicy, rfSpecials, rfOmnibuses)}
+                      </strong>
+                      )
+                    </span>
+                  </label>
+
+                  {draftInherit ? (
+                    <p className="rounded-lg border border-amber-500/20 bg-amber-500/8 px-3 py-2 text-[11px] leading-relaxed text-zinc-300">
+                      {describeMonitoringPolicy(rfPolicy, rfSpecials, rfOmnibuses)}
+                    </p>
+                  ) : (
+                    <MonitoringPolicyFields
+                      idPrefix="sp-mon"
+                      policy={draftPolicy}
+                      specials={draftSpecials}
+                      omnibuses={draftOmnibuses}
+                      onChange={(next) => {
+                        setDraftPolicy(next.policy);
+                        setDraftSpecials(next.specials);
+                        setDraftOmnibuses(next.omnibuses);
+                      }}
+                    />
+                  )}
+                </div>
+
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/8 p-3">
+                  <input
+                    type="checkbox"
+                    checked={draftApplyExisting}
+                    onChange={(e) => setDraftApplyExisting(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-amber-500"
+                  />
+                  <span>
+                    <span className="block font-semibold text-zinc-100">
+                      Apply to existing undownloaded issues
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-zinc-400">
+                      Preview: will monitor {toMonitor} and unmonitor {toUnmonitor} missing issue(s).{' '}
+                      {downloadedCount} downloaded/active issue(s) remain untouched.
+                    </span>
+                  </span>
+                </label>
+
+                <div className="flex justify-end gap-2 border-t border-zinc-800 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowPolicyModal(false)}
+                    className="cursor-pointer rounded-lg border border-zinc-700 px-3.5 py-2 text-zinc-300"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="cursor-pointer rounded-lg bg-amber-500 px-4 py-2 font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+                  >
+                    {busy ? 'Saving…' : 'Save Monitoring Rules'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
+
       {searchTarget && (
         <ReleaseSearchModal
           initialQuery={searchTarget.query}

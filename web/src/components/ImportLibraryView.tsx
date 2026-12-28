@@ -5,6 +5,7 @@ import {
   type RootFolder,
   type SeriesSearchResult,
 } from '../lib/api';
+import { formatMonitoringPolicy, policyBadgeClass } from '../lib/monitoring';
 
 interface ImportLibraryViewProps {
   onImported: (seriesId: string) => void;
@@ -74,7 +75,7 @@ export function ImportLibraryView({ onImported }: ImportLibraryViewProps) {
         folder_name: folderName,
         provider,
         external_id: externalId,
-        monitor_strategy: 'all',
+        monitor_policy: 'inherit',
       });
       setMatchingFolder(null);
       setModalError(null);
@@ -164,6 +165,24 @@ export function ImportLibraryView({ onImported }: ImportLibraryViewProps) {
           Rescan Folder
         </button>
       </div>
+
+      {currentRoot && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+          <span>Imported series will inherit Root Folder monitoring policy:</span>
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${policyBadgeClass(
+              currentRoot.default_monitor_policy || 'main_only',
+            )}`}
+          >
+            ★{' '}
+            {formatMonitoringPolicy(
+              currentRoot.default_monitor_policy || 'main_only',
+              Boolean(currentRoot.default_monitor_specials),
+              Boolean(currentRoot.default_monitor_omnibuses),
+            )}
+          </span>
+        </div>
+      )}
 
       {successMsg && (
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
