@@ -412,6 +412,9 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 			Provider   string `json:"provider"`
 			URL        string `json:"url"`
 			Token      string `json:"token,omitempty" required:"false"`
+			Username   string `json:"username,omitempty" required:"false"`
+			AvatarURL  string `json:"avatar_url,omitempty" required:"false"`
+			CoverStyle string `json:"cover_style,omitempty" required:"false"`
 			OnGrab     bool   `json:"on_grab" required:"false"`
 			OnImport   bool   `json:"on_import" required:"false"`
 			OnNewIssue bool   `json:"on_new_issue" required:"false"`
@@ -427,6 +430,9 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 			Provider:   input.Body.Provider,
 			URL:        input.Body.URL,
 			Token:      input.Body.Token,
+			Username:   input.Body.Username,
+			AvatarURL:  input.Body.AvatarURL,
+			CoverStyle: input.Body.CoverStyle,
 			OnGrab:     input.Body.OnGrab,
 			OnImport:   input.Body.OnImport,
 			OnNewIssue: input.Body.OnNewIssue,
@@ -434,6 +440,55 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 			Enabled:    input.Body.Enabled,
 		})
 		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return &struct{ Body notify.Channel }{Body: *ch}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "update-notification",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/notifications/{id}",
+		Summary:     "Update an existing notification channel",
+		Tags:        []string{"Notifications"},
+	}, func(ctx context.Context, input *struct {
+		ID   string `path:"id"`
+		Body struct {
+			Name       string `json:"name"`
+			Provider   string `json:"provider"`
+			URL        string `json:"url"`
+			Token      string `json:"token,omitempty" required:"false"`
+			Username   string `json:"username,omitempty" required:"false"`
+			AvatarURL  string `json:"avatar_url,omitempty" required:"false"`
+			CoverStyle string `json:"cover_style,omitempty" required:"false"`
+			OnGrab     bool   `json:"on_grab" required:"false"`
+			OnImport   bool   `json:"on_import" required:"false"`
+			OnNewIssue bool   `json:"on_new_issue" required:"false"`
+			OnError    bool   `json:"on_error" required:"false"`
+			Enabled    bool   `json:"enabled" required:"false"`
+		}
+	}) (*struct{ Body notify.Channel }, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		ch, err := s.notifier.UpdateChannel(ctx, input.ID, notify.Channel{
+			Name:       input.Body.Name,
+			Provider:   input.Body.Provider,
+			URL:        input.Body.URL,
+			Token:      input.Body.Token,
+			Username:   input.Body.Username,
+			AvatarURL:  input.Body.AvatarURL,
+			CoverStyle: input.Body.CoverStyle,
+			OnGrab:     input.Body.OnGrab,
+			OnImport:   input.Body.OnImport,
+			OnNewIssue: input.Body.OnNewIssue,
+			OnError:    input.Body.OnError,
+			Enabled:    input.Body.Enabled,
+		})
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, huma.Error404NotFound("notification channel not found")
+			}
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		return &struct{ Body notify.Channel }{Body: *ch}, nil

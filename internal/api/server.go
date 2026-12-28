@@ -79,6 +79,7 @@ func NewServer(opts Options) *Server {
 	idxSvc := indexer.NewService(opts.DB, nil)
 	dlSvc := downloader.NewService(opts.DB, nil)
 	notSvc := notify.NewService(opts.DB, nil)
+	notSvc.SetPublicURL(opts.PublicURL)
 	autoSvc := automation.NewService(opts.DB, libSvc, fileSvc, idxSvc, dlSvc, notSvc, jobTracker)
 	bulkSvc := bulk.NewService(opts.DB, libSvc, fileSvc, metaMgr, jobTracker)
 

@@ -92,6 +92,7 @@ export function ReleaseSearchModal({
         indexer: r.indexer,
         protocol: r.protocol,
         download_url: r.download_url,
+        size_bytes: r.size_bytes,
       });
       setMessage(`${res.message}: ${r.title}`);
       onGrabbed?.();

@@ -643,8 +643,20 @@ func (s *Service) executeRSSSync(ctx context.Context, cfg RSSSyncSettings, dryRu
 			d.Reason = "Grabbed → " + clientName
 			s.NotifyGrab()
 			if s.notifier != nil {
-				_ = s.notifier.Dispatch(ctx, notify.EventGrab, "RSS Grabbed Release",
-					fmt.Sprintf("%s %s sent to %s (%s).", d.SeriesTitle, d.TargetLabel, clientName, d.Title))
+				_ = s.notifier.DispatchEvent(ctx, notify.Event{
+					Type:           notify.EventGrab,
+					SeriesID:       d.SeriesID,
+					IssueID:        d.IssueID,
+					IssueIDs:       packWantedByIdx[idx],
+					SeriesTitle:    d.SeriesTitle,
+					IssueLabel:     d.TargetLabel,
+					ReleaseTitle:   d.Title,
+					DownloadClient: clientName,
+					Indexer:        d.Indexer,
+					Protocol:       d.Protocol,
+					GrabSource:     "RSS Sync",
+					SizeBytes:      d.SizeBytes,
+				})
 			}
 		}
 	}

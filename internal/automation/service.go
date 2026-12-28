@@ -315,7 +315,14 @@ func (s *Service) RunTaskNow(ctx context.Context, id string) (*ScheduledTask, er
 		status = "error"
 		msg = runErr.Error()
 		if s.notifier != nil {
-			_ = s.notifier.Dispatch(ctx, notify.EventError, "Guttarr Task Failed: "+id, msg)
+			var taskName string
+			_ = s.db.QueryRowContext(ctx, "SELECT name FROM scheduled_tasks WHERE id = ?", id).Scan(&taskName)
+			_ = s.notifier.DispatchEvent(ctx, notify.Event{
+				Type:     notify.EventError,
+				TaskID:   id,
+				TaskName: taskName,
+				ErrorMsg: msg,
+			})
 		}
 	}
 	_, _ = s.db.ExecContext(ctx, `
@@ -592,8 +599,22 @@ func (s *Service) runRefreshMetadata(ctx context.Context) (string, error) {
 	refreshed := 0
 	newIssues := 0
 	for _, r := range list {
-		var before int
-		_ = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM issues WHERE series_id = ?", r.id).Scan(&before)
+		existingIDs := make(map[string]bool)
+		snapshotOK := false
+		if idRows, qErr := s.db.QueryContext(ctx, "SELECT id FROM issues WHERE series_id = ?", r.id); qErr == nil {
+			scanFailed := false
+			for idRows.Next() {
+				var iid string
+				if err := idRows.Scan(&iid); err != nil {
+					scanFailed = true
+					break
+				}
+				existingIDs[iid] = true
+			}
+			rowsErr := idRows.Err()
+			_ = idRows.Close()
+			snapshotOK = !scanFailed && rowsErr == nil
+		}
 
 		detail, err := s.library.RefreshSeries(ctx, r.id)
 		if err != nil {
@@ -601,11 +622,33 @@ func (s *Service) runRefreshMetadata(ctx context.Context) (string, error) {
 			continue
 		}
 		refreshed++
-		if delta := len(detail.Issues) - before; delta > 0 {
-			newIssues += delta
+
+		if !snapshotOK {
+			slog.Warn("skipping new-issue diff because pre-refresh snapshot was incomplete", "series", r.title)
+			continue
+		}
+
+		var added []notify.AddedIssueSummary
+		for _, iss := range detail.Issues {
+			if !existingIDs[iss.ID] {
+				added = append(added, notify.AddedIssueSummary{
+					Number:      iss.Number,
+					IssueType:   iss.IssueType,
+					Title:       iss.Title,
+					ReleaseDate: iss.ReleaseDate,
+				})
+			}
+		}
+		if len(added) > 0 {
+			newIssues += len(added)
 			if s.notifier != nil {
-				_ = s.notifier.Dispatch(ctx, notify.EventNewIssue, "New Issue Discovered",
-					fmt.Sprintf("%s: %d new issue(s) added from %s.", r.title, delta, detail.PrimaryMetadataProvider))
+				_ = s.notifier.DispatchEvent(ctx, notify.Event{
+					Type:        notify.EventNewIssue,
+					SeriesID:    r.id,
+					SeriesTitle: r.title,
+					Provider:    detail.PrimaryMetadataProvider,
+					AddedIssues: added,
+				})
 			}
 		}
 	}
@@ -671,8 +714,19 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 		grabbed++
 		s.NotifyGrab()
 		if s.notifier != nil {
-			_ = s.notifier.Dispatch(ctx, notify.EventGrab, "Grabbed Release",
-				fmt.Sprintf("%s #%s sent to %s (%s).", w.seriesTitle, w.number, clientName, best.Title))
+			_ = s.notifier.DispatchEvent(ctx, notify.Event{
+				Type:           notify.EventGrab,
+				SeriesID:       w.seriesID,
+				IssueID:        w.issueID,
+				SeriesTitle:    w.seriesTitle,
+				IssueNumber:    w.number,
+				ReleaseTitle:   best.Title,
+				DownloadClient: clientName,
+				Indexer:        best.Indexer,
+				Protocol:       best.Protocol,
+				GrabSource:     "Auto-Search",
+				SizeBytes:      best.SizeBytes,
+			})
 		}
 	}
 	return fmt.Sprintf("%d grabbed", grabbed), nil
