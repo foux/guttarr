@@ -21,7 +21,12 @@ type UpdateFileSettingsInput struct {
 		AutoConvertMode      string `json:"auto_convert_mode" enum:"none,cbr_to_cbz,cbr_pdf_to_cbz"`
 		EmbedComicInfo       bool   `json:"embed_comicinfo"`
 		AutoSyncComicInfo    bool   `json:"auto_sync_comicinfo"`
+		EmbedComicInfoPages  bool   `json:"embed_comicinfo_pages,omitempty"`
 	}
+}
+
+type IssueComicInfoPreviewOutput struct {
+	Body *files.IssueComicInfoPreview
 }
 
 type RenamePreviewOutput struct {
@@ -69,6 +74,7 @@ func (s *Server) registerFileRoutes() {
 			AutoConvertMode:      in.Body.AutoConvertMode,
 			EmbedComicInfo:       in.Body.EmbedComicInfo,
 			AutoSyncComicInfo:    in.Body.AutoSyncComicInfo,
+			EmbedComicInfoPages:  in.Body.EmbedComicInfoPages,
 		})
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to update file settings", err)
@@ -164,5 +170,36 @@ func (s *Server) registerFileRoutes() {
 			return nil, huma.Error500InternalServerError("conversion failed", err)
 		}
 		return &BatchOpOutput{Body: res}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "preview-issue-comicinfo",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/issues/{id}/comicinfo",
+		Summary:     "Preview the full Anansi ComicInfo v2.0/v2.1 metadata and XML for an issue",
+		Tags:        []string{"Files"},
+	}, func(ctx context.Context, in *struct {
+		ID           string `path:"id"`
+		IncludePages string `query:"include_pages"`
+	}) (*IssueComicInfoPreviewOutput, error) {
+		if _, err := requireAuth(ctx); err != nil {
+			return nil, err
+		}
+		var includePagesPtr *bool
+		if in.IncludePages == "true" || in.IncludePages == "1" {
+			v := true
+			includePagesPtr = &v
+		} else if in.IncludePages == "false" || in.IncludePages == "0" {
+			v := false
+			includePagesPtr = &v
+		}
+		preview, err := s.files.PreviewIssueComicInfo(ctx, in.ID, includePagesPtr)
+		if errors.Is(err, files.ErrNotFound) {
+			return nil, huma.Error404NotFound("issue not found")
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to preview ComicInfo.xml", err)
+		}
+		return &IssueComicInfoPreviewOutput{Body: preview}, nil
 	})
 }

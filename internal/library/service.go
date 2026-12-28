@@ -34,54 +34,82 @@ type BookFile struct {
 	RelativePath string    `json:"relative_path"`
 	Format       string    `json:"format"`
 	SizeBytes    int64     `json:"size_bytes"`
+	PageCount    int       `json:"page_count"`
 	IsHardlinked bool      `json:"is_hardlinked"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
 // Issue represents a single volume, issue, special, or omnibus in a series.
 type Issue struct {
-	ID          string    `json:"id"`
-	SeriesID    string    `json:"series_id"`
-	Number      string    `json:"number"`
-	SortOrder   float64   `json:"sort_order"`
-	IssueType   string    `json:"issue_type"`
-	Title       string    `json:"title"`
-	ReleaseDate string    `json:"release_date"`
-	ISBN        string    `json:"isbn"`
-	Writers     string    `json:"writers"`
-	Artists     string    `json:"artists"`
-	CoverURL    string    `json:"cover_url"`
-	Monitored   bool      `json:"monitored"`
-	Status      string    `json:"status"`
-	File        *BookFile `json:"file,omitempty"`
+	ID              string    `json:"id"`
+	SeriesID        string    `json:"series_id"`
+	Number          string    `json:"number"`
+	SortOrder       float64   `json:"sort_order"`
+	IssueType       string    `json:"issue_type"`
+	Title           string    `json:"title"`
+	Summary         string    `json:"summary"`
+	ExternalURL     string    `json:"external_url"`
+	ReleaseDate     string    `json:"release_date"`
+	ISBN            string    `json:"isbn"`
+	Writers         string    `json:"writers"`
+	Artists         string    `json:"artists"`
+	Inkers          string    `json:"inkers"`
+	Colorists       string    `json:"colorists"`
+	Letterers       string    `json:"letterers"`
+	CoverArtists    string    `json:"cover_artists"`
+	Editors         string    `json:"editors"`
+	Translators     string    `json:"translators"`
+	Imprint         string    `json:"imprint"`
+	Genres          string    `json:"genres"`
+	Tags            string    `json:"tags"`
+	AgeRating       string    `json:"age_rating"`
+	Characters      string    `json:"characters"`
+	Teams           string    `json:"teams"`
+	Locations       string    `json:"locations"`
+	StoryArc        string    `json:"story_arc"`
+	StoryArcNumber  string    `json:"story_arc_number"`
+	CommunityRating float64   `json:"community_rating"`
+	CoverURL        string    `json:"cover_url"`
+	Monitored       bool      `json:"monitored"`
+	Status          string    `json:"status"`
+	File            *BookFile `json:"file,omitempty"`
 }
 
 // Series represents a series stored in the library.
 type Series struct {
-	ID                      string       `json:"id"`
-	RootFolderID            string       `json:"root_folder_id"`
-	RootFolderName          string       `json:"root_folder_name"`
-	RootFolderPath          string       `json:"root_folder_path"`
-	FolderName              string       `json:"folder_name"`
-	Title                   string       `json:"title"`
-	SortTitle               string       `json:"sort_title"`
-	MediaType               string       `json:"media_type"`
-	PrimaryMetadataProvider string       `json:"primary_metadata_provider"`
-	Status                  string       `json:"status"`
-	Publisher               string       `json:"publisher"`
-	StartYear               int          `json:"start_year"`
-	Synopsis                string       `json:"synopsis"`
-	CoverURL                string       `json:"cover_url"`
-	Monitored               bool         `json:"monitored"`
-	MonitorPolicy           string       `json:"monitor_policy"`
-	MonitorSpecials         bool         `json:"monitor_specials"`
-	MonitorOmnibuses        bool         `json:"monitor_omnibuses"`
-	MonitorPolicyInherited  bool         `json:"monitor_policy_inherited"`
-	HaveCount               int          `json:"have_count"`
-	TotalCount              int          `json:"total_count"`
-	ExternalIDs             []ExternalID `json:"external_ids"`
-	CreatedAt               time.Time    `json:"created_at"`
-	UpdatedAt               time.Time    `json:"updated_at"`
+	ID                         string       `json:"id"`
+	RootFolderID               string       `json:"root_folder_id"`
+	RootFolderName             string       `json:"root_folder_name"`
+	RootFolderPath             string       `json:"root_folder_path"`
+	FolderName                 string       `json:"folder_name"`
+	Title                      string       `json:"title"`
+	SortTitle                  string       `json:"sort_title"`
+	MediaType                  string       `json:"media_type"`
+	PrimaryMetadataProvider    string       `json:"primary_metadata_provider"`
+	Status                     string       `json:"status"`
+	Publisher                  string       `json:"publisher"`
+	Imprint                    string       `json:"imprint"`
+	StartYear                  int          `json:"start_year"`
+	Synopsis                   string       `json:"synopsis"`
+	CoverURL                   string       `json:"cover_url"`
+	LanguageISO                string       `json:"language_iso"`
+	EffectiveLanguageISO       string       `json:"effective_language_iso"`
+	ProviderDefaultLanguageISO string       `json:"provider_default_language_iso"`
+	Genres                     string       `json:"genres"`
+	Tags                       string       `json:"tags"`
+	AgeRating                  string       `json:"age_rating"`
+	SeriesGroup                string       `json:"series_group"`
+	CommunityRating            float64      `json:"community_rating"`
+	Monitored                  bool         `json:"monitored"`
+	MonitorPolicy              string       `json:"monitor_policy"`
+	MonitorSpecials            bool         `json:"monitor_specials"`
+	MonitorOmnibuses           bool         `json:"monitor_omnibuses"`
+	MonitorPolicyInherited     bool         `json:"monitor_policy_inherited"`
+	HaveCount                  int          `json:"have_count"`
+	TotalCount                 int          `json:"total_count"`
+	ExternalIDs                []ExternalID `json:"external_ids"`
+	CreatedAt                  time.Time    `json:"created_at"`
+	UpdatedAt                  time.Time    `json:"updated_at"`
 }
 
 // SeriesDetail includes the full ordered list of issues and attached files.
@@ -189,6 +217,12 @@ func (s *Service) AddSeries(ctx context.Context, in AddSeriesInput) (*SeriesDeta
 	now := time.Now().UTC()
 	seriesID := uuid.NewString()
 
+	provDefaultLang := s.lookupProviderDefaultLanguage(ctx, in.Provider)
+	storedLang := ""
+	if normLang := metadata.NormalizeLanguageISO(details.LanguageISO); normLang != "" && normLang != provDefaultLang {
+		storedLang = normLang
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -198,11 +232,13 @@ func (s *Service) AddSeries(ctx context.Context, in AddSeriesInput) (*SeriesDeta
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO series (
 			id, root_folder_id, folder_name, title, sort_title, media_type,
-			primary_metadata_provider, status, publisher, start_year, synopsis, cover_url,
+			primary_metadata_provider, status, publisher, imprint, start_year, synopsis, cover_url,
+			language_iso, genres, tags, age_rating, series_group, community_rating,
 			monitored, monitor_policy, monitor_specials, monitor_omnibuses, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		seriesID, in.RootFolderID, folderName, details.Title, computeSortTitle(details.Title), mediaType,
-		in.Provider, normalizeStatus(details.Status), details.Publisher, details.StartYear, details.Synopsis, details.CoverURL,
+		in.Provider, normalizeStatus(details.Status), details.Publisher, details.Imprint, details.StartYear, details.Synopsis, details.CoverURL,
+		storedLang, details.Genres, details.Tags, details.AgeRating, details.SeriesGroup, details.CommunityRating,
 		boolToInt(seriesMonitored), storedPolicy, storedSpec, storedOmni, now, now,
 	)
 	if err != nil {
@@ -234,11 +270,16 @@ func (s *Service) AddSeries(ctx context.Context, in AddSeriesInput) (*SeriesDeta
 		}
 		_, err = tx.ExecContext(ctx, `
 			INSERT OR IGNORE INTO issues (
-				id, series_id, number, sort_order, issue_type, title, release_date,
-				isbn, writers, artists, cover_url, monitored, status, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				id, series_id, number, sort_order, issue_type, title, summary, release_date,
+				isbn, writers, artists, inkers, colorists, letterers, cover_artists, editors, translators,
+				imprint, genres, tags, age_rating, characters, teams, locations, story_arc, story_arc_number,
+				community_rating, cover_url, monitored, status, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			issueID, seriesID, iss.Number, iss.SortOrder, issueType,
-			iss.Title, iss.ReleaseDate, iss.ISBN, iss.Writers, iss.Artists, iss.CoverURL,
+			iss.Title, iss.Summary, iss.ReleaseDate, iss.ISBN,
+			iss.Writers, iss.Artists, iss.Inkers, iss.Colorists, iss.Letterers, iss.CoverArtists, iss.Editors, iss.Translators,
+			iss.Imprint, iss.Genres, iss.Tags, iss.AgeRating, iss.Characters, iss.Teams, iss.Locations,
+			iss.StoryArc, iss.StoryArcNumber, iss.CommunityRating, iss.CoverURL,
 			boolToInt(monIssue), status, now, now,
 		)
 		if err != nil {
@@ -246,8 +287,8 @@ func (s *Service) AddSeries(ctx context.Context, in AddSeriesInput) (*SeriesDeta
 		}
 		if iss.ExternalID != "" {
 			_, _ = tx.ExecContext(ctx, `
-				INSERT OR IGNORE INTO issue_external_ids (issue_id, provider, external_id)
-				VALUES (?, ?, ?)`, issueID, in.Provider, iss.ExternalID)
+				INSERT OR IGNORE INTO issue_external_ids (issue_id, provider, external_id, external_url)
+				VALUES (?, ?, ?, ?)`, issueID, in.Provider, iss.ExternalID, iss.ExternalURL)
 		}
 	}
 
@@ -265,14 +306,17 @@ func (s *Service) AddSeries(ctx context.Context, in AddSeriesInput) (*SeriesDeta
 func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, error) {
 	query := `
 		SELECT s.id, s.root_folder_id, rf.name, rf.path, s.folder_name, s.title, s.sort_title,
-		       s.media_type, s.primary_metadata_provider, s.status, s.publisher, s.start_year,
-		       s.synopsis, s.cover_url, s.monitored, s.monitor_policy, s.monitor_specials, s.monitor_omnibuses,
+		       s.media_type, s.primary_metadata_provider, s.status, s.publisher, s.imprint, s.start_year,
+		       s.synopsis, s.cover_url, s.language_iso, COALESCE(mp.default_language_iso, ''),
+		       s.genres, s.tags, s.age_rating, s.series_group, s.community_rating,
+		       s.monitored, s.monitor_policy, s.monitor_specials, s.monitor_omnibuses,
 		       rf.default_monitor_policy, rf.default_monitor_specials, rf.default_monitor_omnibuses,
 		       s.created_at, s.updated_at,
 		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id AND i.status = 'downloaded') AS have_count,
 		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id AND (i.monitored = 1 OR i.status = 'downloaded')) AS total_count
 		FROM series s
 		JOIN root_folders rf ON rf.id = s.root_folder_id
+		LEFT JOIN metadata_providers mp ON mp.id = s.primary_metadata_provider
 		WHERE 1=1`
 	args := make([]any, 0)
 
@@ -307,7 +351,10 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 		if err := rows.Scan(
 			&sr.ID, &sr.RootFolderID, &sr.RootFolderName, &sr.RootFolderPath, &sr.FolderName,
 			&sr.Title, &sr.SortTitle, &sr.MediaType, &sr.PrimaryMetadataProvider, &sr.Status,
-			&sr.Publisher, &sr.StartYear, &sr.Synopsis, &sr.CoverURL, &mon,
+			&sr.Publisher, &sr.Imprint, &sr.StartYear, &sr.Synopsis, &sr.CoverURL,
+			&sr.LanguageISO, &sr.ProviderDefaultLanguageISO,
+			&sr.Genres, &sr.Tags, &sr.AgeRating, &sr.SeriesGroup, &sr.CommunityRating,
+			&mon,
 			&sPolicy, &sSpec, &sOmni, &rfPolicy, &rfSpec, &rfOmni,
 			&sr.CreatedAt, &sr.UpdatedAt,
 			&sr.HaveCount, &sr.TotalCount,
@@ -315,6 +362,8 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 			return nil, err
 		}
 		sr.Monitored = mon == 1
+		sr.ProviderDefaultLanguageISO = resolveProviderDefaultLanguage(sr.PrimaryMetadataProvider, sr.ProviderDefaultLanguageISO)
+		sr.EffectiveLanguageISO = resolveEffectiveLanguage(sr.LanguageISO, sr.ProviderDefaultLanguageISO)
 		eff := computeEffectiveRule(sPolicy, sSpec, sOmni, rfPolicy, rfSpec, rfOmni)
 		sr.MonitorPolicy = eff.Policy
 		sr.MonitorSpecials = eff.MonitorSpecials
@@ -345,17 +394,23 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 	var rfSpec, rfOmni int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT s.id, s.root_folder_id, rf.name, rf.path, s.folder_name, s.title, s.sort_title,
-		       s.media_type, s.primary_metadata_provider, s.status, s.publisher, s.start_year,
-		       s.synopsis, s.cover_url, s.monitored, s.monitor_policy, s.monitor_specials, s.monitor_omnibuses,
+		       s.media_type, s.primary_metadata_provider, s.status, s.publisher, s.imprint, s.start_year,
+		       s.synopsis, s.cover_url, s.language_iso, COALESCE(mp.default_language_iso, ''),
+		       s.genres, s.tags, s.age_rating, s.series_group, s.community_rating,
+		       s.monitored, s.monitor_policy, s.monitor_specials, s.monitor_omnibuses,
 		       rf.default_monitor_policy, rf.default_monitor_specials, rf.default_monitor_omnibuses,
 		       s.created_at, s.updated_at
 		FROM series s
 		JOIN root_folders rf ON rf.id = s.root_folder_id
+		LEFT JOIN metadata_providers mp ON mp.id = s.primary_metadata_provider
 		WHERE s.id = ?`, id,
 	).Scan(
 		&detail.ID, &detail.RootFolderID, &detail.RootFolderName, &detail.RootFolderPath, &detail.FolderName,
 		&detail.Title, &detail.SortTitle, &detail.MediaType, &detail.PrimaryMetadataProvider, &detail.Status,
-		&detail.Publisher, &detail.StartYear, &detail.Synopsis, &detail.CoverURL, &mon,
+		&detail.Publisher, &detail.Imprint, &detail.StartYear, &detail.Synopsis, &detail.CoverURL,
+		&detail.LanguageISO, &detail.ProviderDefaultLanguageISO,
+		&detail.Genres, &detail.Tags, &detail.AgeRating, &detail.SeriesGroup, &detail.CommunityRating,
+		&mon,
 		&sPolicy, &sSpec, &sOmni, &rfPolicy, &rfSpec, &rfOmni,
 		&detail.CreatedAt, &detail.UpdatedAt,
 	)
@@ -366,6 +421,8 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 		return nil, fmt.Errorf("get series: %w", err)
 	}
 	detail.Monitored = mon == 1
+	detail.ProviderDefaultLanguageISO = resolveProviderDefaultLanguage(detail.PrimaryMetadataProvider, detail.ProviderDefaultLanguageISO)
+	detail.EffectiveLanguageISO = resolveEffectiveLanguage(detail.LanguageISO, detail.ProviderDefaultLanguageISO)
 	eff := computeEffectiveRule(sPolicy, sSpec, sOmni, rfPolicy, rfSpec, rfOmni)
 	detail.MonitorPolicy = eff.Policy
 	detail.MonitorSpecials = eff.MonitorSpecials
@@ -384,7 +441,7 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 	// Load book files keyed by issue_id.
 	filesByIssue := make(map[string]BookFile)
 	fRows, err := s.db.QueryContext(ctx, `
-		SELECT id, series_id, COALESCE(issue_id, ''), relative_path, format, size_bytes, is_hardlinked, created_at
+		SELECT id, series_id, COALESCE(issue_id, ''), relative_path, format, size_bytes, page_count, is_hardlinked, created_at
 		FROM book_files WHERE series_id = ?`, id)
 	if err != nil {
 		return nil, fmt.Errorf("load book files: %w", err)
@@ -392,7 +449,7 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 	for fRows.Next() {
 		var bf BookFile
 		var hl int
-		if err := fRows.Scan(&bf.ID, &bf.SeriesID, &bf.IssueID, &bf.RelativePath, &bf.Format, &bf.SizeBytes, &hl, &bf.CreatedAt); err != nil {
+		if err := fRows.Scan(&bf.ID, &bf.SeriesID, &bf.IssueID, &bf.RelativePath, &bf.Format, &bf.SizeBytes, &bf.PageCount, &hl, &bf.CreatedAt); err != nil {
 			_ = fRows.Close()
 			return nil, err
 		}
@@ -403,13 +460,19 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 	}
 	_ = fRows.Close()
 
-	// Load issues.
+	// Load issues with primary external URL.
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, series_id, number, sort_order, issue_type, title, release_date,
-		       isbn, writers, artists, cover_url, monitored, status
-		FROM issues
-		WHERE series_id = ?
-		ORDER BY CASE issue_type WHEN 'volume' THEN 0 WHEN 'issue' THEN 0 WHEN 'oneshot' THEN 1 WHEN 'special' THEN 2 WHEN 'omnibus' THEN 3 ELSE 4 END, sort_order ASC`, id)
+		SELECT i.id, i.series_id, i.number, i.sort_order, i.issue_type, i.title, i.summary,
+		       COALESCE(ie.external_url, ''),
+		       i.release_date, i.isbn, i.writers, i.artists, i.inkers, i.colorists, i.letterers,
+		       i.cover_artists, i.editors, i.translators, i.imprint, i.genres, i.tags, i.age_rating,
+		       i.characters, i.teams, i.locations, i.story_arc, i.story_arc_number, i.community_rating,
+		       i.cover_url, i.monitored, i.status
+		FROM issues i
+		LEFT JOIN issue_external_ids ie ON ie.issue_id = i.id AND ie.provider = ?
+		WHERE i.series_id = ?
+		ORDER BY CASE i.issue_type WHEN 'volume' THEN 0 WHEN 'issue' THEN 0 WHEN 'oneshot' THEN 1 WHEN 'special' THEN 2 WHEN 'omnibus' THEN 3 ELSE 4 END, i.sort_order ASC`,
+		detail.PrimaryMetadataProvider, id)
 	if err != nil {
 		return nil, fmt.Errorf("load issues: %w", err)
 	}
@@ -420,8 +483,12 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 		var iss Issue
 		var imon int
 		if err := rows.Scan(
-			&iss.ID, &iss.SeriesID, &iss.Number, &iss.SortOrder, &iss.IssueType, &iss.Title,
-			&iss.ReleaseDate, &iss.ISBN, &iss.Writers, &iss.Artists, &iss.CoverURL, &imon, &iss.Status,
+			&iss.ID, &iss.SeriesID, &iss.Number, &iss.SortOrder, &iss.IssueType, &iss.Title, &iss.Summary,
+			&iss.ExternalURL,
+			&iss.ReleaseDate, &iss.ISBN, &iss.Writers, &iss.Artists, &iss.Inkers, &iss.Colorists, &iss.Letterers,
+			&iss.CoverArtists, &iss.Editors, &iss.Translators, &iss.Imprint, &iss.Genres, &iss.Tags, &iss.AgeRating,
+			&iss.Characters, &iss.Teams, &iss.Locations, &iss.StoryArc, &iss.StoryArcNumber, &iss.CommunityRating,
+			&iss.CoverURL, &imon, &iss.Status,
 		); err != nil {
 			return nil, err
 		}
@@ -468,13 +535,33 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 	now := time.Now().UTC()
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE series
-		SET title = ?, sort_title = ?, status = ?, publisher = ?, start_year = ?, synopsis = ?, cover_url = ?, updated_at = ?
+		SET title = ?, sort_title = ?, status = ?, publisher = ?,
+		    imprint = COALESCE(NULLIF(?, ''), imprint),
+		    start_year = ?, synopsis = COALESCE(NULLIF(?, ''), synopsis),
+		    cover_url = COALESCE(NULLIF(?, ''), cover_url),
+		    genres = COALESCE(NULLIF(?, ''), genres),
+		    tags = COALESCE(NULLIF(?, ''), tags),
+		    age_rating = COALESCE(NULLIF(?, ''), age_rating),
+		    series_group = COALESCE(NULLIF(?, ''), series_group),
+		    community_rating = CASE WHEN ? > 0 THEN ? ELSE community_rating END,
+		    updated_at = ?
 		WHERE id = ?`,
 		details.Title, computeSortTitle(details.Title), normalizeStatus(details.Status),
-		details.Publisher, details.StartYear, details.Synopsis, details.CoverURL, now, id,
+		details.Publisher, details.Imprint, details.StartYear, details.Synopsis, details.CoverURL,
+		details.Genres, details.Tags, details.AgeRating, details.SeriesGroup,
+		details.CommunityRating, details.CommunityRating,
+		now, id,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update series metadata: %w", err)
+	}
+
+	if details.ExternalURL != "" {
+		_, _ = s.db.ExecContext(ctx, `
+			UPDATE series_external_ids SET external_url = ?
+			WHERE series_id = ? AND provider = ?`,
+			details.ExternalURL, id, current.PrimaryMetadataProvider,
+		)
 	}
 
 	effectiveRule := MonitoringRule{
@@ -488,9 +575,37 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 		issueType := normalizeIssueType(iss.IssueType)
 		res, err := s.db.ExecContext(ctx, `
 			UPDATE issues
-			SET title = ?, release_date = ?, isbn = ?, writers = ?, artists = ?, cover_url = ?, sort_order = ?, updated_at = ?
+			SET title = ?,
+			    summary = COALESCE(NULLIF(?, ''), summary),
+			    release_date = COALESCE(NULLIF(?, ''), release_date),
+			    isbn = COALESCE(NULLIF(?, ''), isbn),
+			    writers = COALESCE(NULLIF(?, ''), writers),
+			    artists = COALESCE(NULLIF(?, ''), artists),
+			    inkers = COALESCE(NULLIF(?, ''), inkers),
+			    colorists = COALESCE(NULLIF(?, ''), colorists),
+			    letterers = COALESCE(NULLIF(?, ''), letterers),
+			    cover_artists = COALESCE(NULLIF(?, ''), cover_artists),
+			    editors = COALESCE(NULLIF(?, ''), editors),
+			    translators = COALESCE(NULLIF(?, ''), translators),
+			    imprint = COALESCE(NULLIF(?, ''), imprint),
+			    genres = COALESCE(NULLIF(?, ''), genres),
+			    tags = COALESCE(NULLIF(?, ''), tags),
+			    age_rating = COALESCE(NULLIF(?, ''), age_rating),
+			    characters = COALESCE(NULLIF(?, ''), characters),
+			    teams = COALESCE(NULLIF(?, ''), teams),
+			    locations = COALESCE(NULLIF(?, ''), locations),
+			    story_arc = COALESCE(NULLIF(?, ''), story_arc),
+			    story_arc_number = COALESCE(NULLIF(?, ''), story_arc_number),
+			    community_rating = CASE WHEN ? > 0 THEN ? ELSE community_rating END,
+			    cover_url = COALESCE(NULLIF(?, ''), cover_url),
+			    sort_order = ?, updated_at = ?
 			WHERE series_id = ? AND issue_type = ? AND number = ?`,
-			iss.Title, iss.ReleaseDate, iss.ISBN, iss.Writers, iss.Artists, iss.CoverURL, iss.SortOrder, now,
+			iss.Title, iss.Summary, iss.ReleaseDate, iss.ISBN,
+			iss.Writers, iss.Artists, iss.Inkers, iss.Colorists, iss.Letterers,
+			iss.CoverArtists, iss.Editors, iss.Translators, iss.Imprint,
+			iss.Genres, iss.Tags, iss.AgeRating, iss.Characters, iss.Teams, iss.Locations,
+			iss.StoryArc, iss.StoryArcNumber, iss.CommunityRating, iss.CommunityRating,
+			iss.CoverURL, iss.SortOrder, now,
 			id, issueType, iss.Number,
 		)
 		if err != nil {
@@ -505,19 +620,118 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 			}
 			_, err = s.db.ExecContext(ctx, `
 				INSERT INTO issues (
-					id, series_id, number, sort_order, issue_type, title, release_date,
-					isbn, writers, artists, cover_url, monitored, status, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				issueID, id, iss.Number, iss.SortOrder, issueType, iss.Title, iss.ReleaseDate,
-				iss.ISBN, iss.Writers, iss.Artists, iss.CoverURL, boolToInt(monIssue), status, now, now,
+					id, series_id, number, sort_order, issue_type, title, summary, release_date,
+					isbn, writers, artists, inkers, colorists, letterers, cover_artists, editors, translators,
+					imprint, genres, tags, age_rating, characters, teams, locations, story_arc, story_arc_number,
+					community_rating, cover_url, monitored, status, created_at, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				issueID, id, iss.Number, iss.SortOrder, issueType, iss.Title, iss.Summary, iss.ReleaseDate,
+				iss.ISBN, iss.Writers, iss.Artists, iss.Inkers, iss.Colorists, iss.Letterers, iss.CoverArtists, iss.Editors, iss.Translators,
+				iss.Imprint, iss.Genres, iss.Tags, iss.AgeRating, iss.Characters, iss.Teams, iss.Locations,
+				iss.StoryArc, iss.StoryArcNumber, iss.CommunityRating, iss.CoverURL,
+				boolToInt(monIssue), status, now, now,
 			)
 			if err != nil {
 				return nil, err
+			}
+			if iss.ExternalID != "" {
+				_, _ = s.db.ExecContext(ctx, `
+					INSERT OR IGNORE INTO issue_external_ids (issue_id, provider, external_id, external_url)
+					VALUES (?, ?, ?, ?)`, issueID, current.PrimaryMetadataProvider, iss.ExternalID, iss.ExternalURL)
+			}
+		} else if iss.ExternalID != "" {
+			var existingIssueID string
+			if err := s.db.QueryRowContext(ctx,
+				"SELECT id FROM issues WHERE series_id = ? AND issue_type = ? AND number = ?",
+				id, issueType, iss.Number,
+			).Scan(&existingIssueID); err == nil {
+				_, _ = s.db.ExecContext(ctx, `
+					INSERT INTO issue_external_ids (issue_id, provider, external_id, external_url)
+					VALUES (?, ?, ?, ?)
+					ON CONFLICT(issue_id, provider) DO UPDATE SET
+						external_id = excluded.external_id,
+						external_url = COALESCE(NULLIF(excluded.external_url, ''), issue_external_ids.external_url)`,
+					existingIssueID, current.PrimaryMetadataProvider, iss.ExternalID, iss.ExternalURL,
+				)
 			}
 		}
 	}
 
 	return s.GetSeries(ctx, id)
+}
+
+// RefreshIssue fetches rich per-issue metadata from the series' primary provider when supported (e.g. Comic Vine /issue/4000-<id>/).
+func (s *Service) RefreshIssue(ctx context.Context, issueID string) (*Issue, error) {
+	var seriesID, provider, extID string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT i.series_id, s.primary_metadata_provider, COALESCE(ie.external_id, '')
+		FROM issues i
+		JOIN series s ON s.id = i.series_id
+		LEFT JOIN issue_external_ids ie ON ie.issue_id = i.id AND ie.provider = s.primary_metadata_provider
+		WHERE i.id = ?`, issueID,
+	).Scan(&seriesID, &provider, &extID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lookup issue provider: %w", err)
+	}
+	if extID == "" {
+		return nil, fmt.Errorf("%w: no external ID linked for issue on provider %s", ErrValidation, provider)
+	}
+
+	issMeta, err := s.metadata.GetIssue(ctx, provider, extID)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	_, err = s.db.ExecContext(ctx, `
+		UPDATE issues
+		SET title = COALESCE(NULLIF(?, ''), title),
+		    summary = COALESCE(NULLIF(?, ''), summary),
+		    release_date = COALESCE(NULLIF(?, ''), release_date),
+		    isbn = COALESCE(NULLIF(?, ''), isbn),
+		    writers = COALESCE(NULLIF(?, ''), writers),
+		    artists = COALESCE(NULLIF(?, ''), artists),
+		    inkers = COALESCE(NULLIF(?, ''), inkers),
+		    colorists = COALESCE(NULLIF(?, ''), colorists),
+		    letterers = COALESCE(NULLIF(?, ''), letterers),
+		    cover_artists = COALESCE(NULLIF(?, ''), cover_artists),
+		    editors = COALESCE(NULLIF(?, ''), editors),
+		    translators = COALESCE(NULLIF(?, ''), translators),
+		    imprint = COALESCE(NULLIF(?, ''), imprint),
+		    genres = COALESCE(NULLIF(?, ''), genres),
+		    tags = COALESCE(NULLIF(?, ''), tags),
+		    age_rating = COALESCE(NULLIF(?, ''), age_rating),
+		    characters = COALESCE(NULLIF(?, ''), characters),
+		    teams = COALESCE(NULLIF(?, ''), teams),
+		    locations = COALESCE(NULLIF(?, ''), locations),
+		    story_arc = COALESCE(NULLIF(?, ''), story_arc),
+		    story_arc_number = COALESCE(NULLIF(?, ''), story_arc_number),
+		    community_rating = CASE WHEN ? > 0 THEN ? ELSE community_rating END,
+		    cover_url = COALESCE(NULLIF(?, ''), cover_url),
+		    updated_at = ?
+		WHERE id = ?`,
+		issMeta.Title, issMeta.Summary, issMeta.ReleaseDate, issMeta.ISBN,
+		issMeta.Writers, issMeta.Artists, issMeta.Inkers, issMeta.Colorists, issMeta.Letterers,
+		issMeta.CoverArtists, issMeta.Editors, issMeta.Translators, issMeta.Imprint,
+		issMeta.Genres, issMeta.Tags, issMeta.AgeRating, issMeta.Characters, issMeta.Teams, issMeta.Locations,
+		issMeta.StoryArc, issMeta.StoryArcNumber, issMeta.CommunityRating, issMeta.CommunityRating,
+		issMeta.CoverURL, now, issueID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("update enriched issue: %w", err)
+	}
+	if issMeta.ExternalURL != "" {
+		_, _ = s.db.ExecContext(ctx, `
+			UPDATE issue_external_ids SET external_url = ?
+			WHERE issue_id = ? AND provider = ?`,
+			issMeta.ExternalURL, issueID, provider,
+		)
+	}
+
+	return s.getSingleIssue(ctx, issueID, provider)
 }
 
 // SetSeriesMonitored toggles the monitored flag on a series.
@@ -566,21 +780,68 @@ func (s *Service) SetIssueMonitored(ctx context.Context, id string, monitored bo
 		return nil, err
 	}
 
+	var provider string
+	_ = s.db.QueryRowContext(ctx, `
+		SELECT s.primary_metadata_provider
+		FROM issues i JOIN series s ON s.id = i.series_id
+		WHERE i.id = ?`, id,
+	).Scan(&provider)
+	return s.getSingleIssue(ctx, id, provider)
+}
+
+func (s *Service) getSingleIssue(ctx context.Context, id, provider string) (*Issue, error) {
 	var iss Issue
 	var imon int
-	err = s.db.QueryRowContext(ctx, `
-		SELECT id, series_id, number, sort_order, issue_type, title, release_date,
-		       isbn, writers, artists, cover_url, monitored, status
-		FROM issues WHERE id = ?`, id,
+	err := s.db.QueryRowContext(ctx, `
+		SELECT i.id, i.series_id, i.number, i.sort_order, i.issue_type, i.title, i.summary,
+		       COALESCE(ie.external_url, ''),
+		       i.release_date, i.isbn, i.writers, i.artists, i.inkers, i.colorists, i.letterers,
+		       i.cover_artists, i.editors, i.translators, i.imprint, i.genres, i.tags, i.age_rating,
+		       i.characters, i.teams, i.locations, i.story_arc, i.story_arc_number, i.community_rating,
+		       i.cover_url, i.monitored, i.status
+		FROM issues i
+		LEFT JOIN issue_external_ids ie ON ie.issue_id = i.id AND ie.provider = ?
+		WHERE i.id = ?`, provider, id,
 	).Scan(
-		&iss.ID, &iss.SeriesID, &iss.Number, &iss.SortOrder, &iss.IssueType, &iss.Title,
-		&iss.ReleaseDate, &iss.ISBN, &iss.Writers, &iss.Artists, &iss.CoverURL, &imon, &iss.Status,
+		&iss.ID, &iss.SeriesID, &iss.Number, &iss.SortOrder, &iss.IssueType, &iss.Title, &iss.Summary,
+		&iss.ExternalURL,
+		&iss.ReleaseDate, &iss.ISBN, &iss.Writers, &iss.Artists, &iss.Inkers, &iss.Colorists, &iss.Letterers,
+		&iss.CoverArtists, &iss.Editors, &iss.Translators, &iss.Imprint, &iss.Genres, &iss.Tags, &iss.AgeRating,
+		&iss.Characters, &iss.Teams, &iss.Locations, &iss.StoryArc, &iss.StoryArcNumber, &iss.CommunityRating,
+		&iss.CoverURL, &imon, &iss.Status,
 	)
 	if err != nil {
 		return nil, err
 	}
 	iss.Monitored = imon == 1
 	return &iss, nil
+}
+
+func (s *Service) lookupProviderDefaultLanguage(ctx context.Context, provider string) string {
+	var lang string
+	_ = s.db.QueryRowContext(ctx, "SELECT default_language_iso FROM metadata_providers WHERE id = ?", provider).Scan(&lang)
+	return resolveProviderDefaultLanguage(provider, lang)
+}
+
+func resolveProviderDefaultLanguage(provider, stored string) string {
+	if norm := metadata.NormalizeLanguageISO(stored); norm != "" {
+		return norm
+	}
+	switch provider {
+	case "bedetheque":
+		return "fr"
+	case "comicvine":
+		return "en"
+	default:
+		return ""
+	}
+}
+
+func resolveEffectiveLanguage(seriesLang, providerDefaultLang string) string {
+	if norm := metadata.NormalizeLanguageISO(seriesLang); norm != "" {
+		return norm
+	}
+	return providerDefaultLang
 }
 
 // DeleteSeries removes a series from the database (without deleting files on disk).

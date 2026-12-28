@@ -80,6 +80,7 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
         auto_convert_mode: cfg.auto_convert_mode,
         embed_comicinfo: cfg.embed_comicinfo,
         auto_sync_comicinfo: cfg.auto_sync_comicinfo,
+        embed_comicinfo_pages: Boolean(cfg.embed_comicinfo_pages),
       });
       setCfg(updated);
       setMessage('File management settings saved.');
@@ -233,7 +234,9 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
         </div>
 
         <div className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 text-xs">
-          <h2 className="text-sm font-semibold text-white">ComicInfo.xml (ComicRack) Tagging</h2>
+          <h2 className="text-sm font-semibold text-white">
+            ComicInfo.xml (Anansi v2.0 / v2.1) Tagging
+          </h2>
           <label className="flex cursor-pointer items-start gap-2.5">
             <input
               type="checkbox"
@@ -245,8 +248,9 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
             <span>
               <strong className="block text-zinc-200">Embed ComicInfo.xml in CBZ archives</strong>
               <span className="text-zinc-400">
-                Writes Series, Number, Title, Release Date, Publisher, Authors &amp; ISBN for Komga
-                and Kavita.
+                Writes full Anansi v2.0/v2.1 metadata (Count, Volume, Web, PageCount, LanguageISO,
+                Format, Manga, Roles, Genres, Tags, StoryArc, Rating &amp; GTIN) for Komga and
+                Kavita.
               </span>
             </span>
           </label>
@@ -262,6 +266,25 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
               <strong className="block text-zinc-200">Track metadata hash for selective re-sync</strong>
               <span className="text-zinc-400">
                 Only re-writes CBZ files whose embedded metadata is out of date.
+              </span>
+            </span>
+          </label>
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+            <input
+              type="checkbox"
+              aria-label="Include Pages index in ComicInfo.xml"
+              disabled={!isAdmin}
+              checked={Boolean(cfg.embed_comicinfo_pages)}
+              onChange={(e) => setCfg({ ...cfg, embed_comicinfo_pages: e.target.checked })}
+              className="mt-0.5 accent-amber-500"
+            />
+            <span>
+              <strong className="block text-zinc-200">
+                Include &lt;Pages&gt; index in ComicInfo.xml
+              </strong>
+              <span className="text-zinc-400">
+                Inspects image entries inside each CBZ to emit Image, Type (FrontCover/Story),
+                DoublePage, ImageSize, ImageWidth, and ImageHeight.
               </span>
             </span>
           </label>

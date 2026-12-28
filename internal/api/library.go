@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/foux/guttarr/internal/library"
+	"github.com/foux/guttarr/internal/metadata"
 )
 
 type SeriesListOutput struct {
@@ -36,12 +37,13 @@ type AddSeriesInput struct {
 type PatchSeriesInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Monitored        *bool  `json:"monitored,omitempty"`
-		Inherit          *bool  `json:"inherit,omitempty"`
-		MonitorPolicy    string `json:"monitor_policy,omitempty"`
-		MonitorSpecials  *bool  `json:"monitor_specials,omitempty"`
-		MonitorOmnibuses *bool  `json:"monitor_omnibuses,omitempty"`
-		ApplyToExisting  bool   `json:"apply_to_existing,omitempty"`
+		Monitored        *bool   `json:"monitored,omitempty"`
+		Inherit          *bool   `json:"inherit,omitempty"`
+		MonitorPolicy    string  `json:"monitor_policy,omitempty"`
+		MonitorSpecials  *bool   `json:"monitor_specials,omitempty"`
+		MonitorOmnibuses *bool   `json:"monitor_omnibuses,omitempty"`
+		ApplyToExisting  bool    `json:"apply_to_existing,omitempty"`
+		LanguageISO      *string `json:"language_iso,omitempty"`
 	}
 }
 
@@ -166,6 +168,7 @@ func (s *Server) registerLibraryRoutes() {
 			MonitorSpecials:  in.Body.MonitorSpecials,
 			MonitorOmnibuses: in.Body.MonitorOmnibuses,
 			ApplyToExisting:  in.Body.ApplyToExisting,
+			LanguageISO:      in.Body.LanguageISO,
 		})
 		if errors.Is(err, library.ErrNotFound) {
 			return nil, huma.Error404NotFound("series not found")
@@ -302,6 +305,31 @@ func (s *Server) registerLibraryRoutes() {
 		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to update issue", err)
+		}
+		return &IssueOutput{Body: iss}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "refresh-issue",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/issues/{id}/refresh",
+		Summary:     "Refresh enriched per-issue metadata from its primary provider (admin)",
+		Tags:        []string{"Library"},
+	}, func(ctx context.Context, in *struct {
+		ID string `path:"id"`
+	}) (*IssueOutput, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		iss, err := s.library.RefreshIssue(ctx, in.ID)
+		if errors.Is(err, library.ErrNotFound) {
+			return nil, huma.Error404NotFound("issue not found")
+		}
+		if errors.Is(err, library.ErrValidation) || errors.Is(err, metadata.ErrIssueDetailNotFound) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if err != nil {
+			return nil, huma.Error502BadGateway(err.Error())
 		}
 		return &IssueOutput{Body: iss}, nil
 	})

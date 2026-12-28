@@ -124,7 +124,7 @@ func (p *ComicVineProvider) GetSeries(ctx context.Context, cfg ProviderConfig, e
 
 	baseURL := strings.TrimRight(cfg.BaseURL, "/")
 	volURL := fmt.Sprintf(
-		"%s/volume/4050-%s/?api_key=%s&format=json&field_list=id,name,start_year,publisher,image,deck,site_detail_url",
+		"%s/volume/4050-%s/?api_key=%s&format=json&field_list=id,name,start_year,publisher,image,deck,description,site_detail_url,concepts",
 		baseURL, url.PathEscape(externalID), url.QueryEscape(cfg.APIKey),
 	)
 
@@ -136,6 +136,7 @@ func (p *ComicVineProvider) GetSeries(ctx context.Context, cfg ProviderConfig, e
 			Name          string `json:"name"`
 			StartYear     string `json:"start_year"`
 			Deck          string `json:"deck"`
+			Description   string `json:"description"`
 			SiteDetailURL string `json:"site_detail_url"`
 			Publisher     *struct {
 				Name string `json:"name"`
@@ -143,6 +144,9 @@ func (p *ComicVineProvider) GetSeries(ctx context.Context, cfg ProviderConfig, e
 			Image *struct {
 				MediumURL string `json:"medium_url"`
 			} `json:"image"`
+			Concepts []struct {
+				Name string `json:"name"`
+			} `json:"concepts"`
 		} `json:"results"`
 	}
 
@@ -162,6 +166,14 @@ func (p *ComicVineProvider) GetSeries(ctx context.Context, cfg ProviderConfig, e
 	if volPayload.Results.Image != nil {
 		cover = volPayload.Results.Image.MediumURL
 	}
+	synopsis := cleanWhitespace(volPayload.Results.Deck)
+	if synopsis == "" {
+		synopsis = StripHTML(volPayload.Results.Description)
+	}
+	tags := ""
+	for _, c := range volPayload.Results.Concepts {
+		tags = AppendUniqueCSV(tags, c.Name)
+	}
 
 	issues := make([]IssueMetadata, 0)
 	offset := 0
@@ -169,7 +181,7 @@ func (p *ComicVineProvider) GetSeries(ctx context.Context, cfg ProviderConfig, e
 
 	for offset < 1000 {
 		issuesURL := fmt.Sprintf(
-			"%s/issues/?api_key=%s&format=json&filter=volume:%s&sort=issue_number:asc&limit=%d&offset=%d&field_list=id,issue_number,name,cover_date,image",
+			"%s/issues/?api_key=%s&format=json&filter=volume:%s&sort=issue_number:asc&limit=%d&offset=%d&field_list=id,issue_number,name,cover_date,image,site_detail_url,deck,description",
 			baseURL, url.QueryEscape(cfg.APIKey), url.QueryEscape(externalID), pageSize, offset,
 		)
 
@@ -178,11 +190,14 @@ func (p *ComicVineProvider) GetSeries(ctx context.Context, cfg ProviderConfig, e
 			Error                string `json:"error"`
 			NumberOfTotalResults int    `json:"number_of_total_results"`
 			Results              []struct {
-				ID          int    `json:"id"`
-				IssueNumber string `json:"issue_number"`
-				Name        string `json:"name"`
-				CoverDate   string `json:"cover_date"`
-				Image       *struct {
+				ID            int    `json:"id"`
+				IssueNumber   string `json:"issue_number"`
+				Name          string `json:"name"`
+				CoverDate     string `json:"cover_date"`
+				SiteDetailURL string `json:"site_detail_url"`
+				Deck          string `json:"deck"`
+				Description   string `json:"description"`
+				Image         *struct {
 					SmallURL string `json:"small_url"`
 				} `json:"image"`
 			} `json:"results"`
@@ -204,12 +219,18 @@ func (p *ComicVineProvider) GetSeries(ctx context.Context, cfg ProviderConfig, e
 			if it.Image != nil {
 				issCover = it.Image.SmallURL
 			}
+			summary := cleanWhitespace(it.Deck)
+			if summary == "" {
+				summary = StripHTML(it.Description)
+			}
 			issues = append(issues, IssueMetadata{
 				ExternalID:  strconv.Itoa(it.ID),
+				ExternalURL: strings.TrimSpace(it.SiteDetailURL),
 				Number:      num,
 				SortOrder:   parseSortOrder(num, offset+i+1),
 				IssueType:   "issue",
 				Title:       it.Name,
+				Summary:     summary,
 				ReleaseDate: it.CoverDate,
 				CoverURL:    issCover,
 			})
@@ -230,11 +251,141 @@ func (p *ComicVineProvider) GetSeries(ctx context.Context, cfg ProviderConfig, e
 		Publisher:   pub,
 		Status:      "continuing",
 		StartYear:   year,
-		Synopsis:    volPayload.Results.Deck,
+		Synopsis:    synopsis,
 		CoverURL:    cover,
 		MediaType:   "comic",
+		LanguageISO: "en",
+		Tags:        tags,
 		Issues:      issues,
 	}, nil
+}
+
+// GetIssue fetches enriched per-issue metadata (roles, characters, teams, locations, story arcs, concepts)
+// from Comic Vine's /issue/4000-<id>/ endpoint.
+func (p *ComicVineProvider) GetIssue(ctx context.Context, cfg ProviderConfig, externalID string) (*IssueMetadata, error) {
+	if strings.TrimSpace(cfg.APIKey) == "" {
+		return nil, errors.New("comic vine API key is required")
+	}
+
+	baseURL := strings.TrimRight(cfg.BaseURL, "/")
+	endpoint := fmt.Sprintf(
+		"%s/issue/4000-%s/?api_key=%s&format=json&field_list=id,issue_number,name,cover_date,image,site_detail_url,deck,description,person_credits,character_credits,team_credits,location_credits,story_arc_credits,concept_credits",
+		baseURL, url.PathEscape(externalID), url.QueryEscape(cfg.APIKey),
+	)
+
+	var payload struct {
+		StatusCode int    `json:"status_code"`
+		Error      string `json:"error"`
+		Results    struct {
+			ID            int    `json:"id"`
+			IssueNumber   string `json:"issue_number"`
+			Name          string `json:"name"`
+			CoverDate     string `json:"cover_date"`
+			SiteDetailURL string `json:"site_detail_url"`
+			Deck          string `json:"deck"`
+			Description   string `json:"description"`
+			Image         *struct {
+				SmallURL  string `json:"small_url"`
+				MediumURL string `json:"medium_url"`
+			} `json:"image"`
+			PersonCredits []struct {
+				Name string `json:"name"`
+				Role string `json:"role"`
+			} `json:"person_credits"`
+			CharacterCredits []struct {
+				Name string `json:"name"`
+			} `json:"character_credits"`
+			TeamCredits []struct {
+				Name string `json:"name"`
+			} `json:"team_credits"`
+			LocationCredits []struct {
+				Name string `json:"name"`
+			} `json:"location_credits"`
+			StoryArcCredits []struct {
+				Name string `json:"name"`
+			} `json:"story_arc_credits"`
+			ConceptCredits []struct {
+				Name string `json:"name"`
+			} `json:"concept_credits"`
+		} `json:"results"`
+	}
+
+	if err := p.getJSON(ctx, endpoint, &payload); err != nil {
+		return nil, err
+	}
+	if payload.StatusCode != 1 {
+		return nil, fmt.Errorf("comic vine issue error: %s", payload.Error)
+	}
+
+	r := payload.Results
+	cover := ""
+	if r.Image != nil {
+		if r.Image.SmallURL != "" {
+			cover = r.Image.SmallURL
+		} else {
+			cover = r.Image.MediumURL
+		}
+	}
+	summary := cleanWhitespace(r.Deck)
+	if summary == "" {
+		summary = StripHTML(r.Description)
+	}
+
+	iss := &IssueMetadata{
+		ExternalID:  externalID,
+		ExternalURL: strings.TrimSpace(r.SiteDetailURL),
+		Number:      strings.TrimSpace(r.IssueNumber),
+		Title:       r.Name,
+		Summary:     summary,
+		ReleaseDate: r.CoverDate,
+		CoverURL:    cover,
+	}
+
+	for _, pc := range r.PersonCredits {
+		name := cleanWhitespace(pc.Name)
+		if name == "" {
+			continue
+		}
+		for _, rawRole := range strings.Split(pc.Role, ",") {
+			role := strings.ToLower(strings.TrimSpace(rawRole))
+			switch {
+			case strings.Contains(role, "writer") || strings.Contains(role, "script") || strings.Contains(role, "plot") || strings.Contains(role, "story"):
+				iss.Writers = AppendUniqueCSV(iss.Writers, name)
+			case strings.Contains(role, "pencil") || strings.Contains(role, "artist") || strings.Contains(role, "layout") || strings.Contains(role, "breakdown"):
+				iss.Artists = AppendUniqueCSV(iss.Artists, name)
+			case strings.Contains(role, "inker") || strings.Contains(role, "ink") || strings.Contains(role, "finish"):
+				iss.Inkers = AppendUniqueCSV(iss.Inkers, name)
+			case strings.Contains(role, "color") || strings.Contains(role, "colour"):
+				iss.Colorists = AppendUniqueCSV(iss.Colorists, name)
+			case strings.Contains(role, "letter"):
+				iss.Letterers = AppendUniqueCSV(iss.Letterers, name)
+			case strings.Contains(role, "cover"):
+				iss.CoverArtists = AppendUniqueCSV(iss.CoverArtists, name)
+			case strings.Contains(role, "editor") || strings.Contains(role, "edit"):
+				iss.Editors = AppendUniqueCSV(iss.Editors, name)
+			case strings.Contains(role, "translat"):
+				iss.Translators = AppendUniqueCSV(iss.Translators, name)
+			}
+		}
+	}
+
+	for _, c := range r.CharacterCredits {
+		iss.Characters = AppendUniqueCSV(iss.Characters, c.Name)
+	}
+	for _, t := range r.TeamCredits {
+		iss.Teams = AppendUniqueCSV(iss.Teams, t.Name)
+	}
+	for _, l := range r.LocationCredits {
+		iss.Locations = AppendUniqueCSV(iss.Locations, l.Name)
+	}
+	for _, sa := range r.StoryArcCredits {
+		iss.StoryArc = AppendUniqueCSV(iss.StoryArc, sa.Name)
+	}
+	for _, con := range r.ConceptCredits {
+		iss.Tags = AppendUniqueCSV(iss.Tags, con.Name)
+	}
+
+	return iss, nil
 }
 
 func (p *ComicVineProvider) getJSON(ctx context.Context, endpoint string, target any) error {
