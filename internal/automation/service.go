@@ -414,23 +414,49 @@ func (s *Service) DeleteMapping(ctx context.Context, id string) error {
 	return nil
 }
 
-// ResolveLocalPath translates a download client's reported path using the longest matching prefix.
+// ResolveDownloadPath resolves a download client's reported save_path into a local path using stored mappings.
+func (s *Service) ResolveDownloadPath(ctx context.Context, clientID, remotePath string) string {
+	mappings, _ := s.ListMappings(ctx)
+	return ResolveLocalPath(mappings, clientID, remotePath)
+}
+
+// ResolveLocalPath translates a download client's reported path using the longest matching prefix,
+// normalizing traversal segments and ensuring mapped paths stay confined under the mapping's LocalPath.
 func ResolveLocalPath(mappings []RemotePathMapping, clientID, remotePath string) string {
+	normalizedRemote := filepath.Clean(strings.ReplaceAll(strings.TrimSpace(remotePath), "\\", "/"))
+	if normalizedRemote == "" || normalizedRemote == "." {
+		return ""
+	}
 	bestLen := 0
-	bestLocal := remotePath
+	matched := false
+	bestLocal := normalizedRemote
 	for _, m := range mappings {
 		if m.ClientID != clientID {
 			continue
 		}
-		prefix := strings.TrimRight(m.RemotePath, "/")
-		if prefix == "" {
+		prefix := filepath.Clean(strings.ReplaceAll(strings.TrimSpace(m.RemotePath), "\\", "/"))
+		localBase := filepath.Clean(strings.TrimSpace(m.LocalPath))
+		if prefix == "" || prefix == "." || localBase == "" || localBase == "." {
 			continue
 		}
-		if remotePath == prefix || strings.HasPrefix(remotePath, prefix+"/") {
+		if normalizedRemote == prefix || strings.HasPrefix(normalizedRemote, prefix+"/") {
 			if len(prefix) > bestLen {
 				bestLen = len(prefix)
-				rel := strings.TrimPrefix(remotePath, prefix)
-				bestLocal = strings.TrimRight(m.LocalPath, "/") + rel
+				rel := strings.TrimPrefix(normalizedRemote, prefix)
+				cand := filepath.Join(localBase, filepath.FromSlash(rel))
+				if err := files.EnsurePathConfined(localBase, cand, true); err != nil {
+					return ""
+				}
+				bestLocal = cand
+				matched = true
+			}
+		}
+	}
+	if !matched {
+		// Reject raw unmapped traversal attempts that escape via explicit ".." segments.
+		for _, seg := range strings.FieldsFunc(remotePath, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if seg == ".." {
+				return ""
 			}
 		}
 	}
@@ -463,7 +489,7 @@ func normalizeForMatch(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
-func (s *Service) importSingleFile(ctx context.Context, settings *files.FileManagementSettings, seriesID, issueID, srcPath string) error {
+func (s *Service) importSingleFile(ctx context.Context, settings *files.FileManagementSettings, seriesID, issueID, srcPath string) (string, error) {
 	// Best-effort per-book metadata enrichment on auto-import before renaming & embedding ComicInfo.xml.
 	if s.library != nil {
 		var alreadyEnriched int
@@ -487,20 +513,23 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 		WHERE s.id = ?`, seriesID).
 		Scan(&seriesTitle, &publisher, &startYear, &rfPath, &folderName, &rfNamingTemplate)
 	if err != nil {
-		return err
+		return "", err
 	}
 	seriesPath := filepath.Join(rfPath, folderName)
+	if err := files.EnsurePathConfined(rfPath, seriesPath, false); err != nil {
+		return "", fmt.Errorf("series directory escapes root folder: %w", err)
+	}
 
 	var issNum, issTitle, relDate, issueType string
 	err = s.db.QueryRowContext(ctx, `
 		SELECT number, title, release_date, issue_type FROM issues WHERE id = ?`, issueID).
 		Scan(&issNum, &issTitle, &relDate, &issueType)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if err := os.MkdirAll(seriesPath, 0o755); err != nil {
-		return err
+		return "", err
 	}
 
 	detectedFmt := files.DetectArchiveFormat(srcPath)
@@ -522,16 +551,19 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 		targetExt,
 	)
 	dstPath := filepath.Join(seriesPath, filename)
+	if err := files.EnsurePathConfined(seriesPath, dstPath, false); err != nil {
+		return "", fmt.Errorf("rendered destination path escapes series directory: %w", err)
+	}
 
 	var isHardlink bool
 	if needConvert {
 		if err := files.ConvertToCBZ(ctx, srcPath, dstPath); err != nil {
-			return err
+			return "", err
 		}
 	} else {
 		isHardlink, err = files.SafeImportFile(srcPath, dstPath, settings.UseHardlinks)
 		if err != nil {
-			return err
+			return "", err
 		}
 	}
 
@@ -547,7 +579,7 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 
 	st, err := os.Stat(dstPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	now := time.Now().UTC()
@@ -559,6 +591,7 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 	if metaHash != "" {
 		syncedAt = now
 	}
+	relFilename := filepath.ToSlash(filename)
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO book_files (id, series_id, issue_id, relative_path, format, size_bytes, page_count, is_hardlinked, metadata_hash, comicinfo_synced_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -570,14 +603,14 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 			is_hardlinked = excluded.is_hardlinked,
 			metadata_hash = excluded.metadata_hash,
 			comicinfo_synced_at = excluded.comicinfo_synced_at`,
-		uuid.NewString(), seriesID, issueID, filename, targetExt, st.Size(), pageCount, hlInt, metaHash, syncedAt, now,
+		uuid.NewString(), seriesID, issueID, relFilename, targetExt, st.Size(), pageCount, hlInt, metaHash, syncedAt, now,
 	)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	_, err = s.db.ExecContext(ctx, "UPDATE issues SET status = 'downloaded', updated_at = ? WHERE id = ?", now, issueID)
-	return err
+	return relFilename, err
 }
 
 func (s *Service) runRefreshMetadata(ctx context.Context) (string, error) {
@@ -735,19 +768,22 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 }
 
 func collectComicFiles(root string) []string {
-	st, err := os.Stat(root)
-	if err != nil {
+	if strings.TrimSpace(root) == "" {
+		return nil
+	}
+	st, err := os.Lstat(root)
+	if err != nil || st.Mode()&os.ModeSymlink != 0 {
 		return nil
 	}
 	if !st.IsDir() {
-		if isComicExt(root) {
+		if st.Mode().IsRegular() && isComicExt(root) {
 			return []string{root}
 		}
 		return nil
 	}
 	var out []string
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || !d.Type().IsRegular() {
 			return nil
 		}
 		if isComicExt(path) {

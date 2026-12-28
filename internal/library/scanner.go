@@ -56,7 +56,7 @@ func (s *Service) ScanSeries(ctx context.Context, seriesID string) (*ScanResult,
 
 	now := time.Now().UTC()
 	err = filepath.WalkDir(seriesDir, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
+		if walkErr != nil || d.IsDir() || !d.Type().IsRegular() {
 			return nil
 		}
 

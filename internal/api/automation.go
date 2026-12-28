@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -274,7 +275,14 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
-		m, err := s.automation.CreateMapping(ctx, input.Body.ClientID, input.Body.RemotePath, input.Body.LocalPath)
+		validatedLocal, valErr := s.fsBrowser.ValidateConfiguredPath(input.Body.LocalPath)
+		if valErr != nil {
+			if errors.Is(valErr, filesystem.ErrForbidden) {
+				return nil, huma.Error403Forbidden(valErr.Error())
+			}
+			return nil, huma.Error400BadRequest(valErr.Error())
+		}
+		m, err := s.automation.CreateMapping(ctx, input.Body.ClientID, input.Body.RemotePath, validatedLocal)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
@@ -344,6 +352,25 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 				_, err := s.fsBrowser.ValidatePath(p)
 				return err == nil
 			}
+		} else if s.fsBrowser.HasPathRestrictions() {
+			resolvedLocal := s.automation.ResolveDownloadPath(ctx, clientID, savePath)
+			if resolvedLocal == "" {
+				return nil, huma.Error400BadRequest("invalid download save_path")
+			}
+			if _, valErr := s.fsBrowser.ValidatePath(resolvedLocal); valErr != nil {
+				switch {
+				case errors.Is(valErr, filesystem.ErrForbidden):
+					return nil, huma.Error403Forbidden(valErr.Error())
+				case errors.Is(valErr, filesystem.ErrNotFound):
+					return nil, huma.Error404NotFound(valErr.Error())
+				default:
+					return nil, huma.Error400BadRequest(valErr.Error())
+				}
+			}
+			pathFilter = func(p string) bool {
+				_, err := s.fsBrowser.ValidatePath(p)
+				return err == nil
+			}
 		}
 		insp, err := s.automation.InspectDownload(ctx, clientID, title, savePath, pathFilter)
 		if err != nil {
@@ -363,6 +390,29 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 	}) (*struct{ Body automation.ManualImportResult }, error) {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
+		}
+		for i := range input.Body.Items {
+			rawPath := input.Body.Items[i].Path
+			if s.fsBrowser.HasPathRestrictions() {
+				validated, valErr := s.fsBrowser.ValidatePath(rawPath)
+				if valErr != nil {
+					switch {
+					case errors.Is(valErr, filesystem.ErrForbidden):
+						return nil, huma.Error403Forbidden(valErr.Error())
+					case errors.Is(valErr, filesystem.ErrNotFound):
+						return nil, huma.Error404NotFound(valErr.Error())
+					default:
+						return nil, huma.Error400BadRequest(valErr.Error())
+					}
+				}
+				// Reject symlinks on the original pathname even when their target sits inside BrowseRoots.
+				if fi, lerr := os.Lstat(rawPath); lerr == nil && !fi.Mode().IsRegular() {
+					return nil, huma.Error400BadRequest("refusing to import symlink or non-regular file")
+				}
+				input.Body.Items[i].Path = validated
+			} else if fi, lerr := os.Lstat(rawPath); lerr == nil && !fi.Mode().IsRegular() {
+				return nil, huma.Error400BadRequest("refusing to import symlink or non-regular file")
+			}
 		}
 		res, err := s.automation.ExecuteManualImport(ctx, input.Body)
 		if err != nil {

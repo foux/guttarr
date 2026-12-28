@@ -419,9 +419,25 @@ func ReadComicInfoFromCBZ(cbzPath string) (*ComicInfo, error) {
 // Because os.Rename swaps the directory entry to a brand-new inode, any existing
 // hardlink (such as a torrent seed) is NEVER mutated in-place.
 func EmbedComicInfoInCBZ(cbzPath string, info ComicInfo) error {
+	if fi, err := os.Lstat(cbzPath); err != nil {
+		return fmt.Errorf("stat source cbz: %w", err)
+	} else if !fi.Mode().IsRegular() {
+		return fmt.Errorf("refusing to modify non-regular file or symlink: %s", filepath.Base(cbzPath))
+	}
+
 	src, err := zip.OpenReader(cbzPath)
 	if err != nil {
 		return fmt.Errorf("open source cbz: %w", err)
+	}
+	keptEntries := 0
+	for _, f := range src.File {
+		if !strings.EqualFold(filepath.Base(f.Name), "ComicInfo.xml") {
+			keptEntries++
+		}
+	}
+	if keptEntries+1 > MaxArchiveEntries {
+		_ = src.Close()
+		return fmt.Errorf("%w: entry count including ComicInfo.xml (%d) exceeds limit %d", ErrArchiveQuota, keptEntries+1, MaxArchiveEntries)
 	}
 
 	dir := filepath.Dir(cbzPath)
@@ -440,17 +456,20 @@ func EmbedComicInfoInCBZ(cbzPath string, info ComicInfo) error {
 
 	zw := zip.NewWriter(tmpFile)
 
-	// Copy all existing entries except any previous ComicInfo.xml.
+	// Copy all existing entries except any previous ComicInfo.xml while enforcing decompression quotas.
+	var totalBytes int64
 	for _, f := range src.File {
 		if strings.EqualFold(filepath.Base(f.Name), "ComicInfo.xml") {
 			continue
 		}
-		if err := copyZipEntry(zw, f); err != nil {
+		written, err := copyZipEntryWithQuota(zw, f, MaxArchiveEntryBytes, MaxArchiveTotalBytes-totalBytes)
+		if err != nil {
 			_ = zw.Close()
 			_ = tmpFile.Close()
 			_ = src.Close()
 			return err
 		}
+		totalBytes += written
 	}
 	_ = src.Close()
 
@@ -490,18 +509,31 @@ func EmbedComicInfoInCBZ(cbzPath string, info ComicInfo) error {
 	return nil
 }
 
-func copyZipEntry(zw *zip.Writer, f *zip.File) error {
+func copyZipEntryWithQuota(zw *zip.Writer, f *zip.File, maxEntry, remainingTotal int64) (int64, error) {
+	if remainingTotal < 0 {
+		return 0, fmt.Errorf("%w: total size limit %d bytes exceeded", ErrArchiveQuota, MaxArchiveTotalBytes)
+	}
+	if int64(f.UncompressedSize64) > maxEntry {
+		return 0, fmt.Errorf("%w: entry %s size %d exceeds limit %d bytes", ErrArchiveQuota, f.Name, f.UncompressedSize64, maxEntry)
+	}
 	rc, err := f.Open()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = rc.Close() }()
 
 	header := f.FileHeader
 	w, err := zw.CreateHeader(&header)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	_, err = io.Copy(w, rc)
-	return err
+	limit := min(maxEntry, remainingTotal)
+	n, err := io.Copy(w, io.LimitReader(rc, limit+1))
+	if err != nil {
+		return n, err
+	}
+	if n > limit {
+		return n, fmt.Errorf("%w: decompression limit exceeded for %s", ErrArchiveQuota, f.Name)
+	}
+	return n, nil
 }

@@ -34,6 +34,7 @@ type BrowseResult struct {
 // Browser safely lists server-side directories with optional root confinement.
 type Browser struct {
 	allowedRoots []string
+	deniedRoots  []string
 }
 
 // NewBrowser constructs a Browser optionally confined to allowedRoots.
@@ -58,6 +59,120 @@ func NewBrowser(allowedRoots []string) *Browser {
 	return &Browser{allowedRoots: normalized}
 }
 
+// WithDeniedRoots forbids browsing, configuring, or importing paths inside the given directories
+// (e.g. Guttarr's data directory containing guttarr.db and encryption keys), even when allowedRoots is unset.
+// Denied roots always take precedence over allowedRoots.
+func (b *Browser) WithDeniedRoots(roots ...string) *Browser {
+	seen := make(map[string]struct{}, len(b.deniedRoots)+len(roots))
+	for _, existing := range b.deniedRoots {
+		seen[existing] = struct{}{}
+	}
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		if _, exists := seen[p]; exists {
+			return
+		}
+		seen[p] = struct{}{}
+		b.deniedRoots = append(b.deniedRoots, p)
+	}
+	for _, raw := range roots {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		clean := filepath.Clean(trimmed)
+		if abs, err := filepath.Abs(clean); err == nil {
+			clean = filepath.Clean(abs)
+		}
+		add(clean)
+		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+			add(filepath.Clean(resolved))
+		}
+	}
+	return b
+}
+
+// HasAllowedRoots reports whether browse-root confinement is active.
+func (b *Browser) HasAllowedRoots() bool {
+	return len(b.allowedRoots) > 0
+}
+
+// HasPathRestrictions reports whether either allowedRoots or deniedRoots confinement is active.
+func (b *Browser) HasPathRestrictions() bool {
+	return len(b.allowedRoots) > 0 || len(b.deniedRoots) > 0
+}
+
+// ValidateConfiguredPath validates a configured directory path (e.g. root folder or remote path mapping local_path).
+// Unlike ValidatePath, the leaf directory does not need to exist yet; however, the deepest existing ancestor
+// is resolved through symlinks and must remain strictly inside configured allowedRoots (when set) and outside deniedRoots.
+func (b *Browser) ValidateConfiguredPath(rawPath string) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: path is required", ErrInvalidPath)
+	}
+	if err := validateRawPath(trimmed); err != nil {
+		return "", err
+	}
+
+	cleanPath := filepath.Clean(trimmed)
+	if len(b.allowedRoots) == 0 && len(b.deniedRoots) == 0 {
+		return cleanPath, nil
+	}
+
+	resolved, err := resolveWithExistingAncestor(cleanPath)
+	if err != nil {
+		if errors.Is(err, ErrForbidden) {
+			return "", err
+		}
+		if errors.Is(err, os.ErrPermission) {
+			return "", fmt.Errorf("%w: permission denied", ErrForbidden)
+		}
+		return "", fmt.Errorf("resolve path: %w", err)
+	}
+	if b.isDenied(cleanPath) || b.isDenied(resolved) {
+		return "", fmt.Errorf("%w: path inside application data directory is forbidden", ErrForbidden)
+	}
+	if len(b.allowedRoots) > 0 && !b.isAllowed(resolved) {
+		return "", fmt.Errorf("%w: path is outside allowed browse roots", ErrForbidden)
+	}
+	return resolved, nil
+}
+
+func resolveWithExistingAncestor(cleanPath string) (string, error) {
+	if resolved, err := filepath.EvalSymlinks(cleanPath); err == nil {
+		return resolved, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if fi, lerr := os.Lstat(cleanPath); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%w: dangling symlink %s", ErrForbidden, cleanPath)
+	}
+
+	var missingParts []string
+	curr := cleanPath
+	for {
+		parent := filepath.Dir(curr)
+		missingParts = append([]string{filepath.Base(curr)}, missingParts...)
+		if parent == curr {
+			return cleanPath, nil
+		}
+		resolved, err := filepath.EvalSymlinks(parent)
+		if err == nil {
+			parts := append([]string{resolved}, missingParts...)
+			return filepath.Join(parts...), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if fi, lerr := os.Lstat(parent); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%w: dangling symlink %s", ErrForbidden, parent)
+		}
+		curr = parent
+	}
+}
+
 // ValidatePath validates that rawPath is a clean existing path inside configured allowedRoots (if any).
 // Unlike Browse, ValidatePath allows both directories and regular files.
 func (b *Browser) ValidatePath(rawPath string) (string, error) {
@@ -72,6 +187,9 @@ func (b *Browser) ValidatePath(rawPath string) (string, error) {
 	cleanPath := filepath.Clean(trimmed)
 	targetPath := cleanPath
 	resolved, resolveErr := filepath.EvalSymlinks(cleanPath)
+	if b.isDenied(cleanPath) || (resolveErr == nil && b.isDenied(resolved)) {
+		return "", fmt.Errorf("%w: path inside application data directory is forbidden", ErrForbidden)
+	}
 	if len(b.allowedRoots) > 0 {
 		if resolveErr != nil {
 			if !b.isAllowed(cleanPath) {
@@ -91,6 +209,9 @@ func (b *Browser) ValidatePath(rawPath string) (string, error) {
 		targetPath = resolved
 	} else if resolveErr == nil {
 		targetPath = resolved
+	}
+	if b.isDenied(targetPath) {
+		return "", fmt.Errorf("%w: path inside application data directory is forbidden", ErrForbidden)
 	}
 
 	if _, err := os.Stat(targetPath); err != nil {
@@ -125,6 +246,12 @@ func (b *Browser) Browse(rawPath string, includeHidden bool) (*BrowseResult, err
 	}
 
 	cleanPath := filepath.Clean(trimmed)
+	if b.isDenied(cleanPath) {
+		return nil, fmt.Errorf("%w: path inside application data directory is forbidden", ErrForbidden)
+	}
+	if resolved, err := filepath.EvalSymlinks(cleanPath); err == nil && b.isDenied(resolved) {
+		return nil, fmt.Errorf("%w: path inside application data directory is forbidden", ErrForbidden)
+	}
 
 	if len(b.allowedRoots) > 0 {
 		resolved, err := filepath.EvalSymlinks(cleanPath)
@@ -176,6 +303,9 @@ func (b *Browser) Browse(rawPath string, includeHidden bool) (*BrowseResult, err
 		}
 
 		childPath := filepath.Join(cleanPath, name)
+		if b.isDenied(childPath) {
+			continue
+		}
 		if !entry.IsDir() {
 			if entry.Type()&os.ModeSymlink == 0 {
 				continue
@@ -186,6 +316,11 @@ func (b *Browser) Browse(rawPath string, includeHidden bool) (*BrowseResult, err
 			}
 		}
 
+		if len(b.deniedRoots) > 0 {
+			if resolvedChild, resolveErr := filepath.EvalSymlinks(childPath); resolveErr == nil && b.isDenied(resolvedChild) {
+				continue
+			}
+		}
 		if len(b.allowedRoots) > 0 {
 			resolvedChild, resolveErr := filepath.EvalSymlinks(childPath)
 			if resolveErr != nil || !b.isAllowed(resolvedChild) {
@@ -270,6 +405,15 @@ func (b *Browser) parentFor(cleanPath string) string {
 
 func (b *Browser) isAllowed(target string) bool {
 	for _, root := range b.allowedRoots {
+		if isWithinRoot(target, root) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Browser) isDenied(target string) bool {
+	for _, root := range b.deniedRoots {
 		if isWithinRoot(target, root) {
 			return true
 		}

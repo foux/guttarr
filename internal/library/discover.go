@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -101,7 +102,7 @@ func parseFolderTitleAndYear(folderName string) (string, int) {
 func countBookFiles(dir string) int {
 	count := 0
 	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || !d.Type().IsRegular() {
 			return nil
 		}
 		switch strings.ToLower(filepath.Ext(d.Name())) {
@@ -114,7 +115,17 @@ func countBookFiles(dir string) int {
 }
 
 func readMylarCVInfo(dir string) string {
-	data, err := os.ReadFile(filepath.Join(dir, "cvinfo"))
+	p := filepath.Join(dir, "cvinfo")
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, 64*1024))
 	if err != nil {
 		return ""
 	}

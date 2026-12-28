@@ -13,7 +13,10 @@ import (
 	"github.com/foux/guttarr/internal/jobs"
 )
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound   = errors.New("not found")
+	ErrValidation = errors.New("validation error")
+)
 
 // FileManagementSettings holds global naming, hardlink, conversion, and tagging preferences.
 type FileManagementSettings struct {
@@ -98,6 +101,12 @@ func (s *Service) UpdateSettings(ctx context.Context, cfg FileManagementSettings
 	}
 	if strings.TrimSpace(cfg.FileNamingTemplate) == "" {
 		cfg.FileNamingTemplate = "{Series Title} - T{Issue:00} - {Issue Title} ({Year}).{Ext}"
+	}
+	if err := ValidateFolderTemplate(cfg.SeriesFolderTemplate); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	if err := ValidateFileTemplate(cfg.FileNamingTemplate); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 	switch cfg.AutoConvertMode {
 	case "none", "cbr_to_cbz", "cbr_pdf_to_cbz":
@@ -318,6 +327,27 @@ func (s *Service) ApplyRename(ctx context.Context, seriesID string) (*BatchOpRes
 		}
 		oldAbs := filepath.Join(seriesDir, filepath.FromSlash(p.CurrentPath))
 		newAbs := filepath.Join(seriesDir, filepath.FromSlash(p.NewPath))
+		if err := EnsurePathConfined(seriesDir, oldAbs, false); err != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", p.CurrentPath, err))
+			continue
+		}
+		if err := EnsurePathConfined(seriesDir, newAbs, false); err != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", p.CurrentPath, err))
+			continue
+		}
+		if filepath.Clean(oldAbs) != filepath.Clean(newAbs) {
+			if newInfo, statErr := os.Lstat(newAbs); statErr == nil {
+				oldInfo, oldErr := os.Lstat(oldAbs)
+				if oldErr != nil || !os.SameFile(oldInfo, newInfo) {
+					res.Errors = append(res.Errors, fmt.Sprintf("%s: target file already exists (%s)", p.CurrentPath, p.NewPath))
+					continue
+				}
+			}
+		}
+		if err := os.MkdirAll(filepath.Dir(newAbs), 0o750); err != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", p.CurrentPath, err))
+			continue
+		}
 		if err := os.Rename(oldAbs, newAbs); err != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", p.CurrentPath, err))
 			continue
@@ -671,6 +701,12 @@ func (s *Service) RenameSeriesFolder(ctx context.Context, seriesID string) (bool
 	}
 	oldAbs := filepath.Join(sc.rootFolderPath, prev.CurrentFolder)
 	newAbs := filepath.Join(sc.rootFolderPath, prev.TargetFolder)
+	if err := EnsurePathConfined(sc.rootFolderPath, oldAbs, false); err != nil {
+		return false, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	if err := EnsurePathConfined(sc.rootFolderPath, newAbs, false); err != nil {
+		return false, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
 
 	if _, statErr := os.Stat(oldAbs); statErr == nil {
 		if err := os.Rename(oldAbs, newAbs); err != nil {
@@ -717,8 +753,20 @@ func (s *Service) RenameSingleBookFile(ctx context.Context, seriesID, bookFileID
 	oldAbs := filepath.Join(seriesDir, filepath.FromSlash(target.CurrentPath))
 	newAbs := filepath.Join(seriesDir, filepath.FromSlash(target.NewPath))
 
-	if _, err := os.Stat(newAbs); err == nil {
-		return false, fmt.Errorf("target file already exists: %s", target.NewPath)
+	if err := EnsurePathConfined(seriesDir, oldAbs, false); err != nil {
+		return false, fmt.Errorf("rename %s: %w", target.CurrentPath, err)
+	}
+	if err := EnsurePathConfined(seriesDir, newAbs, false); err != nil {
+		return false, fmt.Errorf("rename %s: %w", target.CurrentPath, err)
+	}
+	if newInfo, err := os.Lstat(newAbs); err == nil {
+		oldInfo, oldErr := os.Lstat(oldAbs)
+		if oldErr != nil || !os.SameFile(oldInfo, newInfo) {
+			return false, fmt.Errorf("target file already exists: %s", target.NewPath)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(newAbs), 0o750); err != nil {
+		return false, fmt.Errorf("create destination directory: %w", err)
 	}
 	if err := os.Rename(oldAbs, newAbs); err != nil {
 		return false, fmt.Errorf("rename %s: %w", target.CurrentPath, err)

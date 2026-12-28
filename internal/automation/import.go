@@ -280,8 +280,14 @@ func matchFileAgainstIssues(fileName string, issues []issueCandidateRow) (issueI
 // and deduplicates multi-format duplicates using format preference (CBZ > CBR > PDF > EPUB).
 // Optional pathFilter functions can restrict which discovered file paths are inspected (e.g. BrowseRoots confinement).
 func (s *Service) InspectDownload(ctx context.Context, clientID, title, savePath string, pathFilter ...func(string) bool) (*ImportInspection, error) {
-	mappings, _ := s.ListMappings(ctx)
-	localPath := ResolveLocalPath(mappings, clientID, savePath)
+	var localPath string
+	if strings.TrimSpace(clientID) == "" {
+		// Preserve literal backslashes and exact validated local directory names on Linux.
+		localPath = filepath.Clean(strings.TrimSpace(savePath))
+	} else {
+		mappings, _ := s.ListMappings(ctx)
+		localPath = ResolveLocalPath(mappings, clientID, savePath)
+	}
 	comicFiles := collectComicFiles(localPath)
 	if len(pathFilter) > 0 && pathFilter[0] != nil {
 		filtered := make([]string, 0, len(comicFiles))
@@ -642,25 +648,44 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 		}
 		seenTargets[targetKey] = true
 
-		fi, statErr := os.Stat(cleanPath)
-		if statErr != nil || fi.IsDir() {
-			res.Errors = append(res.Errors, fmt.Sprintf("%s: file not found on disk", filepath.Base(cleanPath)))
+		fi, statErr := os.Lstat(cleanPath)
+		if statErr != nil || !fi.Mode().IsRegular() {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: regular file not found on disk", filepath.Base(cleanPath)))
+			continue
+		}
+
+		// Verify (series_id, issue_id) ownership before replacing or importing any file.
+		var ownsIssue int
+		if err := s.db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM issues WHERE id = ? AND series_id = ?",
+			item.IssueID, item.SeriesID,
+		).Scan(&ownsIssue); err != nil || ownsIssue == 0 {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: target issue does not belong to selected series", filepath.Base(cleanPath)))
 			continue
 		}
 
 		// Check whether target issue already has a file in library.
 		var existingFileID, existingRelPath string
 		_ = s.db.QueryRowContext(ctx,
-			"SELECT id, relative_path FROM book_files WHERE issue_id = ? LIMIT 1",
-			item.IssueID,
+			"SELECT id, relative_path FROM book_files WHERE issue_id = ? AND series_id = ? LIMIT 1",
+			item.IssueID, item.SeriesID,
 		).Scan(&existingFileID, &existingRelPath)
 
-		if existingFileID != "" {
-			if !item.ReplaceExisting {
-				res.Skipped++
-				continue
-			}
-			// Remove existing DB row and old file if we're replacing it.
+		if existingFileID != "" && !item.ReplaceExisting {
+			res.Skipped++
+			continue
+		}
+
+		srcExt := detectedSourceFormat(cleanPath)
+
+		importedRel, err := s.importSingleFile(ctx, settings, item.SeriesID, item.IssueID, cleanPath)
+		if err != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", filepath.Base(cleanPath), err))
+			continue
+		}
+
+		// Clean up the replaced file and old DB row ONLY after the new import succeeded.
+		if existingFileID != "" && filepath.ToSlash(existingRelPath) != importedRel {
 			var rfPath, folderName string
 			_ = s.db.QueryRowContext(ctx, `
 				SELECT rf.path, s.folder_name
@@ -668,16 +693,13 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 				WHERE s.id = ?`, item.SeriesID,
 			).Scan(&rfPath, &folderName)
 			if rfPath != "" && existingRelPath != "" {
-				_ = os.Remove(filepath.Join(rfPath, folderName, filepath.FromSlash(existingRelPath)))
+				seriesDir := filepath.Join(rfPath, folderName)
+				existingAbs := filepath.Join(seriesDir, filepath.FromSlash(existingRelPath))
+				if files.EnsurePathConfined(seriesDir, existingAbs, false) == nil {
+					_ = os.Remove(existingAbs)
+				}
 			}
-			_, _ = s.db.ExecContext(ctx, "DELETE FROM book_files WHERE id = ?", existingFileID)
-		}
-
-		srcExt := detectedSourceFormat(cleanPath)
-
-		if err := s.importSingleFile(ctx, settings, item.SeriesID, item.IssueID, cleanPath); err != nil {
-			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", filepath.Base(cleanPath), err))
-			continue
+			_, _ = s.db.ExecContext(ctx, "DELETE FROM book_files WHERE id = ? AND series_id = ?", existingFileID, item.SeriesID)
 		}
 
 		s.markHistoryImported(ctx, item.SeriesID, item.IssueID, req.ReleaseTitle)
@@ -896,7 +918,7 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 
 		srcExt := detectedSourceFormat(w.cand.Path)
 
-		if err := s.importSingleFile(jobCtx, settings, w.cand.SeriesID, w.cand.IssueID, w.cand.Path); err != nil {
+		if _, err := s.importSingleFile(jobCtx, settings, w.cand.SeriesID, w.cand.IssueID, w.cand.Path); err != nil {
 			slog.Warn("auto-import failed", "title", w.torrentTitle, "file", w.cand.RelativeName, "error", err)
 			failed++
 			errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", w.cand.RelativeName, err))

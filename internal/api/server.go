@@ -36,6 +36,7 @@ type Options struct {
 	StaticFS        fs.FS
 	MetadataManager *metadata.Manager
 	BrowseRoots     []string
+	DataDir         string
 	TrustedProxies  []string
 }
 
@@ -90,12 +91,17 @@ func NewServer(opts Options) *Server {
 	autoSvc := automation.NewService(opts.DB, libSvc, fileSvc, idxSvc, dlSvc, notSvc, jobTracker)
 	bulkSvc := bulk.NewService(opts.DB, libSvc, fileSvc, metaMgr, jobTracker)
 
+	fsBrowser := filesystem.NewBrowser(opts.BrowseRoots)
+	if strings.TrimSpace(opts.DataDir) != "" {
+		fsBrowser.WithDeniedRoots(opts.DataDir)
+	}
+
 	s := &Server{
 		router:      router,
 		db:          opts.DB,
 		auth:        auth.NewService(opts.DB),
 		rootFolders: rootfolder.NewService(opts.DB),
-		fsBrowser:   filesystem.NewBrowser(opts.BrowseRoots),
+		fsBrowser:   fsBrowser,
 		metadata:    metaMgr,
 		library:     libSvc,
 		files:       fileSvc,

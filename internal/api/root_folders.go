@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/foux/guttarr/internal/filesystem"
 	"github.com/foux/guttarr/internal/rootfolder"
 )
 
@@ -76,9 +77,16 @@ func (s *Server) registerRootFolderRoutes() {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
+		validatedPath, valErr := s.fsBrowser.ValidateConfiguredPath(in.Body.Path)
+		if valErr != nil {
+			if errors.Is(valErr, filesystem.ErrForbidden) {
+				return nil, huma.Error403Forbidden(valErr.Error())
+			}
+			return nil, huma.Error400BadRequest(valErr.Error())
+		}
 		rf, err := s.rootFolders.Create(ctx, rootfolder.CreateInput{
 			Name:                    in.Body.Name,
-			Path:                    in.Body.Path,
+			Path:                    validatedPath,
 			MediaType:               in.Body.MediaType,
 			DefaultMetadataProvider: in.Body.DefaultMetadataProvider,
 			DefaultNamingTemplate:   in.Body.DefaultNamingTemplate,
@@ -108,9 +116,16 @@ func (s *Server) registerRootFolderRoutes() {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
+		validatedPath, valErr := s.fsBrowser.ValidateConfiguredPath(in.Body.Path)
+		if valErr != nil {
+			if errors.Is(valErr, filesystem.ErrForbidden) {
+				return nil, huma.Error403Forbidden(valErr.Error())
+			}
+			return nil, huma.Error400BadRequest(valErr.Error())
+		}
 		rf, err := s.rootFolders.Update(ctx, in.ID, rootfolder.UpdateInput{
 			Name:                    in.Body.Name,
-			Path:                    in.Body.Path,
+			Path:                    validatedPath,
 			MediaType:               in.Body.MediaType,
 			DefaultMetadataProvider: in.Body.DefaultMetadataProvider,
 			DefaultNamingTemplate:   in.Body.DefaultNamingTemplate,
