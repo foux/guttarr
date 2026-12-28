@@ -2,8 +2,8 @@
 
 FROM --platform=$BUILDPLATFORM node:24-alpine AS web-builder
 WORKDIR /src/web
-RUN corepack enable
 COPY web/package.json web/pnpm-lock.yaml ./
+RUN npm install -g "$(node -p 'require("./package.json").packageManager')"
 RUN pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build
