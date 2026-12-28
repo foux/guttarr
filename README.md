@@ -33,6 +33,21 @@ Available tags:
 - `latest`, `X.Y.Z`, `X.Y` (and `X` from `1.0.0` onward): versioned SemVer releases.
 - `edge`, `sha-<short>`: rolling builds published on every merge to `main`.
 
+## Configuration
+
+Guttarr is configured via environment variables:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `GUTTARR_ADDR` | `:8787` | HTTP listen address. |
+| `GUTTARR_DATA_DIR` | `./data` | Directory for the SQLite database (`guttarr.db`) and persistent state. |
+| `GUTTARR_LOG_LEVEL` | `info` | Log level (`debug`, `info`, `warn`, `error`). |
+| `GUTTARR_PUBLIC_URL` | *(empty)* | External base URL (e.g. `https://guttarr.example.com`). **Required for OIDC** and recommended behind a TLS-terminating reverse proxy so CSRF `Origin` validation matches the external scheme. |
+| `GUTTARR_TRUSTED_PROXIES` | *(empty)* | Comma-separated proxy IPs/CIDRs allowed to supply `X-Forwarded-For`, `X-Real-IP`, and `X-Forwarded-Proto`. |
+| `GUTTARR_BROWSE_ROOTS` | *(empty)* | Comma-separated absolute paths restricting filesystem browsing, root folders, mappings, and imports. `GUTTARR_DATA_DIR` is always denied. |
+
+> **Upgrade note (TLS-terminating reverse proxy):** CSRF protection validates the browser `Origin` header against the expected scheme and host. If Guttarr runs over HTTP behind an HTTPS reverse proxy with both `GUTTARR_PUBLIC_URL` and `GUTTARR_TRUSTED_PROXIES` unset, mutating browser requests (including setup and login) will fail with `403` (`origin mismatch`). Set `GUTTARR_PUBLIC_URL` (and/or `GUTTARR_TRUSTED_PROXIES` for your proxy network) before upgrading.
+
 ## Development
 
 ### Prerequisites

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/foux/guttarr/internal/netutil"
@@ -32,35 +33,93 @@ var lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) 
 	return net.DefaultResolver.LookupIPAddr(ctx, host)
 }
 
-func classifyHost(ctx context.Context, host string) (anyNonPublic bool, anyLinkLocal bool, err error) {
+func readBoundedBody(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("response body exceeds maximum allowed size")
+	}
+	return data, nil
+}
+
+func resolveAndValidateHost(ctx context.Context, host string, requirePublic bool) (ips []netip.Addr, isPublic bool, err error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
-		return true, false, errors.New("empty host")
+		return nil, false, errors.New("empty host")
 	}
 	if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
-		return netutil.IsNonPublicIP(addr), netutil.IsLinkLocalIP(addr), nil
+		unmapped := addr.Unmap()
+		if netutil.IsLinkLocalIP(unmapped) {
+			return nil, false, errors.New("blocked connection to link-local address")
+		}
+		nonPublic := netutil.IsNonPublicIP(unmapped)
+		if requirePublic && nonPublic {
+			return nil, false, errors.New("blocked redirect from external origin to private or local address")
+		}
+		return []netip.Addr{unmapped}, !nonPublic, nil
 	}
+
 	addrs, lookupErr := lookupIPAddr(ctx, host)
 	if lookupErr != nil || len(addrs) == 0 {
 		if lookupErr == nil {
 			lookupErr = errors.New("host resolved to no IP addresses")
 		}
-		return true, false, lookupErr
+		return nil, false, lookupErr
 	}
+
+	ips = make([]netip.Addr, 0, len(addrs))
+	anyNonPublic := false
 	for _, a := range addrs {
 		ip, ok := netip.AddrFromSlice(a.IP)
 		if !ok {
 			anyNonPublic = true
 			continue
 		}
-		if netutil.IsLinkLocalIP(ip) {
-			anyLinkLocal = true
+		unmapped := ip.Unmap()
+		if netutil.IsLinkLocalIP(unmapped) {
+			return nil, false, errors.New("blocked connection to link-local address")
 		}
-		if netutil.IsNonPublicIP(ip) {
+		if netutil.IsNonPublicIP(unmapped) {
 			anyNonPublic = true
 		}
+		ips = append(ips, unmapped)
 	}
-	return anyNonPublic, anyLinkLocal, nil
+	if len(ips) == 0 {
+		return nil, false, errors.New("host resolved to no valid IP addresses")
+	}
+	if requirePublic && anyNonPublic {
+		return nil, false, errors.New("blocked redirect from external origin to private or local address")
+	}
+	return ips, !anyNonPublic, nil
+}
+
+type dialContextFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+func safeTorrentDialContext(baseDial dialContextFunc, sawPublicHop *atomic.Bool) dialContextFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		ips, isPublic, err := resolveAndValidateHost(ctx, host, sawPublicHop.Load())
+		if err != nil {
+			return nil, err
+		}
+		if isPublic {
+			sawPublicHop.Store(true)
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, dialErr := baseDial(ctx, network, net.JoinHostPort(ip.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, lastErr
+	}
 }
 
 // isValidBencodeTorrent validates that data is a complete bencode dictionary
@@ -245,7 +304,10 @@ func qbitLogin(ctx context.Context, client *http.Client, cfg ClientConfig) error
 		return fmt.Errorf("qbittorrent login failed: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxSmallControlRespBytes))
+	body, readErr := readBoundedBody(resp.Body, maxSmallControlRespBytes)
+	if readErr != nil {
+		return fmt.Errorf("qbittorrent login response invalid: %w", readErr)
+	}
 	if resp.StatusCode >= 400 || strings.Contains(strings.ToLower(string(body)), "fails") {
 		return errors.New("qbittorrent authentication failed")
 	}
@@ -269,7 +331,10 @@ func testQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig) (
 	if resp.StatusCode >= 400 {
 		return "", fmt.Errorf("qbittorrent returned HTTP %d", resp.StatusCode)
 	}
-	ver, _ := io.ReadAll(io.LimitReader(resp.Body, maxSmallControlRespBytes))
+	ver, readErr := readBoundedBody(resp.Body, maxSmallControlRespBytes)
+	if readErr != nil {
+		return "", fmt.Errorf("qbittorrent version response invalid: %w", readErr)
+	}
 	return "qBittorrent " + strings.TrimSpace(string(ver)), nil
 }
 
@@ -337,7 +402,10 @@ func addQBittorrentURL(ctx context.Context, c *http.Client, cfg ClientConfig, do
 		return 0, redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxSmallControlRespBytes))
+	respBody, readErr := readBoundedBody(resp.Body, maxSmallControlRespBytes)
+	if readErr != nil {
+		return resp.StatusCode, fmt.Errorf("qbittorrent add response invalid: %w", readErr)
+	}
 	if resp.StatusCode >= 400 || strings.Contains(strings.ToLower(string(respBody)), "fails") {
 		return resp.StatusCode, fmt.Errorf("qbittorrent add failed: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
@@ -354,13 +422,51 @@ func fetchTorrentOrMagnet(ctx context.Context, base *http.Client, rawURL string)
 		return nil, "", err
 	}
 
-	initNonPublic, initLinkLocal, initErr := classifyHost(ctx, parsedStart.Hostname())
-	if initLinkLocal {
-		return nil, "", errors.New("blocked request to link-local address")
+	// Bound initial DNS lookups and the entire fetch with base.Timeout when configured.
+	fetchCtx := ctx
+	if base.Timeout > 0 {
+		var cancel context.CancelFunc
+		fetchCtx, cancel = context.WithTimeout(ctx, base.Timeout)
+		defer cancel()
 	}
-	sawPublicHop := initErr == nil && !initNonPublic
 
+	var sawPublicHop atomic.Bool
 	noMagnetClient := *base
+
+	useDialGuard := false
+	var baseTr *http.Transport
+	switch t := base.Transport.(type) {
+	case nil:
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+			baseTr = dt
+		}
+	case *http.Transport:
+		baseTr = t
+	}
+	if baseTr != nil {
+		tr := baseTr.Clone()
+		origDial := tr.DialContext
+		if origDial == nil {
+			origDial = (&net.Dialer{
+				Timeout:   10 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext
+		}
+		tr.DialContext = safeTorrentDialContext(origDial, &sawPublicHop)
+		noMagnetClient.Transport = tr
+		useDialGuard = true
+	}
+
+	if !useDialGuard {
+		_, isPublic, clsErr := resolveAndValidateHost(fetchCtx, parsedStart.Hostname(), false)
+		if clsErr != nil {
+			return nil, "", redact.Error(clsErr)
+		}
+		if isPublic {
+			sawPublicHop.Store(true)
+		}
+	}
+
 	noMagnetClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		scheme := strings.ToLower(req.URL.Scheme)
 		if scheme == "magnet" {
@@ -372,20 +478,19 @@ func fetchTorrentOrMagnet(ctx context.Context, base *http.Client, rawURL string)
 		if len(via) >= 10 {
 			return errors.New("too many redirects")
 		}
-		anyNonPublic, anyLinkLocal, clsErr := classifyHost(req.Context(), req.URL.Hostname())
-		if anyLinkLocal {
-			return errors.New("blocked redirect to link-local address")
-		}
-		if sawPublicHop && (clsErr != nil || anyNonPublic) {
-			return errors.New("blocked redirect from external origin to private or local address")
-		}
-		if clsErr == nil && !anyNonPublic {
-			sawPublicHop = true
+		if !useDialGuard {
+			_, isPublic, clsErr := resolveAndValidateHost(req.Context(), req.URL.Hostname(), sawPublicHop.Load())
+			if clsErr != nil {
+				return clsErr
+			}
+			if isPublic {
+				sawPublicHop.Store(true)
+			}
 		}
 		return nil
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, validatedURL, nil)
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, validatedURL, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -405,12 +510,12 @@ func fetchTorrentOrMagnet(ctx context.Context, base *http.Client, rawURL string)
 	if resp.StatusCode >= 400 {
 		return nil, "", fmt.Errorf("indexer download returned HTTP %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxTorrentBytes+1))
+	data, err := readBoundedBody(resp.Body, maxTorrentBytes)
 	if err != nil {
+		if strings.Contains(err.Error(), "maximum allowed size") {
+			return nil, "", errors.New("torrent payload exceeds maximum allowed size")
+		}
 		return nil, "", err
-	}
-	if len(data) > maxTorrentBytes {
-		return nil, "", errors.New("torrent payload exceeds maximum allowed size")
 	}
 	if !isValidBencodeTorrent(data) {
 		return nil, "", errors.New("downloaded payload is not a valid torrent file")
@@ -447,7 +552,10 @@ func uploadTorrentBytesToQBit(ctx context.Context, client *http.Client, cfg Clie
 		return 0, redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxSmallControlRespBytes))
+	respBody, readErr := readBoundedBody(resp.Body, maxSmallControlRespBytes)
+	if readErr != nil {
+		return resp.StatusCode, fmt.Errorf("qbittorrent multipart add response invalid: %w", readErr)
+	}
 	if resp.StatusCode >= 400 || strings.Contains(strings.ToLower(string(respBody)), "fails") {
 		return resp.StatusCode, fmt.Errorf("qbittorrent multipart add failed: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}

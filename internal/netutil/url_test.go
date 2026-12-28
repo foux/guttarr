@@ -43,6 +43,18 @@ func TestValidateHTTPURL(t *testing.T) {
 		require.Error(t, err, raw)
 		assert.ErrorIs(t, err, netutil.ErrInvalidURL, raw)
 	}
+
+	// Parse errors must not echo the rejected URL (which may carry credentials or secrets).
+	secretURL := "https://user:supersecret@example.com/%zz?apikey=TOPSECRET"
+	_, err := netutil.ValidateHTTPURL(secretURL)
+	require.ErrorIs(t, err, netutil.ErrInvalidURL)
+	assert.NotContains(t, err.Error(), "supersecret")
+	assert.NotContains(t, err.Error(), "TOPSECRET")
+
+	_, err = netutil.ValidatePublicURL(secretURL)
+	require.ErrorIs(t, err, netutil.ErrInvalidURL)
+	assert.NotContains(t, err.Error(), "supersecret")
+	assert.NotContains(t, err.Error(), "TOPSECRET")
 }
 
 func TestValidatePublicURL(t *testing.T) {

@@ -33,6 +33,18 @@ func hasControlChars(s string) bool {
 	return false
 }
 
+func parseURLWithoutInput(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		var uerr *url.Error
+		if errors.As(err, &uerr) && uerr.Err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidURL, uerr.Err)
+		}
+		return nil, fmt.Errorf("%w: malformed URL", ErrInvalidURL)
+	}
+	return u, nil
+}
+
 // ValidateHTTPURL parses and validates that raw is a well-formed http or https URL
 // with a non-empty hostname and no ASCII control characters.
 func ValidateHTTPURL(raw string) (string, error) {
@@ -43,9 +55,9 @@ func ValidateHTTPURL(raw string) (string, error) {
 	if hasControlChars(trimmed) {
 		return "", fmt.Errorf("%w: URL must not contain control characters", ErrInvalidURL)
 	}
-	u, err := url.Parse(trimmed)
+	u, err := parseURLWithoutInput(trimmed)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrInvalidURL, err)
+		return "", err
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
@@ -65,9 +77,9 @@ func ValidatePublicURL(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	u, err := url.Parse(normalized)
+	u, err := parseURLWithoutInput(normalized)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrInvalidURL, err)
+		return "", err
 	}
 	if u.User != nil {
 		return "", fmt.Errorf("%w: public URL must not contain userinfo", ErrInvalidURL)

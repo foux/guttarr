@@ -75,5 +75,7 @@ func TestLoadPublicURLValidation(t *testing.T) {
 		_, err := config.Load()
 		require.Error(t, err, bad)
 		assert.Contains(t, err.Error(), "GUTTARR_PUBLIC_URL")
+		assert.NotContains(t, err.Error(), "pass")
+		assert.NotContains(t, err.Error(), bad)
 	}
 }

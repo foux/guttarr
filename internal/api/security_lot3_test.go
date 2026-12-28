@@ -164,7 +164,7 @@ func TestSecurityLot3CSRFProtection(t *testing.T) {
 func TestSecurityLot3SafeCBLContentDisposition(t *testing.T) {
 	srv, sessCookie := setupSecurityLot3Server(t, "https://guttarr.example.com")
 
-	adversarialXML := `<ReadingList><Name>Test "Evil"\r\n/..\path</Name><Books></Books></ReadingList>`
+	adversarialXML := `<ReadingList><Name>Test "Evil"&#13;&#10;/..\path</Name><Books></Books></ReadingList>`
 	payload, _ := json.Marshal(map[string]string{
 		"xml": adversarialXML,
 	})
@@ -223,6 +223,18 @@ func TestSecurityLot3OIDCRequiresPublicURLAndURLSchemeValidation(t *testing.T) {
 		assert.Equal(t, http.StatusFound, rr.Code, path)
 		assert.Contains(t, rr.Header().Get("Location"), "GUTTARR_PUBLIC_URL", path)
 	}
+
+	// When PublicURL and TrustedProxies are unset, HTTPS Origin behind plain HTTP proxy
+	// returns an actionable 403 error referencing GUTTARR_PUBLIC_URL / GUTTARR_TRUSTED_PROXIES.
+	proxyReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader([]byte(`{"username":"admin","password":"password1234"}`)))
+	proxyReq.Host = "guttarr.example.com"
+	proxyReq.Header.Set("Content-Type", "application/json")
+	proxyReq.Header.Set("Origin", "https://guttarr.example.com")
+	proxyRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(proxyRec, proxyReq)
+	assert.Equal(t, http.StatusForbidden, proxyRec.Code)
+	assert.Contains(t, proxyRec.Body.String(), "GUTTARR_PUBLIC_URL")
+	assert.Contains(t, proxyRec.Body.String(), "GUTTARR_TRUSTED_PROXIES")
 
 	// Reject non-HTTP(S) schemes on OIDC config, Prowlarr, indexer, download client, and notification channel.
 	badCases := []struct {

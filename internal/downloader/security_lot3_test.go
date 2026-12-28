@@ -6,7 +6,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -134,4 +136,96 @@ func TestFetchTorrentOrMagnetBlocksSSRFRedirects(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.wantErr)
 		})
 	}
+}
+
+func TestSafeTorrentDialContextPinsResolvedIPAndBlocksRebind(t *testing.T) {
+	origLookup := lookupIPAddr
+	defer func() { lookupIPAddr = origLookup }()
+
+	var lookupCalls int
+	lookupIPAddr = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		lookupCalls++
+		if lookupCalls == 1 {
+			return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+		}
+		return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
+	}
+
+	var dialedAddrs []string
+	var sawPublic atomic.Bool
+	dial := safeTorrentDialContext(func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialedAddrs = append(dialedAddrs, addr)
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}, &sawPublic)
+
+	// Hop 1 resolves to public IP and dials that exact literal IP (no second DNS lookup).
+	conn, err := dial(context.Background(), "tcp", "rebind.example.com:80")
+	require.NoError(t, err)
+	_ = conn.Close()
+	assert.Equal(t, []string{"93.184.216.34:80"}, dialedAddrs)
+	assert.True(t, sawPublic.Load())
+
+	// Hop 2 rebinds to loopback and is blocked BEFORE baseDial is invoked.
+	_, err = dial(context.Background(), "tcp", "rebind.example.com:80")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "private or local")
+	assert.Len(t, dialedAddrs, 1)
+}
+
+func TestFetchTorrentOrMagnetBoundsInitialDNSLookupByTimeout(t *testing.T) {
+	origLookup := lookupIPAddr
+	defer func() { lookupIPAddr = origLookup }()
+
+	lookupIPAddr = func(ctx context.Context, _ string) ([]net.IPAddr, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(2 * time.Second):
+			return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+		}
+	}
+
+	client := &http.Client{
+		Timeout: 30 * time.Millisecond,
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			t.Fatal("transport should not be called when DNS lookup times out")
+			return nil, nil
+		}),
+	}
+	start := time.Now()
+	_, _, err := fetchTorrentOrMagnet(context.Background(), client, "https://slow-dns.example.com/file.torrent")
+	elapsed := time.Since(start)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, elapsed, 500*time.Millisecond)
+}
+
+func TestQBittorrentRejectsOversizedControlResponses(t *testing.T) {
+	oversizedFail := append(bytes.Repeat([]byte(" "), maxSmallControlRespBytes+1), []byte("Fails.")...)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(oversizedFail)
+	}))
+	defer srv.Close()
+
+	cfg := ClientConfig{
+		URL:      srv.URL,
+		Username: "admin",
+		Password: "secret",
+		Category: "comics",
+	}
+
+	err := qbitLogin(context.Background(), srv.Client(), cfg)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum allowed size")
+
+	_, err = addQBittorrentURL(context.Background(), srv.Client(), cfg, "magnet:?xt=urn:btih:1234")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum allowed size")
+
+	_, err = uploadTorrentBytesToQBit(context.Background(), srv.Client(), cfg, []byte("d4:infod4:name1:xee"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum allowed size")
 }

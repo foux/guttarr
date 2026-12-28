@@ -38,7 +38,7 @@ func Load() (Config, error) {
 	if cfg.PublicURL != "" {
 		validatedPublic, err := netutil.ValidatePublicURL(cfg.PublicURL)
 		if err != nil {
-			return Config{}, fmt.Errorf("invalid GUTTARR_PUBLIC_URL %q: %w", cfg.PublicURL, err)
+			return Config{}, fmt.Errorf("invalid GUTTARR_PUBLIC_URL: %w", err)
 		}
 		cfg.PublicURL = validatedPublic
 	}

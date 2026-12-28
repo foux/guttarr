@@ -92,11 +92,9 @@ func (s *Service) UpdateOIDCConfig(ctx context.Context, cfg OIDCConfig) error {
 
 	cfg.IssuerURL = strings.TrimSpace(cfg.IssuerURL)
 	if cfg.IssuerURL != "" {
-		validatedIssuer, err := netutil.ValidateHTTPURL(cfg.IssuerURL)
-		if err != nil {
+		if _, err := netutil.ValidateHTTPURL(cfg.IssuerURL); err != nil {
 			return fmt.Errorf("issuer URL: %w", err)
 		}
-		cfg.IssuerURL = validatedIssuer
 	}
 
 	if cfg.ClientSecret == "" {
@@ -135,11 +133,9 @@ func (s *Service) TestOIDCDiscovery(ctx context.Context, issuerURL string) (*Dis
 	if issuerURL == "" {
 		return nil, errors.New("issuer URL is required")
 	}
-	validatedIssuer, err := netutil.ValidateHTTPURL(issuerURL)
-	if err != nil {
+	if _, err := netutil.ValidateHTTPURL(issuerURL); err != nil {
 		return nil, fmt.Errorf("issuer URL: %w", err)
 	}
-	issuerURL = validatedIssuer
 
 	provider, err := oidc.NewProvider(ctx, issuerURL)
 	if err != nil {
@@ -164,11 +160,9 @@ func (s *Service) BeginOIDCAuth(ctx context.Context, redirectURI string) (authUR
 		return "", "", "", "", errors.New("oidc is not enabled or configured")
 	}
 
-	validatedIssuer, err := netutil.ValidateHTTPURL(cfg.IssuerURL)
-	if err != nil {
+	if _, err := netutil.ValidateHTTPURL(cfg.IssuerURL); err != nil {
 		return "", "", "", "", fmt.Errorf("issuer URL: %w", err)
 	}
-	cfg.IssuerURL = validatedIssuer
 
 	provider, err := oidc.NewProvider(ctx, cfg.IssuerURL)
 	if err != nil {
@@ -206,11 +200,9 @@ func (s *Service) CompleteOIDCAuth(ctx context.Context, redirectURI, code, verif
 		return nil, "", errors.New("oidc is not enabled or configured")
 	}
 
-	validatedIssuer, err := netutil.ValidateHTTPURL(cfg.IssuerURL)
-	if err != nil {
+	if _, err := netutil.ValidateHTTPURL(cfg.IssuerURL); err != nil {
 		return nil, "", fmt.Errorf("issuer URL: %w", err)
 	}
-	cfg.IssuerURL = validatedIssuer
 
 	provider, err := oidc.NewProvider(ctx, cfg.IssuerURL)
 	if err != nil {

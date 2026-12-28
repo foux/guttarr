@@ -142,6 +142,16 @@ func (s *Server) csrfProtectionMiddleware(next http.Handler) http.Handler {
 			}
 			wantOrigin, wantOK := normalizeOrigin(expectedRaw)
 			if !wantOK || gotOrigin != wantOrigin {
+				if s.publicURL == "" && wantOK {
+					if gu, gErr := url.Parse(gotOrigin); gErr == nil {
+						if wu, wErr := url.Parse(wantOrigin); wErr == nil &&
+							strings.EqualFold(gu.Host, wu.Host) &&
+							!strings.EqualFold(gu.Scheme, wu.Scheme) {
+							writeJSONError(w, http.StatusForbidden, "Forbidden", "origin mismatch: behind a TLS reverse proxy, configure GUTTARR_PUBLIC_URL or GUTTARR_TRUSTED_PROXIES")
+							return
+						}
+					}
+				}
 				writeJSONError(w, http.StatusForbidden, "Forbidden", "origin mismatch")
 				return
 			}
