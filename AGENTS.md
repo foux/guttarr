@@ -2,10 +2,17 @@
 
 Guttarr is a modern `*Arr` application for **Franco-Belgian BDs, Comics, and Mangas** built from scratch in **Go + React**, designed to replace Mylar3 with extensible metadata providers (Bedetheque, Comic Vine, …), Prowlarr/Torznab/Newznab indexers, qBittorrent/SABnzbd/NZBGet downloaders, hardlink-safe file management, CBR/PDF → CBZ conversion, and `ComicInfo.xml` / `.cbl` support.
 
-## 1. Language & Repository Hygiene
+## 1. Language, Git Workflow & Repository Hygiene
 - **100% English** in the codebase: all identifiers, comments, SQL migrations, API schemas, UI copy, commit messages, and public documentation must be in English.
 - **Public repository**: never commit secrets, personal hostnames, local credentials, private specifications, or working mockups to this repository.
-- **Commits**: use [Conventional Commits](https://www.conventionalcommits.org/) (`feat(scope): ...`, `fix(scope): ...`, `refactor(scope): ...`, `docs: ...`, `test(scope): ...`).
+- **Issue → Branch → Pull Request workflow (NEVER push directly to `main`)**:
+  - `main` is protected by a GitHub Ruleset requiring Pull Requests and green CI checks (`Backend (Go)`, `Frontend (React)`, `Docker Build`).
+  - Every task must start from (or link to) a **GitHub Issue**.
+  - Always create a dedicated branch from an up-to-date `main` using `<type>/<issue-id>-<short-slug>` (e.g., `feat/12-cbl-import`, `fix/18-sqlite-lock`, `chore/5-ci-release`).
+  - Open a Pull Request targeting `main` with a Conventional Commit title, referencing the issue (`Closes #<id>`), and wait for CI checks to pass before squash-merging (branches are auto-deleted on merge).
+- **Commits & Versioning (SemVer + Release Please)**:
+  - Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat(scope): ...`, `fix(scope): ...`, `refactor(scope): ...`, `docs: ...`, `test(scope): ...`, `chore(scope): ...`). PR titles become the squash commit message on `main` and drive `CHANGELOG.md` and SemVer bumps via Release Please (`v0.x.y` pre-1.0, then `v1.0.0+`).
+  - Merging to `main` publishes `ghcr.io/foux/guttarr:edge` and `:sha-<short>` (`linux/amd64`, `linux/arm64`). Merging a Release Please PR creates tag `vX.Y.Z`, a GitHub Release, and publishes `:X.Y.Z`, `:X.Y`, (`:X` for `>=1.0.0`), and `:latest`.
 
 ## 2. Tech Stack & Dependencies
 - **Backend**: Go (`1.27+`), `chi` router, `huma/v2` (OpenAPI 3.1), `modernc.org/sqlite` (WAL mode), `goose/v3` embedded migrations, `coreos/go-oidc/v3`, `rardecode/v2`, `testify`.

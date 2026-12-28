@@ -17,6 +17,22 @@
 - **Authentication & OIDC**: Built-in local auth (Argon2id), OIDC (PKCE + Discovery), and API keys.
 - **Single Binary & Lightweight Docker Image**: Pure Go backend with embedded React UI and SQLite (WAL mode).
 
+## Docker Image
+
+Multi-architecture images (`linux/amd64`, `linux/arm64`) are published to GitHub Container Registry:
+
+```bash
+# Latest stable release
+docker pull ghcr.io/foux/guttarr:latest
+
+# Latest development build from main
+docker pull ghcr.io/foux/guttarr:edge
+```
+
+Available tags:
+- `latest`, `X.Y.Z`, `X.Y` (and `X` from `1.0.0` onward): versioned SemVer releases.
+- `edge`, `sha-<short>`: rolling builds published on every merge to `main`.
+
 ## Development
 
 ### Prerequisites
