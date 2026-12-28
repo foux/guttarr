@@ -57,3 +57,23 @@ func TestLoadInvalidBrowseRoots(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "browse root")
 }
+
+func TestLoadPublicURLValidation(t *testing.T) {
+	t.Setenv("GUTTARR_PUBLIC_URL", "https://guttarr.example.com/")
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	assert.Equal(t, "https://guttarr.example.com", cfg.PublicURL)
+
+	for _, bad := range []string{
+		"ftp://guttarr.example.com",
+		"https://user:pass@guttarr.example.com",
+		"https://guttarr.example.com?a=1",
+		"https:///missing-host",
+	} {
+		t.Setenv("GUTTARR_PUBLIC_URL", bad)
+		_, err := config.Load()
+		require.Error(t, err, bad)
+		assert.Contains(t, err.Error(), "GUTTARR_PUBLIC_URL")
+	}
+}

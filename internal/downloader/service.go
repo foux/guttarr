@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/foux/guttarr/internal/netutil"
 	"github.com/google/uuid"
 )
 
@@ -143,6 +144,11 @@ func (s *Service) CreateClient(ctx context.Context, cfg ClientConfig) (*ClientCo
 	if cfg.Name == "" || cfg.URL == "" {
 		return nil, errors.New("name and URL are required")
 	}
+	validatedURL, valErr := netutil.ValidateHTTPURL(cfg.URL)
+	if valErr != nil {
+		return nil, fmt.Errorf("download client URL: %w", valErr)
+	}
+	cfg.URL = strings.TrimRight(validatedURL, "/")
 	switch cfg.ClientType {
 	case "qbittorrent", "sabnzbd", "nzbget":
 	default:
@@ -216,6 +222,15 @@ func (s *Service) TestClient(ctx context.Context, id string) (string, error) {
 func (s *Service) GrabRelease(ctx context.Context, in GrabInput) (clientName string, err error) {
 	if strings.TrimSpace(in.DownloadURL) == "" {
 		return "", errors.New("download_url is required")
+	}
+	if in.Protocol == "usenet" {
+		if _, valErr := netutil.ValidateHTTPURL(in.DownloadURL); valErr != nil {
+			return "", fmt.Errorf("download_url: %w", valErr)
+		}
+	} else {
+		if valErr := netutil.ValidateDownloadURL(in.DownloadURL); valErr != nil {
+			return "", fmt.Errorf("download_url: %w", valErr)
+		}
 	}
 
 	rows, err := s.db.QueryContext(ctx, `

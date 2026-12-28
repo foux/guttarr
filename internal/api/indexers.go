@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/foux/guttarr/internal/indexer"
+	"github.com/foux/guttarr/internal/netutil"
 )
 
 type ProwlarrConfigOutput struct {
@@ -86,6 +87,9 @@ func (s *Server) registerIndexerRoutes() {
 			return nil, err
 		}
 		cfg, err := s.indexers.UpdateProwlarrConfig(ctx, in.Body.Enabled, in.Body.URL, in.Body.APIKey, in.Body.Categories)
+		if errors.Is(err, netutil.ErrInvalidURL) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to save prowlarr config", err)
 		}

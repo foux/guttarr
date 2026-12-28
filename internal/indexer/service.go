@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -15,10 +16,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/foux/guttarr/internal/netutil"
 	"github.com/foux/guttarr/internal/redact"
 	"github.com/google/uuid"
 )
 
+const maxIndexerBodyBytes = 15 << 20 // 15 MiB max indexer response body
+
+// ErrNotFound indicates an indexer record does not exist.
 var ErrNotFound = errors.New("indexer not found")
 
 // ProwlarrConfig holds connection settings for a Prowlarr instance.
@@ -119,6 +124,13 @@ func (s *Service) UpdateProwlarrConfig(ctx context.Context, enabled bool, rawURL
 	if strings.TrimSpace(rawURL) == "" {
 		rawURL = existing.URL
 	}
+	if strings.TrimSpace(rawURL) != "" {
+		validatedURL, valErr := netutil.ValidateHTTPURL(rawURL)
+		if valErr != nil {
+			return nil, fmt.Errorf("prowlarr URL: %w", valErr)
+		}
+		rawURL = validatedURL
+	}
 	if apiKey == "" {
 		apiKey = existing.APIKey
 	}
@@ -172,7 +184,7 @@ func (s *Service) TestProwlarr(ctx context.Context) (string, error) {
 	var status struct {
 		Version string `json:"version"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&status)
+	_ = json.NewDecoder(io.LimitReader(resp.Body, maxIndexerBodyBytes)).Decode(&status)
 	if status.Version == "" {
 		return "Connected", nil
 	}
@@ -210,7 +222,7 @@ func (s *Service) SyncProwlarrIndexers(ctx context.Context) (int, error) {
 		Enable   bool   `json:"enable"`
 		Protocol string `json:"protocol"` // torrent | usenet
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&remote); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxIndexerBodyBytes)).Decode(&remote); err != nil {
 		return 0, fmt.Errorf("decode prowlarr indexers: %w", err)
 	}
 
@@ -271,6 +283,11 @@ func (s *Service) CreateIndexer(ctx context.Context, name, protocol, rawURL, api
 	if name == "" || rawURL == "" {
 		return nil, errors.New("name and URL are required")
 	}
+	validatedURL, valErr := netutil.ValidateHTTPURL(rawURL)
+	if valErr != nil {
+		return nil, fmt.Errorf("indexer URL: %w", valErr)
+	}
+	rawURL = strings.TrimRight(validatedURL, "/")
 	if protocol != "torznab" && protocol != "newznab" {
 		return nil, errors.New("protocol must be torznab or newznab")
 	}
@@ -652,7 +669,7 @@ func (s *Service) searchProwlarr(ctx context.Context, cfg *ProwlarrConfig, query
 		Leechers    int    `json:"leechers"`
 		PublishDate string `json:"publishDate"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxIndexerBodyBytes)).Decode(&items); err != nil {
 		return nil, err
 	}
 
@@ -734,7 +751,7 @@ func (s *Service) searchTorznab(ctx context.Context, name, proto, rawURL, apiKey
 			} `xml:"item"`
 		} `xml:"channel"`
 	}
-	if err := xml.NewDecoder(resp.Body).Decode(&rss); err != nil {
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, maxIndexerBodyBytes)).Decode(&rss); err != nil {
 		return nil, err
 	}
 

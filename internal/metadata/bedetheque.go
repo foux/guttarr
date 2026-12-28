@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -55,6 +56,8 @@ func NewBedethequeProvider(client *http.Client) *BedethequeProvider {
 func (p *BedethequeProvider) ID() string          { return "bedetheque" }
 func (p *BedethequeProvider) DisplayName() string { return "Bedetheque" }
 
+const maxMetadataBodyBytes = 15 << 20 // 15 MiB max HTML/JSON response
+
 func (p *BedethequeProvider) TestConnection(ctx context.Context, cfg ProviderConfig) (*TestResult, error) {
 	start := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(cfg.BaseURL, "/")+"/bandes_dessinees_A.html", nil)
@@ -68,7 +71,7 @@ func (p *BedethequeProvider) TestConnection(ctx context.Context, cfg ProviderCon
 		return nil, fmt.Errorf("bedetheque request failed: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
 		return nil, &RateLimitError{
@@ -901,7 +904,14 @@ func (p *BedethequeProvider) fetchHTML(ctx context.Context, targetURL string) (*
 		return nil, fmt.Errorf("bedetheque returned HTTP %d", resp.StatusCode)
 	}
 
-	doc, err := html.Parse(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataBodyBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read bedetheque HTML: %w", err)
+	}
+	if len(body) > maxMetadataBodyBytes {
+		return nil, fmt.Errorf("bedetheque response exceeds %d bytes", maxMetadataBodyBytes)
+	}
+	doc, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("parse bedetheque HTML: %w", err)
 	}

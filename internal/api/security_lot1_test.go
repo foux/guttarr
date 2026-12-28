@@ -94,6 +94,7 @@ func TestSecurityLot1RateLimitBodyLimitPasswordChangeAndErrorRedaction(t *testin
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/password",
 		bytes.NewBufferString(`{"current_password":"initial-password-123","new_password":"rotated-password-456"}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(sessCookie2)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -121,6 +122,7 @@ func TestSecurityLot1RateLimitBodyLimitPasswordChangeAndErrorRedaction(t *testin
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/providers/comicvine",
 		bytes.NewBufferString(`{"enabled":true,"base_url":"`+deadURL+`","api_key":"CV_TOP_SECRET_KEY_777"}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(sessCookie2)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -136,6 +138,7 @@ func TestSecurityLot1RateLimitBodyLimitPasswordChangeAndErrorRedaction(t *testin
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/indexers",
 		bytes.NewBufferString(`{"name":"DeadIdx","protocol":"torznab","url":"`+deadURL+`/api","api_key":"TORZ_SECRET_888"}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(sessCookie2)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -144,6 +147,7 @@ func TestSecurityLot1RateLimitBodyLimitPasswordChangeAndErrorRedaction(t *testin
 	// Disable Bedetheque / Prowlarr interference; run preview RSS sync against dead Torznab indexer.
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/automation/rss/preview", bytes.NewBufferString(`{}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(sessCookie2)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -208,6 +212,7 @@ func TestSSERevokedSessionDisconnectAndStreamCap(t *testing.T) {
 	// Logout revokes session -> open SSE stream must close on the next heartbeat tick!
 	logoutReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, ts.URL+"/api/v1/auth/logout", nil)
 	require.NoError(t, err)
+	logoutReq.Header.Set("X-Guttarr-Request", "1")
 	for _, c := range cookies {
 		logoutReq.AddCookie(c)
 	}
@@ -275,6 +280,7 @@ func TestOIDCLinkBoundToInitiatingSession(t *testing.T) {
 	req = httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/v1/auth/oidc/config",
 		bytes.NewBufferString(`{"enabled":true,"display_name":"SSO","issuer_url":"`+idp.URL+`","client_id":"guttarr","scopes":"openid profile","auto_register":false}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(aliceCookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)

@@ -24,6 +24,7 @@ func TestPhase4IndexersAndDownloadClientsAPI(t *testing.T) {
 	// Save Prowlarr config.
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/prowlarr", bytes.NewBufferString(`{"enabled":true,"url":"http://prowlarr:9696","api_key":"secret","categories":"7030,7020"}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -33,6 +34,7 @@ func TestPhase4IndexersAndDownloadClientsAPI(t *testing.T) {
 	// Create qBittorrent download client.
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/download-clients", bytes.NewBufferString(`{"name":"qBittorrent","client_type":"qbittorrent","url":"http://qbittorrent:8080","username":"admin","password":"secret","category":"guttarr","priority":1,"enabled":true}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/foux/guttarr/internal/auth"
+	"github.com/foux/guttarr/internal/netutil"
 )
 
 const (
@@ -420,6 +421,9 @@ func (s *Server) registerAuthRoutes() {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
+		if in.Body.Enabled && s.publicURL == "" {
+			return nil, huma.Error400BadRequest("GUTTARR_PUBLIC_URL must be configured before enabling OIDC")
+		}
 		err := s.auth.UpdateOIDCConfig(ctx, auth.OIDCConfig{
 			Enabled:      in.Body.Enabled,
 			DisplayName:  in.Body.DisplayName,
@@ -430,6 +434,9 @@ func (s *Server) registerAuthRoutes() {
 			AdminGroup:   in.Body.AdminGroup,
 			AutoRegister: in.Body.AutoRegister,
 		})
+		if errors.Is(err, netutil.ErrInvalidURL) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to save oidc config", err)
 		}
@@ -521,6 +528,14 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	redirectURI := s.redirectURIForRequest(r)
+	if redirectURI == "" {
+		target := "/?oidc_error=" + url.QueryEscape("GUTTARR_PUBLIC_URL must be configured to use OIDC")
+		if isLinkMode {
+			target = "/settings/auth?oidc_error=" + url.QueryEscape("GUTTARR_PUBLIC_URL must be configured to use OIDC")
+		}
+		http.Redirect(w, r, target, http.StatusFound)
+		return
+	}
 	authURL, state, verifier, nonce, err := s.auth.BeginOIDCAuth(r.Context(), redirectURI)
 	if err != nil {
 		target := "/?oidc_error=" + url.QueryEscape(err.Error())
@@ -565,6 +580,12 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/?oidc_error="+url.QueryEscape(msg), http.StatusFound)
 	}
 
+	redirectURI := s.redirectURIForRequest(r)
+	if redirectURI == "" {
+		errRedirect("GUTTARR_PUBLIC_URL must be configured to use OIDC")
+		return
+	}
+
 	stateCookie, err1 := r.Cookie(oidcStateCookieName)
 	verifierCookie, err2 := r.Cookie(oidcVerifierCookieName)
 	nonceCookie, err3 := r.Cookie(oidcNonceCookieName)
@@ -602,7 +623,6 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectURI := s.redirectURIForRequest(r)
 	_, sessionToken, err := s.auth.CompleteOIDCAuth(
 		r.Context(),
 		redirectURI,

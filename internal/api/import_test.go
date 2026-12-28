@@ -93,6 +93,7 @@ func TestEnrichedQueueAndManualImportAPI(t *testing.T) {
 		req, reqErr := http.NewRequestWithContext(ctx, method, ts.URL+path, r)
 		require.NoError(t, reqErr)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Guttarr-Request", "1")
 		for _, c := range cookies {
 			req.AddCookie(c)
 		}
@@ -234,6 +235,7 @@ func TestManualImportFromArbitraryFolderWithBrowseRoots(t *testing.T) {
 		req, reqErr := http.NewRequestWithContext(ctx, method, ts.URL+path, bytes.NewReader(b))
 		require.NoError(t, reqErr)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Guttarr-Request", "1")
 		for _, c := range cookies {
 			req.AddCookie(c)
 		}

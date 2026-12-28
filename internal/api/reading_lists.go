@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -131,9 +131,33 @@ func (s *Server) registerReadingListRoutes() {
 			http.Error(w, "failed to encode cbl", http.StatusInternalServerError)
 			return
 		}
-		safeName := strings.ReplaceAll(strings.TrimSpace(detail.Name), " ", "_")
+		safeName := sanitizeCBLFilename(detail.Name)
+		disposition := mime.FormatMediaType("attachment", map[string]string{"filename": safeName + ".cbl"})
+		if disposition == "" {
+			disposition = `attachment; filename="reading_list.cbl"`
+		}
 		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.cbl"`, safeName))
+		w.Header().Set("Content-Disposition", disposition)
 		_, _ = w.Write(xmlBytes)
 	})
+}
+
+func sanitizeCBLFilename(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range strings.TrimSpace(name) {
+		switch {
+		case r < 0x20 || r == 0x7f:
+			continue
+		case r == ' ' || r == '/' || r == '\\' || r == '"' || r == '\'' || r == ':' || r == '*' || r == '?' || r == '<' || r == '>' || r == '|':
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	cleaned := strings.Trim(b.String(), "._ ")
+	if cleaned == "" {
+		return "reading_list"
+	}
+	return cleaned
 }

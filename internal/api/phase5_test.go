@@ -44,6 +44,7 @@ func TestPhase5CalendarAutomationAndNotificationsAPI(t *testing.T) {
 		req, err := http.NewRequestWithContext(ctx, method, ts.URL+path, r)
 		require.NoError(t, err)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Guttarr-Request", "1")
 		for _, c := range cookies {
 			req.AddCookie(c)
 		}

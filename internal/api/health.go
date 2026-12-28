@@ -12,7 +12,7 @@ type HealthOutput struct {
 	Body struct {
 		Status   string `json:"status" example:"ok" doc:"Overall service status"`
 		Database string `json:"database" example:"ok" doc:"SQLite database connectivity status"`
-		Version  string `json:"version" example:"0.1.0" doc:"Running Guttarr version"`
+		Version  string `json:"version,omitempty" example:"0.1.0" doc:"Running Guttarr version (authenticated only)"`
 	}
 }
 
@@ -27,7 +27,9 @@ func (s *Server) registerHealthRoutes() {
 		resp := &HealthOutput{}
 		resp.Body.Status = "ok"
 		resp.Body.Database = "ok"
-		resp.Body.Version = s.version
+		if userFromContext(ctx) != nil {
+			resp.Body.Version = s.version
+		}
 
 		if s.db != nil {
 			if err := s.db.PingContext(ctx); err != nil {

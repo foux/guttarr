@@ -75,6 +75,7 @@ func TestPhase2ProvidersAndLibraryFlow(t *testing.T) {
 	rfBody, _ := json.Marshal(map[string]string{"name": "BDs", "path": rootDir, "media_type": "bd"})
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/root-folders", bytes.NewReader(rfBody))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -102,6 +103,7 @@ func TestPhase2ProvidersAndLibraryFlow(t *testing.T) {
 	})
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/series", bytes.NewReader(addBody))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -121,6 +123,7 @@ func TestPhase2ProvidersAndLibraryFlow(t *testing.T) {
 	// Toggle issue monitoring.
 	req = httptest.NewRequest(http.MethodPatch, "/api/v1/issues/"+detail.Issues[1].ID, bytes.NewBufferString(`{"monitored":false}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -129,6 +132,7 @@ func TestPhase2ProvidersAndLibraryFlow(t *testing.T) {
 
 	// Trigger library scan.
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/library/scan", nil)
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)

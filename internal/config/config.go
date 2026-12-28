@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/foux/guttarr/internal/netutil"
 )
 
 // Config holds the runtime configuration for Guttarr.
@@ -31,6 +33,14 @@ func Load() (Config, error) {
 	case "debug", "info", "warn", "error":
 	default:
 		return Config{}, fmt.Errorf("invalid log level %q: must be one of debug, info, warn, error", cfg.LogLevel)
+	}
+
+	if cfg.PublicURL != "" {
+		validatedPublic, err := netutil.ValidatePublicURL(cfg.PublicURL)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid GUTTARR_PUBLIC_URL %q: %w", cfg.PublicURL, err)
+		}
+		cfg.PublicURL = validatedPublic
 	}
 
 	if rawRoots := strings.TrimSpace(os.Getenv("GUTTARR_BROWSE_ROOTS")); rawRoots != "" {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/foux/guttarr/internal/netutil"
 	"github.com/foux/guttarr/internal/redact"
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
@@ -89,6 +90,15 @@ func (s *Service) UpdateOIDCConfig(ctx context.Context, cfg OIDCConfig) error {
 		cfg.Scopes = "openid profile email groups"
 	}
 
+	cfg.IssuerURL = strings.TrimSpace(cfg.IssuerURL)
+	if cfg.IssuerURL != "" {
+		validatedIssuer, err := netutil.ValidateHTTPURL(cfg.IssuerURL)
+		if err != nil {
+			return fmt.Errorf("issuer URL: %w", err)
+		}
+		cfg.IssuerURL = validatedIssuer
+	}
+
 	if cfg.ClientSecret == "" {
 		var existingSecret string
 		_ = s.db.QueryRowContext(ctx, "SELECT client_secret FROM oidc_config WHERE id = 1").Scan(&existingSecret)
@@ -125,6 +135,11 @@ func (s *Service) TestOIDCDiscovery(ctx context.Context, issuerURL string) (*Dis
 	if issuerURL == "" {
 		return nil, errors.New("issuer URL is required")
 	}
+	validatedIssuer, err := netutil.ValidateHTTPURL(issuerURL)
+	if err != nil {
+		return nil, fmt.Errorf("issuer URL: %w", err)
+	}
+	issuerURL = validatedIssuer
 
 	provider, err := oidc.NewProvider(ctx, issuerURL)
 	if err != nil {
@@ -148,6 +163,12 @@ func (s *Service) BeginOIDCAuth(ctx context.Context, redirectURI string) (authUR
 	if !cfg.Enabled || cfg.IssuerURL == "" || cfg.ClientID == "" {
 		return "", "", "", "", errors.New("oidc is not enabled or configured")
 	}
+
+	validatedIssuer, err := netutil.ValidateHTTPURL(cfg.IssuerURL)
+	if err != nil {
+		return "", "", "", "", fmt.Errorf("issuer URL: %w", err)
+	}
+	cfg.IssuerURL = validatedIssuer
 
 	provider, err := oidc.NewProvider(ctx, cfg.IssuerURL)
 	if err != nil {
@@ -184,6 +205,12 @@ func (s *Service) CompleteOIDCAuth(ctx context.Context, redirectURI, code, verif
 	if !cfg.Enabled || cfg.IssuerURL == "" || cfg.ClientID == "" {
 		return nil, "", errors.New("oidc is not enabled or configured")
 	}
+
+	validatedIssuer, err := netutil.ValidateHTTPURL(cfg.IssuerURL)
+	if err != nil {
+		return nil, "", fmt.Errorf("issuer URL: %w", err)
+	}
+	cfg.IssuerURL = validatedIssuer
 
 	provider, err := oidc.NewProvider(ctx, cfg.IssuerURL)
 	if err != nil {

@@ -8,15 +8,174 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/foux/guttarr/internal/netutil"
 	"github.com/foux/guttarr/internal/redact"
 )
+
+const (
+	maxTorrentBytes          = 10 << 20 // 10 MiB max .torrent payload
+	maxSmallControlRespBytes = 1 << 20  // 1 MiB max plain control response
+	maxJSONRespBytes         = 15 << 20 // 15 MiB max JSON API response
+	maxBencodeDepth          = 64
+)
+
+var lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+func classifyHost(ctx context.Context, host string) (anyNonPublic bool, anyLinkLocal bool, err error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return true, false, errors.New("empty host")
+	}
+	if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
+		return netutil.IsNonPublicIP(addr), netutil.IsLinkLocalIP(addr), nil
+	}
+	addrs, lookupErr := lookupIPAddr(ctx, host)
+	if lookupErr != nil || len(addrs) == 0 {
+		if lookupErr == nil {
+			lookupErr = errors.New("host resolved to no IP addresses")
+		}
+		return true, false, lookupErr
+	}
+	for _, a := range addrs {
+		ip, ok := netip.AddrFromSlice(a.IP)
+		if !ok {
+			anyNonPublic = true
+			continue
+		}
+		if netutil.IsLinkLocalIP(ip) {
+			anyLinkLocal = true
+		}
+		if netutil.IsNonPublicIP(ip) {
+			anyNonPublic = true
+		}
+	}
+	return anyNonPublic, anyLinkLocal, nil
+}
+
+// isValidBencodeTorrent validates that data is a complete bencode dictionary
+// containing a top-level "info" key with bounded nesting depth and no trailing bytes.
+func isValidBencodeTorrent(data []byte) bool {
+	if len(data) < 2 || data[0] != 'd' {
+		return false
+	}
+	pos, hasInfo, ok := parseBencodeDict(data, 0, 0, true)
+	return ok && hasInfo && pos == len(data)
+}
+
+func parseBencodeValue(data []byte, pos, depth int) (int, bool) {
+	if depth > maxBencodeDepth || pos >= len(data) {
+		return 0, false
+	}
+	switch data[pos] {
+	case 'i':
+		return parseBencodeInt(data, pos)
+	case 'l':
+		pos++
+		for pos < len(data) && data[pos] != 'e' {
+			var ok bool
+			pos, ok = parseBencodeValue(data, pos, depth+1)
+			if !ok {
+				return 0, false
+			}
+		}
+		if pos >= len(data) || data[pos] != 'e' {
+			return 0, false
+		}
+		return pos + 1, true
+	case 'd':
+		next, _, ok := parseBencodeDict(data, pos, depth+1, false)
+		return next, ok
+	default:
+		if data[pos] >= '0' && data[pos] <= '9' {
+			_, next, ok := parseBencodeString(data, pos)
+			return next, ok
+		}
+		return 0, false
+	}
+}
+
+func parseBencodeDict(data []byte, pos, depth int, checkInfo bool) (int, bool, bool) {
+	if depth > maxBencodeDepth || pos >= len(data) || data[pos] != 'd' {
+		return 0, false, false
+	}
+	pos++
+	hasInfo := false
+	for pos < len(data) && data[pos] != 'e' {
+		key, next, ok := parseBencodeString(data, pos)
+		if !ok {
+			return 0, false, false
+		}
+		if checkInfo && string(key) == "info" {
+			hasInfo = true
+		}
+		pos, ok = parseBencodeValue(data, next, depth+1)
+		if !ok {
+			return 0, false, false
+		}
+	}
+	if pos >= len(data) || data[pos] != 'e' {
+		return 0, false, false
+	}
+	return pos + 1, hasInfo, true
+}
+
+func parseBencodeInt(data []byte, pos int) (int, bool) {
+	if pos >= len(data) || data[pos] != 'i' {
+		return 0, false
+	}
+	pos++
+	start := pos
+	if pos < len(data) && data[pos] == '-' {
+		pos++
+		if pos >= len(data) || data[pos] == '0' {
+			return 0, false
+		}
+	}
+	digits := pos
+	for pos < len(data) && data[pos] >= '0' && data[pos] <= '9' {
+		pos++
+	}
+	if pos == digits || pos >= len(data) || data[pos] != 'e' {
+		return 0, false
+	}
+	if data[start] == '0' && pos-start > 1 {
+		return 0, false
+	}
+	return pos + 1, true
+}
+
+func parseBencodeString(data []byte, pos int) ([]byte, int, bool) {
+	start := pos
+	for pos < len(data) && data[pos] >= '0' && data[pos] <= '9' {
+		pos++
+	}
+	if pos == start || pos >= len(data) || data[pos] != ':' {
+		return nil, 0, false
+	}
+	if data[start] == '0' && pos-start > 1 {
+		return nil, 0, false
+	}
+	length, err := strconv.Atoi(string(data[start:pos]))
+	if err != nil || length < 0 {
+		return nil, 0, false
+	}
+	pos++
+	if length > len(data)-pos {
+		return nil, 0, false
+	}
+	return data[pos : pos+length], pos + length, true
+}
 
 // ClientConfig represents a configured download client.
 type ClientConfig struct {
@@ -86,7 +245,7 @@ func qbitLogin(ctx context.Context, client *http.Client, cfg ClientConfig) error
 		return fmt.Errorf("qbittorrent login failed: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxSmallControlRespBytes))
 	if resp.StatusCode >= 400 || strings.Contains(strings.ToLower(string(body)), "fails") {
 		return errors.New("qbittorrent authentication failed")
 	}
@@ -110,7 +269,7 @@ func testQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig) (
 	if resp.StatusCode >= 400 {
 		return "", fmt.Errorf("qbittorrent returned HTTP %d", resp.StatusCode)
 	}
-	ver, _ := io.ReadAll(resp.Body)
+	ver, _ := io.ReadAll(io.LimitReader(resp.Body, maxSmallControlRespBytes))
 	return "qBittorrent " + strings.TrimSpace(string(ver)), nil
 }
 
@@ -178,7 +337,7 @@ func addQBittorrentURL(ctx context.Context, c *http.Client, cfg ClientConfig, do
 		return 0, redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxSmallControlRespBytes))
 	if resp.StatusCode >= 400 || strings.Contains(strings.ToLower(string(respBody)), "fails") {
 		return resp.StatusCode, fmt.Errorf("qbittorrent add failed: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
@@ -186,18 +345,47 @@ func addQBittorrentURL(ctx context.Context, c *http.Client, cfg ClientConfig, do
 }
 
 func fetchTorrentOrMagnet(ctx context.Context, base *http.Client, rawURL string) (torrentBytes []byte, magnetURI string, err error) {
+	validatedURL, err := netutil.ValidateHTTPURL(rawURL)
+	if err != nil {
+		return nil, "", err
+	}
+	parsedStart, err := url.Parse(validatedURL)
+	if err != nil {
+		return nil, "", err
+	}
+
+	initNonPublic, initLinkLocal, initErr := classifyHost(ctx, parsedStart.Hostname())
+	if initLinkLocal {
+		return nil, "", errors.New("blocked request to link-local address")
+	}
+	sawPublicHop := initErr == nil && !initNonPublic
+
 	noMagnetClient := *base
 	noMagnetClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if strings.HasPrefix(strings.ToLower(req.URL.Scheme), "magnet") {
+		scheme := strings.ToLower(req.URL.Scheme)
+		if scheme == "magnet" {
 			return http.ErrUseLastResponse
+		}
+		if scheme != "http" && scheme != "https" {
+			return errors.New("blocked redirect to unsupported scheme")
 		}
 		if len(via) >= 10 {
 			return errors.New("too many redirects")
 		}
+		anyNonPublic, anyLinkLocal, clsErr := classifyHost(req.Context(), req.URL.Hostname())
+		if anyLinkLocal {
+			return errors.New("blocked redirect to link-local address")
+		}
+		if sawPublicHop && (clsErr != nil || anyNonPublic) {
+			return errors.New("blocked redirect from external origin to private or local address")
+		}
+		if clsErr == nil && !anyNonPublic {
+			sawPublicHop = true
+		}
 		return nil
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, validatedURL, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -212,13 +400,20 @@ func fetchTorrentOrMagnet(ctx context.Context, base *http.Client, rawURL string)
 		if strings.HasPrefix(strings.ToLower(loc), "magnet:") {
 			return nil, loc, nil
 		}
+		return nil, "", fmt.Errorf("indexer download returned unexpected redirect HTTP %d", resp.StatusCode)
 	}
 	if resp.StatusCode >= 400 {
 		return nil, "", fmt.Errorf("indexer download returned HTTP %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxTorrentBytes+1))
 	if err != nil {
 		return nil, "", err
+	}
+	if len(data) > maxTorrentBytes {
+		return nil, "", errors.New("torrent payload exceeds maximum allowed size")
+	}
+	if !isValidBencodeTorrent(data) {
+		return nil, "", errors.New("downloaded payload is not a valid torrent file")
 	}
 	return data, "", nil
 }
@@ -252,7 +447,7 @@ func uploadTorrentBytesToQBit(ctx context.Context, client *http.Client, cfg Clie
 		return 0, redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxSmallControlRespBytes))
 	if resp.StatusCode >= 400 || strings.Contains(strings.ToLower(string(respBody)), "fails") {
 		return resp.StatusCode, fmt.Errorf("qbittorrent multipart add failed: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
@@ -323,7 +518,7 @@ func fetchQBittorrentQueue(ctx context.Context, c *http.Client, cfg ClientConfig
 		Category    string  `json:"category"`
 		AddedOn     int64   `json:"added_on"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&torrents); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONRespBytes)).Decode(&torrents); err != nil {
 		return nil, resp.StatusCode, err
 	}
 
@@ -373,7 +568,7 @@ func testSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig) (st
 		Version string `json:"version"`
 		Error   string `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONRespBytes)).Decode(&payload); err != nil {
 		return "", err
 	}
 	if payload.Error != "" {
@@ -398,7 +593,7 @@ func addSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig, down
 		Status bool   `json:"status"`
 		Error  string `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONRespBytes)).Decode(&payload); err != nil {
 		return err
 	}
 	if !payload.Status {
@@ -431,7 +626,7 @@ func queueSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig) ([
 			} `json:"slots"`
 		} `json:"queue"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONRespBytes)).Decode(&payload); err != nil {
 		return nil, err
 	}
 
@@ -487,7 +682,7 @@ func callNZBGet(ctx context.Context, client *http.Client, cfg ClientConfig, meth
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONRespBytes)).Decode(&envelope); err != nil {
 		return err
 	}
 	if envelope.Error != nil {
