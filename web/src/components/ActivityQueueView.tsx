@@ -86,7 +86,10 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
   const [sortKey, setSortKey] = useState<QueueSortKey>('status');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [runningAutoImport, setRunningAutoImport] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    tone: 'success' | 'info' | 'error';
+    message: string;
+  } | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
@@ -117,10 +120,18 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
         }
         return [job, ...prev].slice(0, 25);
       });
+      if (job.kind === 'import_completed' && job.status !== 'running') {
+        void loadData();
+      }
     };
     window.addEventListener('guttarr:job-update', onJobUpdate);
     return () => window.removeEventListener('guttarr:job-update', onJobUpdate);
-  }, []);
+  }, [loadData]);
+
+  const activeAutoImportJob = useMemo(
+    () => jobs.find((j) => j.kind === 'import_completed' && j.status === 'running'),
+    [jobs],
+  );
 
   const importedCount = useMemo(
     () => items.filter((it) => it.import_state === 'imported').length,
@@ -177,10 +188,22 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
     setFeedback(null);
     try {
       const task = await api.runTaskNow('import_completed');
-      setFeedback(`Auto-Import finished: ${task.last_message || task.last_status}`);
+      setFeedback({
+        tone: 'success',
+        message: `Auto-Import finished: ${task.last_message || task.last_status}`,
+      });
       await loadData();
     } catch (err) {
-      setFeedback(err instanceof Error ? `Auto-Import failed: ${err.message}` : 'Auto-Import failed');
+      const raw = err instanceof Error ? err.message : 'Auto-Import failed';
+      if (raw.toLowerCase().includes('already running')) {
+        setFeedback({
+          tone: 'info',
+          message:
+            'An auto-import job is already running in the background (converting/importing completed files). Check "Bulk & Background Jobs" below for live progress.',
+        });
+      } else {
+        setFeedback({ tone: 'error', message: `Auto-Import failed: ${raw}` });
+      }
     } finally {
       setRunningAutoImport(false);
     }
@@ -216,11 +239,15 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
           {isAdmin && (
             <button
               type="button"
-              disabled={runningAutoImport}
+              disabled={runningAutoImport || Boolean(activeAutoImportJob)}
               onClick={() => void handleRunAutoImport()}
-              className="cursor-pointer rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+              className="cursor-pointer rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {runningAutoImport ? 'Importing…' : '⚡ Run Auto-Import'}
+              {activeAutoImportJob
+                ? `⏳ Importing (${activeAutoImportJob.current}/${activeAutoImportJob.total})…`
+                : runningAutoImport
+                  ? 'Importing…'
+                  : '⚡ Run Auto-Import'}
             </button>
           )}
           <button
@@ -251,12 +278,20 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
       </form>
 
       {feedback && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
-          <span>{feedback}</span>
+        <div
+          className={`flex items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs ${
+            feedback.tone === 'error'
+              ? 'border-red-500/35 bg-red-500/10 text-red-200'
+              : feedback.tone === 'info'
+                ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+          }`}
+        >
+          <span>{feedback.message}</span>
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="cursor-pointer text-emerald-300/70 hover:text-emerald-200"
+            className="cursor-pointer opacity-70 hover:opacity-100"
           >
             ✕
           </button>
@@ -375,10 +410,10 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
                     >
                       <td className="px-4 py-2.5">
                         <div className="break-words font-mono text-zinc-100">{it.title}</div>
-                        {(it.import_detail || (it.file_count && it.file_count > 1)) && (
+                        {(it.import_detail || (it.file_count ?? 0) > 1) && (
                           <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
                             {it.import_detail && <span>{it.import_detail}</span>}
-                            {it.file_count && it.file_count > 1 && (
+                            {(it.file_count ?? 0) > 1 && (
                               <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
                                 {it.file_count} files
                               </span>
@@ -527,7 +562,7 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
           item={manualImportItem}
           onClose={() => setManualImportItem(null)}
           onImported={(msg) => {
-            setFeedback(msg);
+            setFeedback({ tone: 'success', message: msg });
             void loadData();
           }}
         />

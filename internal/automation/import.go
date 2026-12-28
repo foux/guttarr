@@ -749,52 +749,94 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	imported := 0
+	type importWorkItem struct {
+		torrentTitle string
+		cand         ImportFileCandidate
+	}
+	var work []importWorkItem
 	skipped := 0
-	failed := 0
-	var lastErr string
 
 	for _, item := range queue {
 		if item.Status != "completed" || strings.TrimSpace(item.SavePath) == "" {
 			continue
 		}
-
 		insp, err := s.InspectDownload(ctx, item.ClientID, item.Title, item.SavePath)
 		if err != nil || len(insp.Files) == 0 {
 			continue
 		}
-
-		itemImported := 0
 		for _, cand := range insp.Files {
-			if cand.AltFormatSkipped {
-				continue
-			}
-			if cand.SeriesID == "" || cand.IssueID == "" {
+			if cand.AltFormatSkipped || cand.SeriesID == "" || cand.IssueID == "" {
 				continue
 			}
 			if cand.AlreadyOnDisk {
 				skipped++
 				continue
 			}
-			if err := s.importSingleFile(ctx, settings, cand.SeriesID, cand.IssueID, cand.Path); err != nil {
-				slog.Warn("auto-import failed", "title", item.Title, "file", cand.RelativeName, "error", err)
-				failed++
-				lastErr = err.Error()
-				continue
+			work = append(work, importWorkItem{torrentTitle: item.Title, cand: cand})
+		}
+	}
+
+	if len(work) == 0 {
+		return "0 imported", nil
+	}
+
+	jobCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var jobID string
+	if s.jobs != nil {
+		jobID = s.jobs.StartCancellable("import_completed", "Auto-Import Completed Downloads", len(work), cancel)
+	}
+
+	imported := 0
+	failed := 0
+	var errMsgs []string
+	importedByTorrent := make(map[string]int)
+
+	for idx, w := range work {
+		if jobCtx.Err() != nil {
+			if jobID != "" {
+				s.jobs.FinishWithStats(jobID, "cancelled",
+					fmt.Sprintf("Cancelled after %d/%d file(s)", imported, len(work)),
+					imported, skipped, errMsgs)
 			}
-			s.markHistoryImported(ctx, cand.SeriesID, cand.IssueID, item.Title)
-			imported++
-			itemImported++
+			return fmt.Sprintf("%d imported (cancelled)", imported), nil
 		}
 
-		if itemImported > 0 && s.notifier != nil {
-			msg := fmt.Sprintf("%s imported into library (%d file(s)).", item.Title, itemImported)
+		if jobID != "" {
+			s.jobs.AdvanceStats(jobID, idx, imported, skipped, failed,
+				fmt.Sprintf("Importing %s…", w.cand.RelativeName))
+		}
+
+		if err := s.importSingleFile(jobCtx, settings, w.cand.SeriesID, w.cand.IssueID, w.cand.Path); err != nil {
+			slog.Warn("auto-import failed", "title", w.torrentTitle, "file", w.cand.RelativeName, "error", err)
+			failed++
+			errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", w.cand.RelativeName, err))
+			continue
+		}
+		s.markHistoryImported(jobCtx, w.cand.SeriesID, w.cand.IssueID, w.torrentTitle)
+		imported++
+		importedByTorrent[w.torrentTitle]++
+	}
+
+	for torrentTitle, count := range importedByTorrent {
+		if count > 0 && s.notifier != nil {
+			msg := fmt.Sprintf("%s imported into library (%d file(s)).", torrentTitle, count)
 			_ = s.notifier.Dispatch(ctx, notify.EventImport, "Imported Release", msg)
 		}
 	}
 
+	summary := fmt.Sprintf("%d imported", imported)
 	if failed > 0 {
-		return fmt.Sprintf("%d imported, %d failed (%s)", imported, failed, lastErr), nil
+		summary = fmt.Sprintf("%d imported, %d failed (%s)", imported, failed, errMsgs[len(errMsgs)-1])
 	}
-	return fmt.Sprintf("%d imported", imported), nil
+	if jobID != "" {
+		finalStatus := "completed"
+		if failed > 0 && imported == 0 {
+			finalStatus = "failed"
+		}
+		s.jobs.FinishWithStats(jobID, finalStatus, summary, imported, skipped, errMsgs)
+	}
+
+	return summary, nil
 }

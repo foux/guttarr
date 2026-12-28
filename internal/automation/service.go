@@ -17,6 +17,7 @@ import (
 	"github.com/foux/guttarr/internal/downloader"
 	"github.com/foux/guttarr/internal/files"
 	"github.com/foux/guttarr/internal/indexer"
+	"github.com/foux/guttarr/internal/jobs"
 	"github.com/foux/guttarr/internal/library"
 	"github.com/foux/guttarr/internal/notify"
 	"github.com/google/uuid"
@@ -68,6 +69,7 @@ type Service struct {
 	indexers    *indexer.Service
 	downloaders *downloader.Service
 	notifier    *notify.Service
+	jobs        *jobs.Tracker
 
 	mu      sync.Mutex
 	running map[string]bool
@@ -81,7 +83,12 @@ func NewService(
 	idxSvc *indexer.Service,
 	dlSvc *downloader.Service,
 	notSvc *notify.Service,
+	tracker ...*jobs.Tracker,
 ) *Service {
+	var jt *jobs.Tracker
+	if len(tracker) > 0 {
+		jt = tracker[0]
+	}
 	return &Service{
 		db:          db,
 		library:     lib,
@@ -89,6 +96,7 @@ func NewService(
 		indexers:    idxSvc,
 		downloaders: dlSvc,
 		notifier:    notSvc,
+		jobs:        jt,
 		running:     make(map[string]bool),
 	}
 }
@@ -121,12 +129,21 @@ func (s *Service) tickDueTasks(ctx context.Context) {
 		if t.LastRunAt != nil && now.Sub(*t.LastRunAt) < time.Duration(t.IntervalMinutes)*time.Minute {
 			continue
 		}
+		if s.isTaskRunning(t.ID) {
+			continue
+		}
 		go func(taskID string) {
 			if _, err := s.RunTaskNow(ctx, taskID); err != nil {
 				slog.Warn("scheduled task failed", "task", taskID, "error", err)
 			}
 		}(t.ID)
 	}
+}
+
+func (s *Service) isTaskRunning(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running[id]
 }
 
 // ListCalendar returns issues with release dates between startDate and endDate (YYYY-MM-DD inclusive).
