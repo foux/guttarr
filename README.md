@@ -33,6 +33,18 @@ Available tags:
 - `latest`, `X.Y.Z`, `X.Y` (and `X` from `1.0.0` onward): versioned SemVer releases.
 - `edge`, `sha-<short>`: rolling builds published on every merge to `main`.
 
+### Upgrading Existing Volumes to Non-Root (UID 1000)
+
+The container now runs as non-root `USER 1000:1000` by default. If upgrading from an older root-owned `/config` volume, update ownership once before starting the new container:
+
+```bash
+# Host bind mount
+chown -R 1000:1000 /path/to/guttarr/config
+
+# Named Docker volume
+docker run --rm --user 0:0 -v guttarr_config:/config alpine:3.25 chown -R 1000:1000 /config
+```
+
 ## Configuration
 
 Guttarr is configured via environment variables:

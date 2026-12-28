@@ -155,6 +155,23 @@ func readKeyFile(path string) ([]byte, error) {
 	return ParseKey(string(raw))
 }
 
+func ensureSecureKeyPermissions(path string) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("stat key file: %w", err)
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("%w: key file must be a regular file", ErrInvalidKey)
+	}
+	if st.Mode().Perm()&0o077 == 0 {
+		return nil
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("%w: master key permissions must not be accessible to group or others", ErrInvalidKey)
+	}
+	return nil
+}
+
 func loadOrBootstrapMasterKey(dataDir string) ([]byte, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		dataDir = "./data"
@@ -165,7 +182,9 @@ func loadOrBootstrapMasterKey(dataDir string) ([]byte, error) {
 	keyPath := filepath.Join(dataDir, "master.key")
 
 	if _, err := os.Stat(keyPath); err == nil {
-		_ = os.Chmod(keyPath, 0o600)
+		if permErr := ensureSecureKeyPermissions(keyPath); permErr != nil {
+			return nil, fmt.Errorf("master.key: %w", permErr)
+		}
 		key, readErr := readKeyFile(keyPath)
 		if readErr != nil {
 			return nil, fmt.Errorf("master.key: %w", readErr)
@@ -183,7 +202,9 @@ func loadOrBootstrapMasterKey(dataDir string) ([]byte, error) {
 
 	f, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {
-		_ = os.Chmod(keyPath, 0o600)
+		if permErr := ensureSecureKeyPermissions(keyPath); permErr != nil {
+			return nil, fmt.Errorf("master.key: %w", permErr)
+		}
 		existing, readErr := readKeyFile(keyPath)
 		if readErr != nil {
 			return nil, fmt.Errorf("master.key: %w", readErr)
@@ -205,7 +226,9 @@ func loadOrBootstrapMasterKey(dataDir string) ([]byte, error) {
 	if err := f.Close(); err != nil {
 		return nil, fmt.Errorf("close master.key: %w", err)
 	}
-	_ = os.Chmod(keyPath, 0o600)
+	if permErr := ensureSecureKeyPermissions(keyPath); permErr != nil {
+		return nil, fmt.Errorf("master.key: %w", permErr)
+	}
 	return key, nil
 }
 
@@ -224,12 +247,27 @@ func (b *Box) Encrypt(plaintext string) (string, error) {
 	return Prefix + base64.StdEncoding.EncodeToString(sealed), nil
 }
 
-// Decrypt decrypts an enc:v1: ciphertext using the primary or fallback keys.
-// Empty strings and legacy plaintext values without the enc:v1: prefix pass through unchanged.
-// Nil Box is a no-op.
-func (b *Box) Decrypt(stored string) (string, error) {
-	if b == nil || stored == "" || !strings.HasPrefix(stored, Prefix) {
+// LooksLikeCiphertext reports whether stored matches the structural shape of an enc:v1:
+// AES-256-GCM ciphertext (prefix, valid base64, and minimum nonce + tag length).
+func (b *Box) LooksLikeCiphertext(stored string) bool {
+	if b == nil || !strings.HasPrefix(stored, Prefix) {
+		return false
+	}
+	blob, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, Prefix))
+	if err != nil {
+		return false
+	}
+	return len(blob) >= b.primary.NonceSize()+b.primary.Overhead()
+}
+
+// DecryptStrict requires stored to be a valid authenticated enc:v1: ciphertext decryptable
+// by the primary or fallback keys. Plaintext and corrupted values fail closed with ErrDecryptFailed.
+func (b *Box) DecryptStrict(stored string) (string, error) {
+	if b == nil || stored == "" {
 		return stored, nil
+	}
+	if !strings.HasPrefix(stored, Prefix) {
+		return "", fmt.Errorf("%w: missing ciphertext prefix", ErrDecryptFailed)
 	}
 	blob, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, Prefix))
 	if err != nil {
@@ -244,6 +282,16 @@ func (b *Box) Decrypt(stored string) (string, error) {
 		}
 	}
 	return "", ErrDecryptFailed
+}
+
+// Decrypt decrypts an enc:v1: ciphertext using the primary or fallback keys.
+// Empty strings and legacy plaintext values without the enc:v1: prefix pass through unchanged.
+// Nil Box is a no-op.
+func (b *Box) Decrypt(stored string) (string, error) {
+	if b == nil || stored == "" || !strings.HasPrefix(stored, Prefix) {
+		return stored, nil
+	}
+	return b.DecryptStrict(stored)
 }
 
 // NeedsReencrypt reports whether stored should be encrypted under the primary key:

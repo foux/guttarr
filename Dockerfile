@@ -34,5 +34,5 @@ USER 1000:1000
 VOLUME ["/config"]
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=5 \
-    CMD sh -c 'wget -qO- "http://127.0.0.1:${GUTTARR_ADDR##*:}/api/v1/health" >/dev/null || exit 1'
+    CMD sh -c 'h="${GUTTARR_ADDR%:*}"; p="${GUTTARR_ADDR##*:}"; case "$h" in ""|"0.0.0.0"|"[::]"|"::") h="127.0.0.1" ;; esac; wget -qO- "http://${h}:${p}/api/v1/health" >/dev/null || exit 1'
 ENTRYPOINT ["/usr/local/bin/guttarr"]

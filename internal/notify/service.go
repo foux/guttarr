@@ -375,13 +375,13 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, in Channel) (*Ch
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE notification_channels
 		SET name = ?, provider = ?,
-		    url = ?,
+		    url = CASE WHEN ? = 1 THEN url ELSE ? END,
 		    token = CASE WHEN ? = '' THEN token ELSE ? END,
 		    username = ?, avatar_url = ?, cover_style = ?,
 		    on_grab = ?, on_import = ?, on_new_issue = ?, on_error = ?, enabled = ?
 		WHERE id = ?`,
 		in.Name, in.Provider,
-		encURL,
+		boolToInt(preserveURL), encURL,
 		in.Token, encToken,
 		in.Username, in.AvatarURL, in.CoverStyle,
 		boolToInt(in.OnGrab), boolToInt(in.OnImport), boolToInt(in.OnNewIssue), boolToInt(in.OnError), boolToInt(in.Enabled),

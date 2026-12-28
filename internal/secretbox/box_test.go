@@ -153,3 +153,37 @@ func TestNilBoxIsNoOp(t *testing.T) {
 	assert.Equal(t, "enc:v1:abc", out)
 	assert.False(t, b.NeedsReencrypt("hello"))
 }
+
+func TestStrictDecryptAndPermissionsTightening(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "master.key")
+	key := randomKey(t)
+	require.NoError(t, os.WriteFile(keyPath, []byte(base64.StdEncoding.EncodeToString(key)+"\n"), 0o644))
+
+	// Existing 0644 master.key is tightened to 0600 on load.
+	box, err := secretbox.LoadOrCreate(dir, "", "", "")
+	require.NoError(t, err)
+	st, err := os.Stat(keyPath)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), st.Mode().Perm())
+
+	// Read-only 0400 master.key is accepted without error.
+	require.NoError(t, os.Chmod(keyPath, 0o400))
+	_, err = secretbox.LoadOrCreate(dir, "", "", "")
+	require.NoError(t, err)
+	_ = os.Chmod(keyPath, 0o600)
+
+	// LooksLikeCiphertext & DecryptStrict distinguish legacy prefix strings from real ciphertexts.
+	assert.False(t, box.LooksLikeCiphertext("enc:v1:legacy-password"))
+	_, err = box.DecryptStrict("enc:v1:legacy-password")
+	require.ErrorIs(t, err, secretbox.ErrDecryptFailed)
+	_, err = box.DecryptStrict("plain-value")
+	require.ErrorIs(t, err, secretbox.ErrDecryptFailed)
+
+	ct, err := box.Encrypt("real-secret")
+	require.NoError(t, err)
+	assert.True(t, box.LooksLikeCiphertext(ct))
+	got, err := box.DecryptStrict(ct)
+	require.NoError(t, err)
+	assert.Equal(t, "real-secret", got)
+}

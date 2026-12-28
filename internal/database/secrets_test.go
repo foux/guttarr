@@ -120,3 +120,60 @@ func TestMigrateSecretsEncryptsIdempotentlyAndRotates(t *testing.T) {
 		assert.Equal(t, c.want, dec, c.query)
 	}
 }
+
+func TestMigrateSecretsHandlesLegacyPrefixAndScrubsOverflowPages(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "scrub.db")
+	db, err := database.Open(ctx, dbPath)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	// 1. Legacy plaintext literally starting with "enc:v1:" must migrate cleanly verbatim.
+	legacyPrefixed := "enc:v1:legacy-password"
+	// 2. Oversized secret (>10 KiB) occupies SQLite overflow pages and WAL frames.
+	largeMarker := "OVERFLOW_PLAINTEXT_MARKER_987654321"
+	largeSecret := largeMarker + strings.Repeat("Z", 10*1024)
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `UPDATE oidc_config SET client_secret = ? WHERE id = 1`, legacyPrefixed)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO download_clients (id, name, client_type, url, username, password, api_key, category, priority, enabled, created_at, updated_at) VALUES ('dl1', 'QBit', 'qbittorrent', 'http://qbit:8080', 'admin', ?, '', 'comics', 1, 1, ?, ?)`, largeSecret, now, now)
+	require.NoError(t, err)
+
+	key := testKey(t)
+	box, err := secretbox.New(key)
+	require.NoError(t, err)
+
+	n, err := database.MigrateSecrets(ctx, db, box)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+
+	var rawOIDC, rawPass string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT client_secret FROM oidc_config WHERE id = 1`).Scan(&rawOIDC))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT password FROM download_clients WHERE id = 'dl1'`).Scan(&rawPass))
+
+	decOIDC, err := box.DecryptStrict(rawOIDC)
+	require.NoError(t, err)
+	assert.Equal(t, legacyPrefixed, decOIDC)
+
+	decPass, err := box.DecryptStrict(rawPass)
+	require.NoError(t, err)
+	assert.Equal(t, largeSecret, decPass)
+
+	// Verify residual plaintext marker is absent from both main DB file and WAL file.
+	dbBytes, err := os.ReadFile(dbPath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(dbBytes), largeMarker)
+	assert.NotContains(t, string(dbBytes), legacyPrefixed)
+
+	if walBytes, err := os.ReadFile(dbPath + "-wal"); err == nil {
+		assert.NotContains(t, string(walBytes), largeMarker)
+		assert.NotContains(t, string(walBytes), legacyPrefixed)
+	}
+
+	// Post-migration, any unencrypted or corrupted secret fails closed.
+	_, err = db.ExecContext(ctx, `UPDATE oidc_config SET client_secret = 'enc:v1:corrupted!' WHERE id = 1`)
+	require.NoError(t, err)
+	_, err = database.MigrateSecrets(ctx, db, box)
+	require.ErrorIs(t, err, secretbox.ErrDecryptFailed)
+}

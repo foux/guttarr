@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -22,18 +23,28 @@ func isFileDBPath(dbPath string) bool {
 	return trimmed != "" && trimmed != ":memory:" && !strings.HasPrefix(trimmed, "file::memory:")
 }
 
-func enforceDBPermissions(dbPath string) {
+func enforceDBPermissions(dbPath string) error {
 	if !isFileDBPath(dbPath) {
-		return
+		return nil
 	}
 	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
-			_ = os.Chmod(p, 0o600)
+		st, err := os.Stat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("stat database file %s: %w", filepath.Base(p), err)
+		}
+		if st.Mode().IsRegular() && st.Mode().Perm()&0o077 != 0 {
+			if err := os.Chmod(p, 0o600); err != nil {
+				return fmt.Errorf("enforce 0600 permissions on %s: %w", filepath.Base(p), err)
+			}
 		}
 	}
+	return nil
 }
 
-// Open initializes a SQLite database with WAL mode and foreign keys enabled,
+// Open initializes a SQLite database with WAL mode, foreign keys, and secure_delete enabled,
 // enforces 0600 permissions on database files, and applies all embedded goose migrations.
 func Open(ctx context.Context, dbPath string) (*sql.DB, error) {
 	if dir := filepath.Dir(dbPath); dir != "" && dir != "." {
@@ -48,7 +59,7 @@ func Open(ctx context.Context, dbPath string) (*sql.DB, error) {
 		}
 	}
 
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)", dbPath)
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)&_pragma=secure_delete(ON)", dbPath)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite database: %w", err)
@@ -61,13 +72,19 @@ func Open(ctx context.Context, dbPath string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite database: %w", err)
 	}
-	enforceDBPermissions(dbPath)
+	if err := enforceDBPermissions(dbPath); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 
 	if err := migrate(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	enforceDBPermissions(dbPath)
+	if err := enforceDBPermissions(dbPath); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 
 	return db, nil
 }

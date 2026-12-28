@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/foux/guttarr/internal/secretbox"
@@ -23,12 +24,22 @@ type singleColSpec struct {
 
 // MigrateSecrets encrypts any legacy plaintext third-party secrets and re-encrypts
 // values stored under fallback rotation keys using the primary key in box.
-// It scans every table into memory and closes all *sql.Rows before opening the write
-// transaction to preserve the SQLite MaxOpenConns(1) invariant.
+// It uses secret_encryption_state.legacy_migrated to distinguish initial legacy plaintext
+// (including literal strings starting with "enc:v1:") from post-migration ciphertexts,
+// which always fail closed on decryption errors.
+// When any row is modified, VACUUM and WAL truncation scrub residual plaintext from freed
+// pages, overflow pages, and stale WAL frames.
 func MigrateSecrets(ctx context.Context, db *sql.DB, box *secretbox.Box) (int, error) {
 	if box == nil || db == nil {
 		return 0, nil
 	}
+
+	var migratedFlag int
+	err := db.QueryRowContext(ctx, "SELECT legacy_migrated FROM secret_encryption_state WHERE id = 1").Scan(&migratedFlag)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("read secret encryption state: %w", err)
+	}
+	legacyMigrated := migratedFlag == 1
 
 	var updates []secretColumnUpdate
 
@@ -74,16 +85,54 @@ func MigrateSecrets(ctx context.Context, db *sql.DB, box *secretbox.Box) (int, e
 			if e.val == "" {
 				continue
 			}
-			plain, err := box.Decrypt(e.val)
-			if err != nil {
-				return 0, fmt.Errorf("decrypt %s.%s: %w", spec.table, spec.valCol, err)
-			}
-			if !box.NeedsReencrypt(e.val) {
+
+			if legacyMigrated {
+				// After initial migration, every non-empty secret must be valid authenticated ciphertext.
+				plain, decErr := box.DecryptStrict(e.val)
+				if decErr != nil {
+					return 0, fmt.Errorf("decrypt %s.%s: %w", spec.table, spec.valCol, decErr)
+				}
+				if !box.NeedsReencrypt(e.val) {
+					continue
+				}
+				enc, encErr := box.Encrypt(plain)
+				if encErr != nil {
+					return 0, fmt.Errorf("encrypt %s.%s: %w", spec.table, spec.valCol, encErr)
+				}
+				updates = append(updates, secretColumnUpdate{
+					table:  spec.table,
+					column: spec.valCol,
+					id:     e.id,
+					value:  enc,
+				})
 				continue
 			}
-			enc, err := box.Encrypt(plain)
-			if err != nil {
-				return 0, fmt.Errorf("encrypt %s.%s: %w", spec.table, spec.valCol, err)
+
+			// Initial legacy migration: try strict decrypt first so already-encrypted DBs
+			// opened with the wrong key still fail closed.
+			if plain, decErr := box.DecryptStrict(e.val); decErr == nil {
+				if !box.NeedsReencrypt(e.val) {
+					continue
+				}
+				enc, encErr := box.Encrypt(plain)
+				if encErr != nil {
+					return 0, fmt.Errorf("encrypt %s.%s: %w", spec.table, spec.valCol, encErr)
+				}
+				updates = append(updates, secretColumnUpdate{
+					table:  spec.table,
+					column: spec.valCol,
+					id:     e.id,
+					value:  enc,
+				})
+				continue
+			} else if box.LooksLikeCiphertext(e.val) {
+				return 0, fmt.Errorf("decrypt %s.%s: %w", spec.table, spec.valCol, decErr)
+			}
+
+			// Treat verbatim as legacy plaintext (even if starting with "enc:v1:").
+			enc, encErr := box.Encrypt(e.val)
+			if encErr != nil {
+				return 0, fmt.Errorf("encrypt %s.%s: %w", spec.table, spec.valCol, encErr)
 			}
 			updates = append(updates, secretColumnUpdate{
 				table:  spec.table,
@@ -94,7 +143,7 @@ func MigrateSecrets(ctx context.Context, db *sql.DB, box *secretbox.Box) (int, e
 		}
 	}
 
-	if len(updates) == 0 {
+	if len(updates) == 0 && legacyMigrated {
 		return 0, nil
 	}
 
@@ -109,8 +158,28 @@ func MigrateSecrets(ctx context.Context, db *sql.DB, box *secretbox.Box) (int, e
 			return 0, fmt.Errorf("update %s.%s: %w", u.table, u.column, err)
 		}
 	}
+	if !legacyMigrated {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO secret_encryption_state (id, legacy_migrated, updated_at)
+			VALUES (1, 1, CURRENT_TIMESTAMP)
+			ON CONFLICT(id) DO UPDATE SET legacy_migrated = 1, updated_at = CURRENT_TIMESTAMP`); err != nil {
+			_ = tx.Rollback()
+			return 0, fmt.Errorf("update secret encryption state: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit secrets migration tx: %w", err)
 	}
+
+	// Scrub freed/overflow pages and stale WAL frames containing legacy plaintext.
+	if len(updates) > 0 {
+		if _, err := db.ExecContext(ctx, "VACUUM"); err != nil {
+			return len(updates), fmt.Errorf("vacuum after secrets migration: %w", err)
+		}
+		if _, err := db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+			return len(updates), fmt.Errorf("checkpoint WAL after secrets migration: %w", err)
+		}
+	}
+
 	return len(updates), nil
 }
