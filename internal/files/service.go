@@ -585,6 +585,250 @@ func (s *Service) ConvertSeriesFiles(ctx context.Context, seriesID string) (*Bat
 	return res, nil
 }
 
+// FolderRenamePreview describes a proposed series folder rename and any collision check.
+type FolderRenamePreview struct {
+	SeriesID        string `json:"series_id"`
+	CurrentFolder   string `json:"current_folder"`
+	TargetFolder    string `json:"target_folder"`
+	NeedsRename     bool   `json:"needs_rename"`
+	CollisionReason string `json:"collision_reason,omitempty"`
+}
+
+// PreviewSeriesFolderRename computes the target folder name for a series and checks DB/disk collisions.
+func (s *Service) PreviewSeriesFolderRename(ctx context.Context, seriesID string) (*FolderRenamePreview, error) {
+	sc, err := s.loadSeriesHeader(ctx, seriesID)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := s.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	target := FormatSeriesFolder(settings.SeriesFolderTemplate, SeriesNamingInfo{
+		Title:     sc.title,
+		StartYear: sc.startYear,
+		Publisher: sc.publisher,
+	})
+	if strings.TrimSpace(target) == "" {
+		target = sc.folderName
+	}
+
+	out := &FolderRenamePreview{
+		SeriesID:      seriesID,
+		CurrentFolder: sc.folderName,
+		TargetFolder:  target,
+		NeedsRename:   sc.folderName != target,
+	}
+	if !out.NeedsRename {
+		return out, nil
+	}
+
+	// Check DB collision within the same root folder.
+	var rfID string
+	_ = s.db.QueryRowContext(ctx, "SELECT root_folder_id FROM series WHERE id = ?", seriesID).Scan(&rfID)
+	var conflictCount int
+	_ = s.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM series WHERE root_folder_id = ? AND folder_name = ? AND id != ?",
+		rfID, target, seriesID,
+	).Scan(&conflictCount)
+	if conflictCount > 0 {
+		out.CollisionReason = "Another series already uses target folder name"
+		return out, nil
+	}
+
+	// Check disk collision if target directory already exists.
+	targetAbs := filepath.Join(sc.rootFolderPath, target)
+	if _, err := os.Stat(targetAbs); err == nil {
+		out.CollisionReason = "Target folder already exists on disk"
+	}
+	return out, nil
+}
+
+// RenameSeriesFolder safely renames a series folder on disk (when present) and updates series.folder_name.
+func (s *Service) RenameSeriesFolder(ctx context.Context, seriesID string) (bool, error) {
+	prev, err := s.PreviewSeriesFolderRename(ctx, seriesID)
+	if err != nil {
+		return false, err
+	}
+	if !prev.NeedsRename {
+		return false, nil
+	}
+	if prev.CollisionReason != "" {
+		return false, errors.New(prev.CollisionReason)
+	}
+
+	sc, err := s.loadSeriesHeader(ctx, seriesID)
+	if err != nil {
+		return false, err
+	}
+	oldAbs := filepath.Join(sc.rootFolderPath, prev.CurrentFolder)
+	newAbs := filepath.Join(sc.rootFolderPath, prev.TargetFolder)
+
+	if _, statErr := os.Stat(oldAbs); statErr == nil {
+		if err := os.Rename(oldAbs, newAbs); err != nil {
+			return false, fmt.Errorf("rename folder %s -> %s: %w", prev.CurrentFolder, prev.TargetFolder, err)
+		}
+	}
+
+	if _, err := s.db.ExecContext(ctx,
+		"UPDATE series SET folder_name = ?, updated_at = ? WHERE id = ?",
+		prev.TargetFolder, time.Now().UTC(), seriesID,
+	); err != nil {
+		return false, fmt.Errorf("update series folder_name: %w", err)
+	}
+	return true, nil
+}
+
+// RenameSingleBookFile safely renames one book file according to the series/global naming template,
+// refusing to overwrite an existing different file on disk.
+func (s *Service) RenameSingleBookFile(ctx context.Context, seriesID, bookFileID string) (bool, error) {
+	sc, err := s.loadSeriesHeader(ctx, seriesID)
+	if err != nil {
+		return false, err
+	}
+	preview, err := s.PreviewRename(ctx, seriesID)
+	if err != nil {
+		return false, err
+	}
+
+	var target *RenamePreviewItem
+	for i := range preview {
+		if preview[i].BookFileID == bookFileID {
+			target = &preview[i]
+			break
+		}
+	}
+	if target == nil {
+		return false, ErrNotFound
+	}
+	if !target.NeedsRename {
+		return false, nil
+	}
+
+	seriesDir := filepath.Join(sc.rootFolderPath, sc.folderName)
+	oldAbs := filepath.Join(seriesDir, filepath.FromSlash(target.CurrentPath))
+	newAbs := filepath.Join(seriesDir, filepath.FromSlash(target.NewPath))
+
+	if _, err := os.Stat(newAbs); err == nil {
+		return false, fmt.Errorf("target file already exists: %s", target.NewPath)
+	}
+	if err := os.Rename(oldAbs, newAbs); err != nil {
+		return false, fmt.Errorf("rename %s: %w", target.CurrentPath, err)
+	}
+	if _, err := s.db.ExecContext(ctx, "UPDATE book_files SET relative_path = ? WHERE id = ?", target.NewPath, bookFileID); err != nil {
+		return false, fmt.Errorf("db update %s: %w", target.NewPath, err)
+	}
+	return true, nil
+}
+
+// SyncSingleBookFileComicInfo embeds ComicInfo.xml into a single CBZ book file.
+// When skipUpToDate is true, files whose metadata_hash matches the expected hash are skipped.
+func (s *Service) SyncSingleBookFileComicInfo(ctx context.Context, seriesID, bookFileID string, skipUpToDate bool) (bool, error) {
+	sc, items, err := s.loadSeriesContext(ctx, seriesID)
+	if err != nil {
+		return false, err
+	}
+	settings, err := s.GetSettings(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	var row *seriesFileRow
+	for i := range items {
+		if items[i].bookFileID == bookFileID {
+			row = &items[i]
+			break
+		}
+	}
+	if row == nil {
+		return false, ErrNotFound
+	}
+	if row.format != "cbz" {
+		return false, nil
+	}
+
+	info := buildComicInfoFromRow(sc, *row)
+	hash := ComputeMetadataHash(info, settings.EmbedComicInfoPages)
+	if skipUpToDate && row.metadataHash == hash {
+		return false, nil
+	}
+
+	absPath := filepath.Join(sc.rootFolderPath, sc.folderName, filepath.FromSlash(row.relativePath))
+	pageCount, pages, err := InspectCBZPages(absPath, settings.EmbedComicInfoPages)
+	if err != nil {
+		return false, err
+	}
+	info.PageCount = pageCount
+	if settings.EmbedComicInfoPages && len(pages) > 0 {
+		info.Pages = &ComicPages{Pages: pages}
+	}
+	if err := EmbedComicInfoInCBZ(absPath, info); err != nil {
+		return false, err
+	}
+
+	now := time.Now().UTC()
+	if _, err := s.db.ExecContext(ctx,
+		"UPDATE book_files SET metadata_hash = ?, comicinfo_synced_at = ?, page_count = ?, is_hardlinked = 0 WHERE id = ?",
+		hash, now, pageCount, row.bookFileID,
+	); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ConvertSingleBookFile converts one CBR or PDF book file to CBZ (hardlink-safe)
+// and optionally embeds ComicInfo.xml afterward.
+func (s *Service) ConvertSingleBookFile(ctx context.Context, seriesID, bookFileID string, convertCBR, convertPDF, embedComicInfoAfter bool) (bool, error) {
+	sc, items, err := s.loadSeriesContext(ctx, seriesID)
+	if err != nil {
+		return false, err
+	}
+
+	var row *seriesFileRow
+	for i := range items {
+		if items[i].bookFileID == bookFileID {
+			row = &items[i]
+			break
+		}
+	}
+	if row == nil {
+		return false, ErrNotFound
+	}
+
+	shouldConvert := (row.format == "cbr" && convertCBR) || (row.format == "pdf" && convertPDF)
+	if !shouldConvert {
+		return false, nil
+	}
+
+	seriesDir := filepath.Join(sc.rootFolderPath, sc.folderName)
+	srcAbs := filepath.Join(seriesDir, filepath.FromSlash(row.relativePath))
+	newRel := strings.TrimSuffix(row.relativePath, filepath.Ext(row.relativePath)) + ".cbz"
+	dstAbs := filepath.Join(seriesDir, filepath.FromSlash(newRel))
+
+	if err := ConvertToCBZ(ctx, srcAbs, dstAbs); err != nil {
+		return false, err
+	}
+
+	var size int64
+	if fi, err := os.Stat(dstAbs); err == nil {
+		size = fi.Size()
+	}
+	_ = os.Remove(srcAbs)
+
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE book_files SET relative_path = ?, format = 'cbz', size_bytes = ?, is_hardlinked = 0, metadata_hash = ''
+		WHERE id = ?`, newRel, size, row.bookFileID,
+	); err != nil {
+		return false, err
+	}
+
+	if embedComicInfoAfter {
+		_, _ = s.SyncSingleBookFileComicInfo(ctx, seriesID, bookFileID, false)
+	}
+	return true, nil
+}
+
 func buildComicInfoFromRow(sc *seriesContext, r seriesFileRow) ComicInfo {
 	y, m, d := ParseYMD(r.releaseDate)
 	if y == 0 {

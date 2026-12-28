@@ -69,10 +69,11 @@ type Issue struct {
 	StoryArc        string    `json:"story_arc"`
 	StoryArcNumber  string    `json:"story_arc_number"`
 	CommunityRating float64   `json:"community_rating"`
-	CoverURL        string    `json:"cover_url"`
-	Monitored       bool      `json:"monitored"`
-	Status          string    `json:"status"`
-	File            *BookFile `json:"file,omitempty"`
+	CoverURL        string     `json:"cover_url"`
+	Monitored       bool       `json:"monitored"`
+	Status          string     `json:"status"`
+	EnrichedAt      *time.Time `json:"enriched_at,omitempty"`
+	File            *BookFile  `json:"file,omitempty"`
 }
 
 // Series represents a series stored in the library.
@@ -467,7 +468,7 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 		       i.release_date, i.isbn, i.writers, i.artists, i.inkers, i.colorists, i.letterers,
 		       i.cover_artists, i.editors, i.translators, i.imprint, i.genres, i.tags, i.age_rating,
 		       i.characters, i.teams, i.locations, i.story_arc, i.story_arc_number, i.community_rating,
-		       i.cover_url, i.monitored, i.status
+		       i.cover_url, i.monitored, i.status, i.enriched_at
 		FROM issues i
 		LEFT JOIN issue_external_ids ie ON ie.issue_id = i.id AND ie.provider = ?
 		WHERE i.series_id = ?
@@ -482,17 +483,22 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 	for rows.Next() {
 		var iss Issue
 		var imon int
+		var enrichedAt sql.NullTime
 		if err := rows.Scan(
 			&iss.ID, &iss.SeriesID, &iss.Number, &iss.SortOrder, &iss.IssueType, &iss.Title, &iss.Summary,
 			&iss.ExternalURL,
 			&iss.ReleaseDate, &iss.ISBN, &iss.Writers, &iss.Artists, &iss.Inkers, &iss.Colorists, &iss.Letterers,
 			&iss.CoverArtists, &iss.Editors, &iss.Translators, &iss.Imprint, &iss.Genres, &iss.Tags, &iss.AgeRating,
 			&iss.Characters, &iss.Teams, &iss.Locations, &iss.StoryArc, &iss.StoryArcNumber, &iss.CommunityRating,
-			&iss.CoverURL, &imon, &iss.Status,
+			&iss.CoverURL, &imon, &iss.Status, &enrichedAt,
 		); err != nil {
 			return nil, err
 		}
 		iss.Monitored = imon == 1
+		if enrichedAt.Valid {
+			t := enrichedAt.Time
+			iss.EnrichedAt = &t
+		}
 		if bf, ok := filesByIssue[iss.ID]; ok {
 			bfCopy := bf
 			iss.File = &bfCopy
@@ -711,6 +717,7 @@ func (s *Service) RefreshIssue(ctx context.Context, issueID string) (*Issue, err
 		    story_arc_number = COALESCE(NULLIF(?, ''), story_arc_number),
 		    community_rating = CASE WHEN ? > 0 THEN ? ELSE community_rating END,
 		    cover_url = COALESCE(NULLIF(?, ''), cover_url),
+		    enriched_at = ?,
 		    updated_at = ?
 		WHERE id = ?`,
 		issMeta.Title, issMeta.Summary, issMeta.ReleaseDate, issMeta.ISBN,
@@ -718,7 +725,7 @@ func (s *Service) RefreshIssue(ctx context.Context, issueID string) (*Issue, err
 		issMeta.CoverArtists, issMeta.Editors, issMeta.Translators, issMeta.Imprint,
 		issMeta.Genres, issMeta.Tags, issMeta.AgeRating, issMeta.Characters, issMeta.Teams, issMeta.Locations,
 		issMeta.StoryArc, issMeta.StoryArcNumber, issMeta.CommunityRating, issMeta.CommunityRating,
-		issMeta.CoverURL, now, issueID,
+		issMeta.CoverURL, now, now, issueID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update enriched issue: %w", err)
@@ -789,16 +796,67 @@ func (s *Service) SetIssueMonitored(ctx context.Context, id string, monitored bo
 	return s.getSingleIssue(ctx, id, provider)
 }
 
+// BulkSetIssuesMonitored updates the monitored flag on multiple issues in a single transaction.
+func (s *Service) BulkSetIssuesMonitored(ctx context.Context, issueIDs []string, monitored bool) (int, error) {
+	if len(issueIDs) == 0 {
+		return 0, nil
+	}
+	monInt := 0
+	if monitored {
+		monInt = 1
+	}
+	now := time.Now().UTC()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	updated := 0
+	for _, id := range issueIDs {
+		var currentStatus string
+		err := tx.QueryRowContext(ctx, "SELECT status FROM issues WHERE id = ?", id).Scan(&currentStatus)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		nextStatus := currentStatus
+		if currentStatus != "downloaded" && currentStatus != "downloading" {
+			if monitored {
+				nextStatus = "wanted"
+			} else {
+				nextStatus = "unmonitored"
+			}
+		}
+		res, err := tx.ExecContext(ctx, "UPDATE issues SET monitored = ?, status = ?, updated_at = ? WHERE id = ?",
+			monInt, nextStatus, now, id)
+		if err != nil {
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			updated++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return updated, nil
+}
+
 func (s *Service) getSingleIssue(ctx context.Context, id, provider string) (*Issue, error) {
 	var iss Issue
 	var imon int
+	var enrichedAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
 		SELECT i.id, i.series_id, i.number, i.sort_order, i.issue_type, i.title, i.summary,
 		       COALESCE(ie.external_url, ''),
 		       i.release_date, i.isbn, i.writers, i.artists, i.inkers, i.colorists, i.letterers,
 		       i.cover_artists, i.editors, i.translators, i.imprint, i.genres, i.tags, i.age_rating,
 		       i.characters, i.teams, i.locations, i.story_arc, i.story_arc_number, i.community_rating,
-		       i.cover_url, i.monitored, i.status
+		       i.cover_url, i.monitored, i.status, i.enriched_at
 		FROM issues i
 		LEFT JOIN issue_external_ids ie ON ie.issue_id = i.id AND ie.provider = ?
 		WHERE i.id = ?`, provider, id,
@@ -808,12 +866,16 @@ func (s *Service) getSingleIssue(ctx context.Context, id, provider string) (*Iss
 		&iss.ReleaseDate, &iss.ISBN, &iss.Writers, &iss.Artists, &iss.Inkers, &iss.Colorists, &iss.Letterers,
 		&iss.CoverArtists, &iss.Editors, &iss.Translators, &iss.Imprint, &iss.Genres, &iss.Tags, &iss.AgeRating,
 		&iss.Characters, &iss.Teams, &iss.Locations, &iss.StoryArc, &iss.StoryArcNumber, &iss.CommunityRating,
-		&iss.CoverURL, &imon, &iss.Status,
+		&iss.CoverURL, &imon, &iss.Status, &enrichedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	iss.Monitored = imon == 1
+	if enrichedAt.Valid {
+		t := enrichedAt.Time
+		iss.EnrichedAt = &t
+	}
 	return &iss, nil
 }
 

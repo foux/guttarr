@@ -541,6 +541,20 @@ func normalizeForMatch(s string) string {
 }
 
 func (s *Service) importSingleFile(ctx context.Context, settings *files.FileManagementSettings, seriesID, issueID, srcPath string) error {
+	// Best-effort per-book metadata enrichment on auto-import before renaming & embedding ComicInfo.xml.
+	if s.library != nil {
+		var alreadyEnriched int
+		_ = s.db.QueryRowContext(ctx,
+			"SELECT CASE WHEN enriched_at IS NOT NULL THEN 1 ELSE 0 END FROM issues WHERE id = ?",
+			issueID,
+		).Scan(&alreadyEnriched)
+		if alreadyEnriched == 0 {
+			if _, enrichErr := s.library.RefreshIssue(ctx, issueID); enrichErr != nil {
+				slog.Warn("auto-import issue enrichment skipped", "issue_id", issueID, "error", enrichErr)
+			}
+		}
+	}
+
 	var seriesTitle, publisher, rfPath, folderName string
 	var startYear int
 	err := s.db.QueryRowContext(ctx, `

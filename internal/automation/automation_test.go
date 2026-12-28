@@ -173,3 +173,119 @@ func TestCalendarRemotePathMappingAndAutoImport(t *testing.T) {
 	assert.Equal(t, "ok", task2.LastStatus)
 	assert.Equal(t, "0 imported", task2.LastMessage)
 }
+
+type stubAutoEnrichProvider struct {
+	calls atomic.Int32
+}
+
+func (p *stubAutoEnrichProvider) ID() string          { return "bedetheque" }
+func (p *stubAutoEnrichProvider) DisplayName() string { return "Bedetheque" }
+func (p *stubAutoEnrichProvider) TestConnection(context.Context, metadata.ProviderConfig) (*metadata.TestResult, error) {
+	return &metadata.TestResult{OK: true}, nil
+}
+func (p *stubAutoEnrichProvider) SearchSeries(context.Context, metadata.ProviderConfig, string) ([]metadata.SeriesSearchResult, error) {
+	return nil, nil
+}
+func (p *stubAutoEnrichProvider) GetSeries(context.Context, metadata.ProviderConfig, string) (*metadata.SeriesDetails, error) {
+	return nil, nil
+}
+func (p *stubAutoEnrichProvider) GetIssue(context.Context, metadata.ProviderConfig, string) (*metadata.IssueMetadata, error) {
+	p.calls.Add(1)
+	return &metadata.IssueMetadata{
+		ExternalID: "45001",
+		Summary:    "Auto-enriched album summary from Bedetheque",
+		Writers:    "Valérie Mangin",
+		Artists:    "Chrys Millien",
+	}, nil
+}
+
+func TestAutoImportEnrichesIssueBeforeComicInfo(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "guttarr.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	rootDir := filepath.Join(tmp, "library")
+	seriesDir := filepath.Join(rootDir, "Alix")
+	require.NoError(t, os.MkdirAll(seriesDir, 0o755))
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, default_naming_template, created_at, updated_at)
+		VALUES ('rf-1', 'BDs', ?, 'bd', 'bedetheque', '{Series Title} - T{Issue:00}.{Ext}', ?, ?)`, rootDir, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
+		VALUES ('ser-1', 'rf-1', 'Alix', 'Alix', 'alix', 'bd', 'bedetheque', 'continuing', 'Casterman', 1948, 1, ?, ?)`, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-45', 'ser-1', '45', 45, 'volume', 'Le secret de César', '2026-10-15', 1, 'wanted', ?, ?)`, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issue_external_ids (issue_id, provider, external_id, external_url)
+		VALUES ('iss-45', 'bedetheque', '45001', 'https://www.bedetheque.com/BD-Alix-45001.html')`)
+	require.NoError(t, err)
+
+	localDLDir := filepath.Join(tmp, "downloads")
+	require.NoError(t, os.MkdirAll(localDLDir, 0o755))
+	createMinimalCBZ(t, filepath.Join(localDLDir, "Alix.T45.cbz"))
+
+	qbitMux := http.NewServeMux()
+	qbitMux.HandleFunc("/api/v2/auth/login", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("Ok."))
+	})
+	qbitMux.HandleFunc("/api/v2/torrents/info", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{
+				"hash":         "hash45",
+				"name":         "Alix.T45.cbz",
+				"state":        "uploading",
+				"progress":     1.0,
+				"size":         12345,
+				"content_path": filepath.Join(localDLDir, "Alix.T45.cbz"),
+				"category":     "guttarr",
+			},
+		})
+	})
+	qbitSrv := httptest.NewServer(qbitMux)
+	defer qbitSrv.Close()
+
+	dlSvc := downloader.NewService(db, qbitSrv.Client())
+	client, err := dlSvc.CreateClient(ctx, downloader.ClientConfig{
+		Name: "qBittorrent", ClientType: "qbittorrent", URL: qbitSrv.URL,
+		Category: "guttarr", Priority: 1, Enabled: true,
+	})
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO download_history (id, series_id, issue_id, release_title, indexer_name, protocol, client_id, status, created_at)
+		VALUES ('dh-1', 'ser-1', 'iss-45', 'Alix.T45.cbz', 'YGG', 'torrent', ?, 'grabbed', ?)`, client.ID, now)
+	require.NoError(t, err)
+
+	metaMgr := metadata.NewManager(db, nil)
+	metaMgr.SetRateLimiter(nil)
+	stub := &stubAutoEnrichProvider{}
+	metaMgr.Register(stub)
+
+	libSvc := library.NewService(db, metaMgr)
+	fileSvc := files.NewService(db)
+	autoSvc := automation.NewService(db, libSvc, fileSvc, indexer.NewService(db, nil), dlSvc, nil)
+
+	task, err := autoSvc.RunTaskNow(ctx, "import_completed")
+	require.NoError(t, err)
+	assert.Equal(t, "ok", task.LastStatus)
+	assert.Equal(t, int32(1), stub.calls.Load(), "auto-import should enrich unenriched issue before tagging")
+
+	var relPath string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT relative_path FROM book_files WHERE issue_id = 'iss-45'").Scan(&relPath))
+	ci, err := files.ReadComicInfoFromCBZ(filepath.Join(seriesDir, relPath))
+	require.NoError(t, err)
+	assert.Equal(t, "Auto-enriched album summary from Bedetheque", ci.Summary)
+	assert.Equal(t, "Valérie Mangin", ci.Writer)
+	assert.Equal(t, "Chrys Millien", ci.Penciller)
+
+	var enrichedNotNull int
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT CASE WHEN enriched_at IS NOT NULL THEN 1 ELSE 0 END FROM issues WHERE id = 'iss-45'").Scan(&enrichedNotNull))
+	assert.Equal(t, 1, enrichedNotNull)
+}

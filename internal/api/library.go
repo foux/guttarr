@@ -333,4 +333,36 @@ func (s *Server) registerLibraryRoutes() {
 		}
 		return &IssueOutput{Body: iss}, nil
 	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "bulk-monitor-issues",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/issues/bulk-monitor",
+		Summary:     "Update monitoring state for multiple issues at once (admin)",
+		Tags:        []string{"Library"},
+	}, func(ctx context.Context, in *struct {
+		Body struct {
+			IssueIDs  []string `json:"issue_ids"`
+			Monitored bool     `json:"monitored"`
+		}
+	}) (*struct {
+		Body struct {
+			Updated int `json:"updated"`
+		}
+	}, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		updated, err := s.library.BulkSetIssuesMonitored(ctx, in.Body.IssueIDs, in.Body.Monitored)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to update issues monitoring", err)
+		}
+		out := &struct {
+			Body struct {
+				Updated int `json:"updated"`
+			}
+		}{}
+		out.Body.Updated = updated
+		return out, nil
+	})
 }
