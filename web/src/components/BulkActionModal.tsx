@@ -142,10 +142,11 @@ export function BulkActionModal({
       setLiveActiveJobId(res.active_bulk_job_id);
       setExpandedSeries((prev) => {
         if (prev.size > 0) return prev;
-        if (res.groups.length <= 2) {
-          return new Set(res.groups.map((g) => g.series_id));
+        const actionable = res.groups.filter((g) => g.eligible_count > 0);
+        if (actionable.length <= 2) {
+          return new Set(actionable.map((g) => g.series_id));
         }
-        return res.groups[0] ? new Set([res.groups[0].series_id]) : new Set();
+        return actionable[0] ? new Set([actionable[0].series_id]) : new Set();
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load bulk preview');
@@ -626,8 +627,14 @@ export function BulkActionModal({
             <p className="py-8 text-center text-xs text-zinc-500">Computing dry-run preview…</p>
           ) : !preview || preview.groups.length === 0 ? (
             <p className="py-8 text-center text-xs text-zinc-500">No items found for selection.</p>
+          ) : !showSkipped && preview.total_eligible === 0 ? (
+            <p className="py-8 text-center text-xs text-zinc-400">
+              Nothing to process — all {preview.total_skipped} item(s) are already skipped (enable
+              &ldquo;Show skipped&rdquo; above to inspect).
+            </p>
           ) : (
             preview.groups.map((g) => {
+              if (!showSkipped && g.eligible_count === 0) return null;
               const visibleItems = g.items.filter((it) => {
                 if (!showSkipped && it.skip_reason) return false;
                 if (
