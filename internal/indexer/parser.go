@@ -28,14 +28,74 @@ var (
 	reRelOmnibus   = regexp.MustCompile(`(?i)\b(?:INT|Int[eé]grale|Omnibus|Pack|Complet)\s*#?0*(\d+(?:\.\d{1,2})?)?\b`)
 	reRelNumber    = regexp.MustCompile(`(?i)(?:\bT(?:ome)?\.?\s*|\bVol(?:ume)?\.?\s*|\bv|#)\s*0*(\d+(?:\.\d{1,2})?)(?:[^\d]|$)`)
 	reRelYear      = regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
-	reRelCBZ       = regexp.MustCompile(`(?i)\bCBZ\b`)
-	reRelCBR       = regexp.MustCompile(`(?i)\bCBR\b`)
-	reRelPDF       = regexp.MustCompile(`(?i)\bPDF\b`)
-	reRelEPUB      = regexp.MustCompile(`(?i)\bEPUB\b`)
-	reRelFR        = regexp.MustCompile(`(?i)\b(?:FR|FRE|FRENCH|VF|VFF)\b`)
-	reRelEN        = regexp.MustCompile(`(?i)\b(?:EN|ENG|ENGLISH|VO)\b`)
-	reRelMULTI     = regexp.MustCompile(`(?i)\bMULTI\b`)
+	reRelCBZ   = regexp.MustCompile(`(?i)\bCBZ\b`)
+	reRelCBR   = regexp.MustCompile(`(?i)\bCBR\b`)
+	reRelPDF   = regexp.MustCompile(`(?i)\bPDF\b`)
+	reRelEPUB  = regexp.MustCompile(`(?i)\bEPUB\b`)
+	reRelMULTI = regexp.MustCompile(`(?i)\bMULTI\b`)
+
+	// Full / 3-letter language tags (safe case-insensitively).
+	reLangFRWord = regexp.MustCompile(`(?i)\b(?:FRE|FRENCH|VF|VFF|VFI|VOF)\b`)
+	reLangENWord = regexp.MustCompile(`(?i)\b(?:ENG|ENGLISH)\b`)
+	reLangDEWord = regexp.MustCompile(`(?i)\b(?:GER|DEU|GERMAN|DEUTSCH)\b`)
+	reLangESWord = regexp.MustCompile(`(?i)\b(?:ESP|SPA|SPANISH|CASTELLANO)\b`)
+	reLangITWord = regexp.MustCompile(`(?i)\b(?:ITA|ITALIAN|ITALIANO)\b`)
+	reLangJAWord = regexp.MustCompile(`(?i)\b(?:JPN|JAP|JAPANESE|RAW)\b`)
+	reLangPTWord = regexp.MustCompile(`(?i)\b(?:POR|PORTUGUESE|PT-?BR)\b`)
+	reLangNLWord = regexp.MustCompile(`(?i)\b(?:NLD|DUTCH|NEDERLANDS)\b`)
+	reLangKOWord = regexp.MustCompile(`(?i)\b(?:KOR|KOREAN)\b`)
+	reLangZHWord = regexp.MustCompile(`(?i)\b(?:CHN|CHINESE)\b`)
+	reLangPLWord = regexp.MustCompile(`(?i)\b(?:POL|POLISH)\b`)
+	reLangRUWord = regexp.MustCompile(`(?i)\b(?:RUS|RUSSIAN)\b`)
+
+	// Strict UPPERCASE 2-letter ISO tags bounded by non-letters so normal title words
+	// like "de", "en", "It", or "Des" never false-match.
+	reLangFRCode = regexp.MustCompile(`(?:^|[^A-Za-z])FR(?:[^A-Za-z]|$)`)
+	reLangENCode = regexp.MustCompile(`(?:^|[^A-Za-z])EN(?:[^A-Za-z]|$)`)
+	reLangDECode = regexp.MustCompile(`(?:^|[^A-Za-z])DE(?:[^A-Za-z]|$)`)
+	reLangESCode = regexp.MustCompile(`(?:^|[^A-Za-z])ES(?:[^A-Za-z]|$)`)
+	reLangITCode = regexp.MustCompile(`(?:^|[^A-Za-z])IT(?:[^A-Za-z]|$)`)
+	reLangJACode = regexp.MustCompile(`(?:^|[^A-Za-z])(?:JP|JA)(?:[^A-Za-z]|$)`)
+	reLangPTCode = regexp.MustCompile(`(?:^|[^A-Za-z])PT(?:[^A-Za-z]|$)`)
+	reLangNLCode = regexp.MustCompile(`(?:^|[^A-Za-z])NL(?:[^A-Za-z]|$)`)
+	reLangKOCode = regexp.MustCompile(`(?:^|[^A-Za-z])(?:KO|KR)(?:[^A-Za-z]|$)`)
+	reLangZHCode = regexp.MustCompile(`(?:^|[^A-Za-z])(?:ZH|CN)(?:[^A-Za-z]|$)`)
+	reLangPLCode = regexp.MustCompile(`(?:^|[^A-Za-z])PL(?:[^A-Za-z]|$)`)
+	reLangRUCode = regexp.MustCompile(`(?:^|[^A-Za-z])RU(?:[^A-Za-z]|$)`)
 )
+
+func detectReleaseLanguage(title string) string {
+	switch {
+	case reRelMULTI.MatchString(title):
+		return "MULTI"
+	case reLangFRWord.MatchString(title) || reLangFRCode.MatchString(title):
+		return "FR"
+	case reLangDEWord.MatchString(title) || reLangDECode.MatchString(title):
+		return "DE"
+	case reLangJAWord.MatchString(title) || reLangJACode.MatchString(title):
+		return "JA"
+	case reLangESWord.MatchString(title) || reLangESCode.MatchString(title):
+		return "ES"
+	case reLangITWord.MatchString(title) || reLangITCode.MatchString(title):
+		return "IT"
+	case reLangPTWord.MatchString(title) || reLangPTCode.MatchString(title):
+		return "PT"
+	case reLangNLWord.MatchString(title) || reLangNLCode.MatchString(title):
+		return "NL"
+	case reLangKOWord.MatchString(title) || reLangKOCode.MatchString(title):
+		return "KO"
+	case reLangZHWord.MatchString(title) || reLangZHCode.MatchString(title):
+		return "ZH"
+	case reLangPLWord.MatchString(title) || reLangPLCode.MatchString(title):
+		return "PL"
+	case reLangRUWord.MatchString(title) || reLangRUCode.MatchString(title):
+		return "RU"
+	case reLangENWord.MatchString(title) || reLangENCode.MatchString(title):
+		return "EN"
+	default:
+		return ""
+	}
+}
 
 // ParseReleaseTitle extracts issue number, pack range, type, format, language, year, and quality score.
 func ParseReleaseTitle(title string) ParsedRelease {
@@ -60,18 +120,8 @@ func ParseReleaseTitle(title string) ParsedRelease {
 		p.Score += 15
 	}
 
-	// Language detection.
-	switch {
-	case reRelMULTI.MatchString(title):
-		p.Language = "MULTI"
-		p.Score += 10
-	case reRelFR.MatchString(title):
-		p.Language = "FR"
-		p.Score += 10
-	case reRelEN.MatchString(title):
-		p.Language = "EN"
-		p.Score += 5
-	}
+	// Neutral language detection (no language bias in base score; RSS Sync filters strictly per series language).
+	p.Language = detectReleaseLanguage(title)
 
 	// Year.
 	if m := reRelYear.FindString(title); m != "" {

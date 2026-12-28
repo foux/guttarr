@@ -798,6 +798,7 @@ export const api = {
   grabRelease: (payload: {
     series_id?: string;
     issue_id?: string;
+    guid?: string;
     title: string;
     indexer?: string;
     protocol: 'torrent' | 'usenet';
@@ -876,6 +877,17 @@ export const api = {
   runTaskNow: (id: string) =>
     request<ScheduledTask>(`/api/v1/automation/tasks/${encodeURIComponent(id)}/run`, {
       method: 'POST',
+    }),
+  getRSSSettings: () => request<RSSSyncSettings>('/api/v1/automation/rss/settings'),
+  updateRSSSettings: (payload: { pack_policy: RSSPackPolicy; min_seeders: number }) =>
+    request<RSSSyncSettings>('/api/v1/automation/rss/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  previewRSSSync: (payload?: { pack_policy?: RSSPackPolicy; min_seeders?: number }) =>
+    request<RSSSyncResult>('/api/v1/automation/rss/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
     }),
   listPathMappings: () => request<{ items: RemotePathMapping[] }>('/api/v1/automation/mappings'),
   createPathMapping: (payload: { client_id: string; remote_path: string; local_path: string }) =>
@@ -959,6 +971,44 @@ export interface ScheduledTask {
   last_run_at?: string;
   last_status: string;
   last_message: string;
+}
+
+export type RSSPackPolicy = 'skip' | 'majority' | 'any_wanted';
+
+export interface RSSSyncSettings {
+  pack_policy: RSSPackPolicy;
+  min_seeders: number;
+  updated_at?: string;
+}
+
+export interface RSSSyncItemDecision {
+  guid: string;
+  title: string;
+  indexer: string;
+  protocol: string;
+  download_url: string;
+  size_bytes: number;
+  seeders: number;
+  publish_date: string;
+  parsed: ReleaseItem['parsed'];
+  series_id?: string;
+  series_title?: string;
+  series_language?: string;
+  issue_id?: string;
+  target_label?: string;
+  decision: 'grab' | 'skip' | 'unmatched';
+  reason: string;
+  grabbed?: boolean;
+}
+
+export interface RSSSyncResult {
+  dry_run: boolean;
+  settings: RSSSyncSettings;
+  scanned_count: number;
+  grab_count: number;
+  skipped_count: number;
+  unmatched_count: number;
+  items: RSSSyncItemDecision[];
 }
 
 export interface RemotePathMapping {

@@ -23,6 +23,7 @@ var (
 type GrabInput struct {
 	SeriesID    string
 	IssueID     string
+	GUID        string
 	Title       string
 	Indexer     string
 	Protocol    string // torrent | usenet
@@ -266,9 +267,9 @@ func (s *Service) GrabRelease(ctx context.Context, in GrabInput) (clientName str
 	}
 
 	_, _ = s.db.ExecContext(ctx, `
-		INSERT INTO download_history (id, series_id, issue_id, release_title, indexer_name, protocol, client_id, status, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 'grabbed', ?)`,
-		uuid.NewString(), seriesArg, issueArg, in.Title, in.Indexer, in.Protocol, selected.ID, time.Now().UTC(),
+		INSERT INTO download_history (id, series_id, issue_id, guid, release_title, indexer_name, protocol, client_id, status, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'grabbed', ?)`,
+		uuid.NewString(), seriesArg, issueArg, strings.TrimSpace(in.GUID), in.Title, in.Indexer, in.Protocol, selected.ID, time.Now().UTC(),
 	)
 
 	if in.IssueID != "" {

@@ -39,6 +39,7 @@ type GrabReleaseInput struct {
 	Body struct {
 		SeriesID    string `json:"series_id,omitempty"`
 		IssueID     string `json:"issue_id,omitempty"`
+		GUID        string `json:"guid,omitempty"`
 		Title       string `json:"title" minLength:"1"`
 		Indexer     string `json:"indexer,omitempty"`
 		Protocol    string `json:"protocol" enum:"torrent,usenet"`
@@ -160,6 +161,7 @@ func (s *Server) registerDownloaderRoutes() {
 		clientName, err := s.downloaders.GrabRelease(ctx, downloader.GrabInput{
 			SeriesID:    in.Body.SeriesID,
 			IssueID:     in.Body.IssueID,
+			GUID:        in.Body.GUID,
 			Title:       in.Body.Title,
 			Indexer:     in.Body.Indexer,
 			Protocol:    in.Body.Protocol,

@@ -148,6 +148,78 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 		return &struct{ Body automation.ScheduledTask }{Body: *t}, nil
 	})
 
+	// --- RSS Sync Rules & Dry-Run Preview ---
+	huma.Register(s.api, huma.Operation{
+		OperationID: "get-rss-settings",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/automation/rss/settings",
+		Summary:     "Get RSS Sync pack policy and minimum seeders settings",
+		Tags:        []string{"Automation"},
+	}, func(ctx context.Context, _ *struct{}) (*struct{ Body automation.RSSSyncSettings }, error) {
+		if _, err := requireAuth(ctx); err != nil {
+			return nil, err
+		}
+		cfg, err := s.automation.GetRSSSettings(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		return &struct{ Body automation.RSSSyncSettings }{Body: *cfg}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "update-rss-settings",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/automation/rss/settings",
+		Summary:     "Update RSS Sync pack policy and minimum seeders settings (admin)",
+		Tags:        []string{"Automation"},
+	}, func(ctx context.Context, input *struct {
+		Body struct {
+			PackPolicy string `json:"pack_policy" enum:"skip,majority,any_wanted"`
+			MinSeeders int    `json:"min_seeders" minimum:"0"`
+		}
+	}) (*struct{ Body automation.RSSSyncSettings }, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		cfg, err := s.automation.UpdateRSSSettings(ctx, input.Body.PackPolicy, input.Body.MinSeeders)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return &struct{ Body automation.RSSSyncSettings }{Body: *cfg}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "preview-rss-sync",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/automation/rss/preview",
+		Summary:     "Dry-run RSS Sync against live indexer feeds without grabbing (admin)",
+		Tags:        []string{"Automation"},
+	}, func(ctx context.Context, input *struct {
+		Body struct {
+			PackPolicy string `json:"pack_policy,omitempty" required:"false"`
+			MinSeeders *int   `json:"min_seeders,omitempty" required:"false"`
+		}
+	}) (*struct{ Body automation.RSSSyncResult }, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		var override *automation.RSSSyncSettings
+		if input.Body.PackPolicy != "" || input.Body.MinSeeders != nil {
+			override = &automation.RSSSyncSettings{
+				PackPolicy: input.Body.PackPolicy,
+				MinSeeders: -1,
+			}
+			if input.Body.MinSeeders != nil {
+				override.MinSeeders = *input.Body.MinSeeders
+			}
+		}
+		res, err := s.automation.PreviewRSSSync(ctx, override)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return &struct{ Body automation.RSSSyncResult }{Body: *res}, nil
+	})
+
 	// --- Remote Path Mappings ---
 	huma.Register(s.api, huma.Operation{
 		OperationID: "list-path-mappings",
