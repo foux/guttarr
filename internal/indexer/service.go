@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,7 +57,24 @@ type Release struct {
 	Peers         int           `json:"peers"`
 	PublishDate   string        `json:"publish_date"`
 	MatchesTarget bool          `json:"matches_target"`
+	MatchKind     string        `json:"match_kind,omitempty"` // exact | title | pack | ""
+	MatchedQuery  string        `json:"matched_query,omitempty"`
 	Parsed        ParsedRelease `json:"parsed"`
+}
+
+// SearchOptions configures single-query or smart parallel multi-query release search.
+type SearchOptions struct {
+	Query       string
+	SeriesID    string
+	IssueID     string
+	IssueNumber string
+	Smart       bool
+}
+
+// SearchResult contains deduplicated ranked releases and the list of executed queries.
+type SearchResult struct {
+	Releases []Release     `json:"releases"`
+	Queries  []SearchQuery `json:"queries"`
 }
 
 // Service manages Prowlarr integration, manual indexers, and release searches.
@@ -297,73 +315,156 @@ func (s *Service) DeleteIndexer(ctx context.Context, id string) error {
 // SearchReleases searches Prowlarr (if enabled) and all manual enabled Torznab/Newznab indexers.
 // If targetIssue is non-empty, releases matching that issue number receive a strong ranking boost.
 func (s *Service) SearchReleases(ctx context.Context, query string, targetIssue ...string) ([]Release, error) {
-	query = strings.TrimSpace(query)
-	if query == "" {
-		return []Release{}, nil
-	}
-	wantNum := ""
+	issNum := ""
 	if len(targetIssue) > 0 {
-		wantNum = strings.ToLower(strings.TrimLeft(strings.TrimSpace(targetIssue[0]), "#0"))
-		if wantNum == "" && strings.TrimSpace(targetIssue[0]) != "" {
-			wantNum = "0"
+		issNum = targetIssue[0]
+	}
+	res, err := s.SearchSmart(ctx, SearchOptions{
+		Query:       query,
+		IssueNumber: issNum,
+		Smart:       false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Releases, nil
+}
+
+type manualIndexerRow struct {
+	name, proto, rawURL, apiKey, cats string
+}
+
+// SearchSmart executes either an explicit manual query or up to 3 parallel normalized queries
+// (by issue number, by album title, and series-wide for packs), deduplicates results, and ranks matches.
+func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchResult, error) {
+	var seriesTitle, issueTitle string
+	targetNum := strings.TrimSpace(opts.IssueNumber)
+
+	if strings.TrimSpace(opts.SeriesID) != "" {
+		_ = s.db.QueryRowContext(ctx, "SELECT title FROM series WHERE id = ?", opts.SeriesID).Scan(&seriesTitle)
+	}
+	if strings.TrimSpace(opts.IssueID) != "" {
+		var dbNum, dbTitle, dbSeriesID string
+		if err := s.db.QueryRowContext(ctx,
+			"SELECT series_id, number, title FROM issues WHERE id = ?", opts.IssueID,
+		).Scan(&dbSeriesID, &dbNum, &dbTitle); err == nil {
+			if targetNum == "" {
+				targetNum = dbNum
+			}
+			issueTitle = dbTitle
+			if seriesTitle == "" && dbSeriesID != "" {
+				_ = s.db.QueryRowContext(ctx, "SELECT title FROM series WHERE id = ?", dbSeriesID).Scan(&seriesTitle)
+			}
 		}
 	}
 
+	var queries []SearchQuery
+	if opts.Smart && seriesTitle != "" {
+		queries = BuildSearchQueries(seriesTitle, targetNum, issueTitle)
+	} else {
+		q := strings.TrimSpace(opts.Query)
+		if q != "" {
+			queries = append(queries, SearchQuery{Query: q, Reason: "manual"})
+			if opts.Smart {
+				if norm := NormalizeSearchTitle(q); norm != "" && !strings.EqualFold(norm, q) {
+					queries = append(queries, SearchQuery{Query: norm, Reason: "normalized"})
+				}
+			}
+		}
+	}
+
+	if len(queries) == 0 {
+		return &SearchResult{Releases: []Release{}, Queries: []SearchQuery{}}, nil
+	}
+
+	// Load Prowlarr config and manual indexers upfront so no *sql.Rows stays open during network I/O.
+	var pCfg *ProwlarrConfig
+	if cfg, err := s.GetProwlarrConfig(ctx, false); err == nil && cfg.Enabled && cfg.URL != "" && cfg.APIKey != "" {
+		pCfg = cfg
+	}
+
+	manualIndexers := make([]manualIndexerRow, 0)
+	if rows, err := s.db.QueryContext(ctx, `
+		SELECT name, protocol, url, api_key, categories
+		FROM indexers WHERE enabled = 1 AND prowlarr_id = 0`); err == nil {
+		for rows.Next() {
+			var r manualIndexerRow
+			if err := rows.Scan(&r.name, &r.proto, &r.rawURL, &r.apiKey, &r.cats); err == nil {
+				manualIndexers = append(manualIndexers, r)
+			}
+		}
+		_ = rows.Close()
+	}
+
+	// Execute all planned queries concurrently.
+	perQueryResults := make([][]Release, len(queries))
+	var wg sync.WaitGroup
+	for qi, sq := range queries {
+		wg.Add(1)
+		go func(idx int, qStr string) {
+			defer wg.Done()
+			var batch []Release
+			if pCfg != nil {
+				if pRels, err := s.searchProwlarr(ctx, pCfg, qStr); err == nil {
+					batch = append(batch, pRels...)
+				}
+			}
+			for _, mi := range manualIndexers {
+				if mRels, err := s.searchTorznab(ctx, mi.name, mi.proto, mi.rawURL, mi.apiKey, mi.cats, qStr); err == nil {
+					batch = append(batch, mRels...)
+				}
+			}
+			for i := range batch {
+				batch[i].MatchedQuery = qStr
+			}
+			perQueryResults[idx] = batch
+		}(qi, sq.Query)
+	}
+	wg.Wait()
+
+	// Merge and deduplicate while preserving highest-priority query attribution.
 	releases := make([]Release, 0)
 	seen := make(map[string]bool)
-
-	// 1. Prowlarr unified search API.
-	if pCfg, err := s.GetProwlarrConfig(ctx, false); err == nil && pCfg.Enabled && pCfg.URL != "" && pCfg.APIKey != "" {
-		pRels, err := s.searchProwlarr(ctx, pCfg, query)
-		if err == nil {
-			for _, r := range pRels {
-				key := r.GUID
-				if key == "" {
-					key = r.Title + "|" + r.Indexer
-				}
-				if !seen[key] {
-					seen[key] = true
-					releases = append(releases, r)
-				}
+	for _, batch := range perQueryResults {
+		for _, r := range batch {
+			key := strings.TrimSpace(r.GUID)
+			if key == "" {
+				key = strings.ToLower(strings.TrimSpace(r.Title)) + "|" + strings.ToLower(strings.TrimSpace(r.Indexer))
 			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			releases = append(releases, r)
 		}
 	}
 
-	// 2. Manual (non-Prowlarr) Torznab / Newznab indexers.
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT name, protocol, url, api_key, categories
-		FROM indexers WHERE enabled = 1 AND prowlarr_id = 0`)
-	if err == nil {
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var name, proto, rawURL, apiKey, cats string
-			if err := rows.Scan(&name, &proto, &rawURL, &apiKey, &cats); err != nil {
-				continue
-			}
-			mRels, err := s.searchTorznab(ctx, name, proto, rawURL, apiKey, cats, query)
-			if err != nil {
-				continue
-			}
-			for _, r := range mRels {
-				key := r.GUID
-				if key == "" {
-					key = r.Title + "|" + r.Indexer
-				}
-				if !seen[key] {
-					seen[key] = true
-					releases = append(releases, r)
-				}
-			}
-		}
+	// Rank matches (exact number > album title match > covering pack > others).
+	wantNum := normalizeIssueNumKey(targetNum)
+	wantTitleFold := ""
+	if !IsGenericIssueTitle(issueTitle, targetNum) {
+		wantTitleFold = FoldForTitleMatch(issueTitle)
 	}
 
-	if wantNum != "" {
-		for i := range releases {
-			parsedNum := strings.ToLower(strings.TrimLeft(strings.TrimSpace(releases[i].Parsed.IssueNumber), "#0"))
-			if parsedNum == wantNum {
-				releases[i].MatchesTarget = true
-				releases[i].Parsed.Score += 100
-			}
+	for i := range releases {
+		r := &releases[i]
+		parsedNum := normalizeIssueNumKey(r.Parsed.IssueNumber)
+
+		switch {
+		case wantNum != "" && !r.Parsed.IsPack && parsedNum == wantNum:
+			r.MatchesTarget = true
+			r.MatchKind = "exact"
+			r.Parsed.Score += 120
+		case wantTitleFold != "" && !r.Parsed.IsPack &&
+			(parsedNum == "" || wantNum == "" || parsedNum == wantNum) &&
+			strings.Contains(FoldForTitleMatch(r.Title), wantTitleFold):
+			r.MatchesTarget = true
+			r.MatchKind = "title"
+			r.Parsed.Score += 105
+		case wantNum != "" && r.Parsed.CoversIssue(targetNum):
+			r.MatchesTarget = true
+			r.MatchKind = "pack"
+			r.Parsed.Score += 80
 		}
 	}
 
@@ -374,7 +475,22 @@ func (s *Service) SearchReleases(ctx context.Context, query string, targetIssue 
 		return releases[i].Seeders > releases[j].Seeders
 	})
 
-	return releases, nil
+	return &SearchResult{
+		Releases: releases,
+		Queries:  queries,
+	}, nil
+}
+
+func normalizeIssueNumKey(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	k := strings.ToLower(strings.TrimLeft(trimmed, "#0"))
+	if k == "" {
+		return "0"
+	}
+	return k
 }
 
 func (s *Service) searchProwlarr(ctx context.Context, cfg *ProwlarrConfig, query string) ([]Release, error) {

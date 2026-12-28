@@ -348,6 +348,11 @@ export interface IndexerInfo {
   created_at: string;
 }
 
+export interface SearchQueryInfo {
+  query: string;
+  reason: string;
+}
+
 export interface ReleaseItem {
   guid: string;
   title: string;
@@ -360,6 +365,8 @@ export interface ReleaseItem {
   peers: number;
   publish_date: string;
   matches_target: boolean;
+  match_kind?: 'exact' | 'title' | 'pack' | '';
+  matched_query?: string;
   parsed: {
     issue_number: string;
     issue_type: string;
@@ -367,6 +374,10 @@ export interface ReleaseItem {
     language: string;
     year: number;
     score: number;
+    is_pack?: boolean;
+    pack_start?: number;
+    pack_end?: number;
+    pack_label?: string;
   };
 }
 
@@ -703,10 +714,30 @@ export const api = {
     }),
   deleteIndexer: (id: string) =>
     request<void>(`/api/v1/indexers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  searchReleases: (query: string, issueNumber?: string) => {
-    const qs = new URLSearchParams({ query });
-    if (issueNumber) qs.set('issue_number', issueNumber);
-    return request<{ releases: ReleaseItem[] }>(`/api/v1/releases/search?${qs.toString()}`);
+  searchReleases: (
+    query: string,
+    opts?:
+      | string
+      | {
+          seriesId?: string;
+          issueId?: string;
+          issueNumber?: string;
+          smart?: boolean;
+        },
+  ) => {
+    const qs = new URLSearchParams();
+    if (query) qs.set('query', query);
+    if (typeof opts === 'string') {
+      if (opts) qs.set('issue_number', opts);
+    } else if (opts) {
+      if (opts.seriesId) qs.set('series_id', opts.seriesId);
+      if (opts.issueId) qs.set('issue_id', opts.issueId);
+      if (opts.issueNumber) qs.set('issue_number', opts.issueNumber);
+      if (opts.smart) qs.set('smart', 'true');
+    }
+    return request<{ releases: ReleaseItem[]; queries?: SearchQueryInfo[] }>(
+      `/api/v1/releases/search?${qs.toString()}`,
+    );
   },
   grabRelease: (payload: {
     series_id?: string;

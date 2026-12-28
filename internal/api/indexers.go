@@ -52,7 +52,8 @@ type CreateIndexerInput struct {
 
 type ReleasesOutput struct {
 	Body struct {
-		Releases []indexer.Release `json:"releases"`
+		Releases []indexer.Release     `json:"releases"`
+		Queries  []indexer.SearchQuery `json:"queries,omitempty"`
 	}
 }
 
@@ -194,21 +195,31 @@ func (s *Server) registerIndexerRoutes() {
 		OperationID: "search-releases",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/releases/search",
-		Summary:     "Search releases across Prowlarr and enabled Torznab/Newznab indexers",
+		Summary:     "Search releases across Prowlarr and enabled Torznab/Newznab indexers (single or smart multi-query)",
 		Tags:        []string{"Indexers"},
 	}, func(ctx context.Context, in *struct {
-		Query       string `query:"query" minLength:"1"`
+		Query       string `query:"query"`
+		SeriesID    string `query:"series_id"`
+		IssueID     string `query:"issue_id"`
 		IssueNumber string `query:"issue_number"`
+		Smart       bool   `query:"smart"`
 	}) (*ReleasesOutput, error) {
 		if _, err := requireAuth(ctx); err != nil {
 			return nil, err
 		}
-		rels, err := s.indexers.SearchReleases(ctx, in.Query, in.IssueNumber)
+		res, err := s.indexers.SearchSmart(ctx, indexer.SearchOptions{
+			Query:       in.Query,
+			SeriesID:    in.SeriesID,
+			IssueID:     in.IssueID,
+			IssueNumber: in.IssueNumber,
+			Smart:       in.Smart,
+		})
 		if err != nil {
 			return nil, huma.Error502BadGateway(err.Error())
 		}
 		out := &ReleasesOutput{}
-		out.Body.Releases = rels
+		out.Body.Releases = res.Releases
+		out.Body.Queries = res.Queries
 		return out, nil
 	})
 }
