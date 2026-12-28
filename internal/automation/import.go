@@ -534,6 +534,13 @@ func (s *Service) ListEnrichedQueue(ctx context.Context) ([]EnrichedQueueItem, e
 		if ri != rj {
 			return ri < rj
 		}
+		ai, aj := out[i].AddedAt, out[j].AddedAt
+		if ai != nil && aj != nil && !ai.Equal(*aj) {
+			return ai.After(*aj)
+		}
+		if (ai != nil) != (aj != nil) {
+			return ai != nil
+		}
 		return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title)
 	})
 

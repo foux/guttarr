@@ -31,6 +31,7 @@ type torrentStub struct {
 	Size        int64   `json:"size"`
 	ContentPath string  `json:"content_path"`
 	Category    string  `json:"category"`
+	AddedOn     int64   `json:"added_on,omitempty"`
 }
 
 func setupImportTestEnv(t *testing.T, torrents *[]torrentStub) (context.Context, *sql.DB, string, string, *automation.Service, string) {
@@ -306,16 +307,29 @@ func TestEnrichedQueueStatusAndPrioritySort(t *testing.T) {
 		{"weh-15", "15", "Tome 15"},
 	})
 
-	// Mark #13 as already imported in library.
+	// Mark #13 and #12 as already imported in library to verify newest-first tie-breaking within same status.
 	now := time.Now().UTC()
-	createMinimalCBZ(t, filepath.Join(libDir, "World's End Harem", "World's End Harem - T13 - Tome 13.cbz"))
 	_, err := db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, title, issue_type, release_date, monitored, status, created_at, updated_at)
+		VALUES ('weh-12', 'ser-weh', '12', 0, 'Tome 12', 'volume', '2025-12-01', 1, 'downloaded', ?, ?)`, now, now)
+	require.NoError(t, err)
+	createMinimalCBZ(t, filepath.Join(libDir, "World's End Harem", "World's End Harem - T12 - Tome 12.cbz"))
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO book_files (id, series_id, issue_id, relative_path, format, size_bytes, is_hardlinked, created_at)
+		VALUES ('bf-12', 'ser-weh', 'weh-12', 'World''s End Harem - T12 - Tome 12.cbz', 'cbz', 100, 0, ?)`, now)
+	require.NoError(t, err)
+
+	createMinimalCBZ(t, filepath.Join(libDir, "World's End Harem", "World's End Harem - T13 - Tome 13.cbz"))
+	_, err = db.ExecContext(ctx, `
 		INSERT INTO book_files (id, series_id, issue_id, relative_path, format, size_bytes, is_hardlinked, created_at)
 		VALUES ('bf-13', 'ser-weh', 'weh-13', 'World''s End Harem - T13 - Tome 13.cbz', 'cbz', 100, 0, ?)`, now)
 	require.NoError(t, err)
 
-	importedFile := filepath.Join(dlDir, "Worlds.End.Harem.T13.cbz")
-	createMinimalCBZ(t, importedFile)
+	importedOlderFile := filepath.Join(dlDir, "AAA_Worlds.End.Harem.T12.cbz")
+	createMinimalCBZ(t, importedOlderFile)
+
+	importedNewerFile := filepath.Join(dlDir, "ZZZ_Worlds.End.Harem.T13.cbz")
+	createMinimalCBZ(t, importedNewerFile)
 
 	pendingFile := filepath.Join(dlDir, "Worlds.End.Harem.T14.cbz")
 	createMinimalCBZ(t, pendingFile)
@@ -330,22 +344,26 @@ func TestEnrichedQueueStatusAndPrioritySort(t *testing.T) {
 
 	// Intentionally scrambled order from download client.
 	torrents = []torrentStub{
-		{Hash: "1", Name: "Worlds.End.Harem.T13.cbz", State: "uploading", Progress: 1.0, ContentPath: importedFile, Category: "guttarr"},
-		{Hash: "2", Name: "Worlds.End.Harem.T14.cbz", State: "uploading", Progress: 1.0, ContentPath: pendingFile, Category: "guttarr"},
-		{Hash: "3", Name: "Mystery_Album_Without_Series.cbz", State: "uploading", Progress: 1.0, ContentPath: unmatchedFile, Category: "guttarr"},
-		{Hash: "4", Name: "Worlds.End.Harem.T13-T15", State: "uploading", Progress: 1.0, ContentPath: partialDir, Category: "guttarr"},
-		{Hash: "5", Name: "Active.Download.T99.cbz", State: "downloading", Progress: 0.42, ContentPath: "", Category: "guttarr"},
+		{Hash: "0", Name: "AAA_Worlds.End.Harem.T12.cbz", State: "uploading", Progress: 1.0, ContentPath: importedOlderFile, Category: "guttarr", AddedOn: 1700000100},
+		{Hash: "1", Name: "ZZZ_Worlds.End.Harem.T13.cbz", State: "uploading", Progress: 1.0, ContentPath: importedNewerFile, Category: "guttarr", AddedOn: 1700000900},
+		{Hash: "2", Name: "Worlds.End.Harem.T14.cbz", State: "uploading", Progress: 1.0, ContentPath: pendingFile, Category: "guttarr", AddedOn: 1700000500},
+		{Hash: "3", Name: "Mystery_Album_Without_Series.cbz", State: "uploading", Progress: 1.0, ContentPath: unmatchedFile, Category: "guttarr", AddedOn: 1700000400},
+		{Hash: "4", Name: "Worlds.End.Harem.T13-T15", State: "uploading", Progress: 1.0, ContentPath: partialDir, Category: "guttarr", AddedOn: 1700000300},
+		{Hash: "5", Name: "Active.Download.T99.cbz", State: "downloading", Progress: 0.42, ContentPath: "", Category: "guttarr", AddedOn: 1700001000},
 	}
 
 	queue, err := autoSvc.ListEnrichedQueue(ctx)
 	require.NoError(t, err)
-	require.Len(t, queue, 5)
+	require.Len(t, queue, 6)
 
 	assert.Equal(t, "downloading", queue[0].ImportState)
 	assert.Equal(t, "needs_manual_import", queue[1].ImportState)
 	assert.Equal(t, "partial", queue[2].ImportState)
 	assert.Equal(t, "pending_import", queue[3].ImportState)
 	assert.Equal(t, "imported", queue[4].ImportState)
+	assert.Equal(t, "ZZZ_Worlds.End.Harem.T13.cbz", queue[4].Title, "newer added_on should sort before older within same status")
+	assert.Equal(t, "imported", queue[5].ImportState)
+	assert.Equal(t, "AAA_Worlds.End.Harem.T12.cbz", queue[5].Title)
 }
 
 func TestExecuteManualImportWithOverridesAndReplace(t *testing.T) {

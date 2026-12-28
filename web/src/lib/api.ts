@@ -406,6 +406,7 @@ export interface QueueItem {
   speed_bytes: number;
   save_path?: string;
   category: string;
+  added_at?: string;
   local_path?: string;
   import_state?: 'downloading' | 'pending_import' | 'partial' | 'needs_manual_import' | 'imported';
   import_detail?: string;

@@ -7,6 +7,37 @@ interface ActivityQueueViewProps {
   isAdmin?: boolean;
 }
 
+type QueueSortKey = 'status' | 'added' | 'title' | 'size';
+
+function importStatePriority(state?: QueueItem['import_state']): number {
+  switch (state) {
+    case 'downloading':
+      return 0;
+    case 'needs_manual_import':
+      return 1;
+    case 'partial':
+      return 2;
+    case 'pending_import':
+      return 3;
+    case 'imported':
+      return 4;
+    default:
+      return 5;
+  }
+}
+
+function formatAddedAt(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 function renderImportBadge(item: QueueItem) {
   switch (item.import_state) {
     case 'imported':
@@ -52,6 +83,8 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
   const [modalQuery, setModalQuery] = useState<string | null>(null);
   const [manualImportItem, setManualImportItem] = useState<QueueItem | null>(null);
   const [showImported, setShowImported] = useState(false);
+  const [sortKey, setSortKey] = useState<QueueSortKey>('status');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [runningAutoImport, setRunningAutoImport] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
@@ -94,10 +127,50 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
     [items],
   );
 
+  function handleSort(key: QueueSortKey) {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+      return;
+    }
+    setSortKey(key);
+    setSortDir(key === 'added' || key === 'size' ? 'desc' : 'asc');
+  }
+
   const visibleItems = useMemo(() => {
-    if (showImported) return items;
-    return items.filter((it) => it.import_state !== 'imported');
-  }, [items, showImported]);
+    const filtered = showImported
+      ? items
+      : items.filter((it) => it.import_state !== 'imported');
+
+    const addedMs = (it: QueueItem) => {
+      if (!it.added_at) return 0;
+      const ms = Date.parse(it.added_at);
+      return Number.isNaN(ms) ? 0 : ms;
+    };
+
+    return [...filtered].sort((a, b) => {
+      const dir = sortDir === 'asc' ? 1 : -1;
+      switch (sortKey) {
+        case 'title':
+          return a.title.localeCompare(b.title) * dir;
+        case 'size':
+          return (a.size_bytes - b.size_bytes) * dir;
+        case 'added': {
+          const diff = addedMs(a) - addedMs(b);
+          if (diff !== 0) return diff * dir;
+          return a.title.localeCompare(b.title);
+        }
+        case 'status':
+        default: {
+          const pDiff = importStatePriority(a.import_state) - importStatePriority(b.import_state);
+          if (pDiff !== 0) return pDiff * dir;
+          // Secondary sort: most recently added first
+          const tDiff = addedMs(b) - addedMs(a);
+          if (tDiff !== 0) return tDiff;
+          return a.title.localeCompare(b.title);
+        }
+      }
+    });
+  }, [items, showImported, sortKey, sortDir]);
 
   async function handleRunAutoImport() {
     setRunningAutoImport(true);
@@ -234,11 +307,57 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
             <table className="w-full text-left text-xs">
               <thead className="border-b border-zinc-800 text-zinc-400">
                 <tr>
-                  <th className="px-4 py-2.5">Title</th>
+                  <th className="px-4 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('title')}
+                      className="inline-flex cursor-pointer items-center gap-1 hover:text-zinc-200"
+                    >
+                      <span>Title</span>
+                      {sortKey === 'title' && (
+                        <span className="text-amber-400">{sortDir === 'asc' ? '↑' : '↓'}</span>
+                      )}
+                    </button>
+                  </th>
                   <th className="px-3 py-2.5">Client</th>
-                  <th className="px-3 py-2.5">Size</th>
+                  <th className="px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('size')}
+                      className="inline-flex cursor-pointer items-center gap-1 hover:text-zinc-200"
+                    >
+                      <span>Size</span>
+                      {sortKey === 'size' && (
+                        <span className="text-amber-400">{sortDir === 'asc' ? '↑' : '↓'}</span>
+                      )}
+                    </button>
+                  </th>
+                  <th className="px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('added')}
+                      className="inline-flex cursor-pointer items-center gap-1 hover:text-zinc-200"
+                    >
+                      <span>Added</span>
+                      {sortKey === 'added' && (
+                        <span className="text-amber-400">{sortDir === 'asc' ? '↑' : '↓'}</span>
+                      )}
+                    </button>
+                  </th>
                   <th className="px-3 py-2.5">Progress</th>
-                  <th className="px-3 py-2.5">Import Status</th>
+                  <th className="px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('status')}
+                      title="Sorted by import priority, then most recently added"
+                      className="inline-flex cursor-pointer items-center gap-1 hover:text-zinc-200"
+                    >
+                      <span>Import Status</span>
+                      {sortKey === 'status' && (
+                        <span className="text-amber-400">{sortDir === 'asc' ? '↑' : '↓'}</span>
+                      )}
+                    </button>
+                  </th>
                   {isAdmin && <th className="px-4 py-2.5 text-right">Actions</th>}
                 </tr>
               </thead>
@@ -272,6 +391,12 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 font-mono text-zinc-400">
                         {formatBytes(it.size_bytes)}
+                      </td>
+                      <td
+                        className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-zinc-400"
+                        title={it.added_at ? new Date(it.added_at).toLocaleString() : undefined}
+                      >
+                        {formatAddedAt(it.added_at)}
                       </td>
                       <td className="w-36 px-3 py-2.5">
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
