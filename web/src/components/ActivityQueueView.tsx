@@ -1,13 +1,95 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { api, formatBytes, type BackgroundJob, type QueueItem } from '../lib/api';
+import { ManualImportModal } from './ManualImportModal';
 import { ReleaseSearchModal } from './ReleaseSearchModal';
 
-export function ActivityQueueView() {
+interface ActivityQueueViewProps {
+  isAdmin?: boolean;
+}
+
+type QueueSortKey = 'status' | 'added' | 'title' | 'size';
+
+function importStatePriority(state?: QueueItem['import_state']): number {
+  switch (state) {
+    case 'downloading':
+      return 0;
+    case 'needs_manual_import':
+      return 1;
+    case 'partial':
+      return 2;
+    case 'pending_import':
+      return 3;
+    case 'imported':
+      return 4;
+    default:
+      return 5;
+  }
+}
+
+function formatAddedAt(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function renderImportBadge(item: QueueItem) {
+  switch (item.import_state) {
+    case 'imported':
+      return (
+        <span className="inline-flex rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+          ✓ Imported
+        </span>
+      );
+    case 'needs_manual_import':
+      return (
+        <span className="inline-flex rounded-full border border-orange-500/35 bg-orange-500/15 px-2.5 py-0.5 text-[11px] font-medium text-orange-300">
+          ⚠ Needs Manual Import
+        </span>
+      );
+    case 'partial':
+      return (
+        <span className="inline-flex rounded-full border border-amber-500/35 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
+          ⚠ Pack / Partial
+        </span>
+      );
+    case 'pending_import':
+      return (
+        <span className="inline-flex rounded-full border border-sky-500/35 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-medium text-sky-300">
+          ⏳ Pending Import
+        </span>
+      );
+    case 'downloading':
+      return (
+        <span className="inline-flex rounded-full border border-indigo-500/35 bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-medium text-indigo-300">
+          Downloading
+        </span>
+      );
+    default:
+      return <span className="capitalize text-zinc-300">{item.status}</span>;
+  }
+}
+
+export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
   const [items, setItems] = useState<QueueItem[]>([]);
   const [jobs, setJobs] = useState<BackgroundJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [adhocQuery, setAdhocQuery] = useState('');
   const [modalQuery, setModalQuery] = useState<string | null>(null);
+  const [manualImportItem, setManualImportItem] = useState<QueueItem | null>(null);
+  const [showImported, setShowImported] = useState(false);
+  const [sortKey, setSortKey] = useState<QueueSortKey>('status');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [runningAutoImport, setRunningAutoImport] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    tone: 'success' | 'info' | 'error';
+    message: string;
+  } | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
@@ -38,10 +120,94 @@ export function ActivityQueueView() {
         }
         return [job, ...prev].slice(0, 25);
       });
+      if (job.kind === 'import_completed' && job.status !== 'running') {
+        void loadData();
+      }
     };
     window.addEventListener('guttarr:job-update', onJobUpdate);
     return () => window.removeEventListener('guttarr:job-update', onJobUpdate);
-  }, []);
+  }, [loadData]);
+
+  const activeAutoImportJob = useMemo(
+    () => jobs.find((j) => j.kind === 'import_completed' && j.status === 'running'),
+    [jobs],
+  );
+
+  const importedCount = useMemo(
+    () => items.filter((it) => it.import_state === 'imported').length,
+    [items],
+  );
+
+  function handleSort(key: QueueSortKey) {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+      return;
+    }
+    setSortKey(key);
+    setSortDir(key === 'added' || key === 'size' ? 'desc' : 'asc');
+  }
+
+  const visibleItems = useMemo(() => {
+    const filtered = showImported
+      ? items
+      : items.filter((it) => it.import_state !== 'imported');
+
+    const addedMs = (it: QueueItem) => {
+      if (!it.added_at) return 0;
+      const ms = Date.parse(it.added_at);
+      return Number.isNaN(ms) ? 0 : ms;
+    };
+
+    return [...filtered].sort((a, b) => {
+      const dir = sortDir === 'asc' ? 1 : -1;
+      switch (sortKey) {
+        case 'title':
+          return a.title.localeCompare(b.title) * dir;
+        case 'size':
+          return (a.size_bytes - b.size_bytes) * dir;
+        case 'added': {
+          const diff = addedMs(a) - addedMs(b);
+          if (diff !== 0) return diff * dir;
+          return a.title.localeCompare(b.title);
+        }
+        case 'status':
+        default: {
+          const pDiff = importStatePriority(a.import_state) - importStatePriority(b.import_state);
+          if (pDiff !== 0) return pDiff * dir;
+          // Secondary sort: most recently added first
+          const tDiff = addedMs(b) - addedMs(a);
+          if (tDiff !== 0) return tDiff;
+          return a.title.localeCompare(b.title);
+        }
+      }
+    });
+  }, [items, showImported, sortKey, sortDir]);
+
+  async function handleRunAutoImport() {
+    setRunningAutoImport(true);
+    setFeedback(null);
+    try {
+      const task = await api.runTaskNow('import_completed');
+      setFeedback({
+        tone: 'success',
+        message: `Auto-Import finished: ${task.last_message || task.last_status}`,
+      });
+      await loadData();
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : 'Auto-Import failed';
+      if (raw.toLowerCase().includes('already running')) {
+        setFeedback({
+          tone: 'info',
+          message:
+            'An auto-import job is already running in the background (converting/importing completed files). Check "Bulk & Background Jobs" below for live progress.',
+        });
+      } else {
+        setFeedback({ tone: 'error', message: `Auto-Import failed: ${raw}` });
+      }
+    } finally {
+      setRunningAutoImport(false);
+    }
+  }
 
   async function handleCancelJob(jobId: string) {
     setCancellingId(jobId);
@@ -60,22 +226,38 @@ export function ActivityQueueView() {
   }
 
   return (
-    <div className="max-w-5xl space-y-6">
+    <div className="max-w-6xl space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-white">Activity &amp; Queue</h1>
           <p className="mt-1 text-xs text-zinc-400">
-            Manual release search, download queue across qBittorrent/SABnzbd/NZBGet, and bulk job
-            history.
+            Manual release search, download queue with live Guttarr import status &amp; interactive
+            manual import, and bulk job history.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadData()}
-          className="cursor-pointer rounded-xl border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
-        >
-          Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <button
+              type="button"
+              disabled={runningAutoImport || Boolean(activeAutoImportJob)}
+              onClick={() => void handleRunAutoImport()}
+              className="cursor-pointer rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {activeAutoImportJob
+                ? `⏳ Importing (${activeAutoImportJob.current}/${activeAutoImportJob.total})…`
+                : runningAutoImport
+                  ? 'Importing…'
+                  : '⚡ Run Auto-Import'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            className="cursor-pointer rounded-xl border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+          >
+            Refresh
+          </button>
+        </div>
       </div>
 
       {/* Ad-hoc release search */}
@@ -95,11 +277,48 @@ export function ActivityQueueView() {
         </button>
       </form>
 
+      {feedback && (
+        <div
+          className={`flex items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs ${
+            feedback.tone === 'error'
+              ? 'border-red-500/35 bg-red-500/10 text-red-200'
+              : feedback.tone === 'info'
+                ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+          }`}
+        >
+          <span>{feedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="cursor-pointer opacity-70 hover:opacity-100"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Download Queue */}
       <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70">
-        <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3 text-xs">
-          <h2 className="font-semibold text-white">Download Queue</h2>
-          <span className="font-mono text-zinc-500">{items.length}</span>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-4 py-3 text-xs">
+          <div className="flex items-center gap-2">
+            <h2 className="font-semibold text-white">Download Queue</h2>
+            <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-400">
+              {visibleItems.length}
+              {!showImported && importedCount > 0 ? ` / ${items.length}` : ''}
+            </span>
+          </div>
+          {importedCount > 0 && (
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-400 hover:text-zinc-200">
+              <input
+                type="checkbox"
+                checked={showImported}
+                onChange={(e) => setShowImported(e.target.checked)}
+                className="h-3.5 w-3.5 cursor-pointer accent-amber-500"
+              />
+              <span>Show already imported ({importedCount})</span>
+            </label>
+          )}
         </div>
         {loading ? (
           <p className="p-6 text-center text-xs text-zinc-500">Querying download clients…</p>
@@ -107,41 +326,148 @@ export function ActivityQueueView() {
           <p className="p-8 text-center text-xs text-zinc-500">
             Download queue is empty (no active downloads in category guttarr).
           </p>
+        ) : visibleItems.length === 0 ? (
+          <div className="space-y-2 p-8 text-center text-xs text-zinc-400">
+            <p>All {importedCount} completed download(s) are already imported into your library.</p>
+            <button
+              type="button"
+              onClick={() => setShowImported(true)}
+              className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700"
+            >
+              Show {importedCount} imported item(s)
+            </button>
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-zinc-800 text-zinc-400">
                 <tr>
-                  <th className="px-4 py-2.5">Title</th>
+                  <th className="px-4 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('title')}
+                      className="inline-flex cursor-pointer items-center gap-1 hover:text-zinc-200"
+                    >
+                      <span>Title</span>
+                      {sortKey === 'title' && (
+                        <span className="text-amber-400">{sortDir === 'asc' ? '↑' : '↓'}</span>
+                      )}
+                    </button>
+                  </th>
                   <th className="px-3 py-2.5">Client</th>
-                  <th className="px-3 py-2.5">Size</th>
+                  <th className="px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('size')}
+                      className="inline-flex cursor-pointer items-center gap-1 hover:text-zinc-200"
+                    >
+                      <span>Size</span>
+                      {sortKey === 'size' && (
+                        <span className="text-amber-400">{sortDir === 'asc' ? '↑' : '↓'}</span>
+                      )}
+                    </button>
+                  </th>
+                  <th className="px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('added')}
+                      className="inline-flex cursor-pointer items-center gap-1 hover:text-zinc-200"
+                    >
+                      <span>Added</span>
+                      {sortKey === 'added' && (
+                        <span className="text-amber-400">{sortDir === 'asc' ? '↑' : '↓'}</span>
+                      )}
+                    </button>
+                  </th>
                   <th className="px-3 py-2.5">Progress</th>
-                  <th className="px-3 py-2.5">Status</th>
+                  <th className="px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('status')}
+                      title="Sorted by import priority, then most recently added"
+                      className="inline-flex cursor-pointer items-center gap-1 hover:text-zinc-200"
+                    >
+                      <span>Import Status</span>
+                      {sortKey === 'status' && (
+                        <span className="text-amber-400">{sortDir === 'asc' ? '↑' : '↓'}</span>
+                      )}
+                    </button>
+                  </th>
+                  {isAdmin && <th className="px-4 py-2.5 text-right">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800">
-                {items.map((it) => (
-                  <tr key={`${it.client_id}-${it.id}`}>
-                    <td className="px-4 py-2.5 font-mono text-zinc-200">{it.title}</td>
-                    <td className="px-3 py-2.5 font-mono text-zinc-400">{it.client_name}</td>
-                    <td className="px-3 py-2.5 font-mono text-zinc-400">
-                      {formatBytes(it.size_bytes)}
-                    </td>
-                    <td className="w-40 px-3 py-2.5">
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-                        <div
-                          className={`h-full ${it.progress_pct >= 100 ? 'bg-emerald-400' : 'bg-amber-500'}`}
-                          style={{ width: `${Math.min(100, Math.round(it.progress_pct))}%` }}
-                        />
-                      </div>
-                      <div className="mt-0.5 font-mono text-[10px] text-zinc-400">
-                        {Math.round(it.progress_pct)}%
-                        {it.speed_bytes > 0 ? ` · ${formatBytes(it.speed_bytes)}/s` : ''}
-                      </div>
-                    </td>
-                    <td className="px-3 py-2.5 capitalize text-zinc-300">{it.status}</td>
-                  </tr>
-                ))}
+                {visibleItems.map((it) => {
+                  const isCompleted = it.status === 'completed';
+                  const needsAction =
+                    it.import_state === 'needs_manual_import' ||
+                    it.import_state === 'partial' ||
+                    it.import_state === 'pending_import';
+                  return (
+                    <tr
+                      key={`${it.client_id}-${it.id}`}
+                      className={it.import_state === 'imported' ? 'opacity-70' : undefined}
+                    >
+                      <td className="px-4 py-2.5">
+                        <div className="break-words font-mono text-zinc-100">{it.title}</div>
+                        {(it.import_detail || (it.file_count ?? 0) > 1) && (
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+                            {it.import_detail && <span>{it.import_detail}</span>}
+                            {(it.file_count ?? 0) > 1 && (
+                              <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                                {it.file_count} files
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-zinc-400">
+                        {it.client_name}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-zinc-400">
+                        {formatBytes(it.size_bytes)}
+                      </td>
+                      <td
+                        className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-zinc-400"
+                        title={it.added_at ? new Date(it.added_at).toLocaleString() : undefined}
+                      >
+                        {formatAddedAt(it.added_at)}
+                      </td>
+                      <td className="w-36 px-3 py-2.5">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                          <div
+                            className={`h-full ${it.progress_pct >= 100 ? 'bg-emerald-400' : 'bg-amber-500'}`}
+                            style={{ width: `${Math.min(100, Math.round(it.progress_pct))}%` }}
+                          />
+                        </div>
+                        <div className="mt-0.5 font-mono text-[10px] text-zinc-400">
+                          {Math.round(it.progress_pct)}%
+                          {it.speed_bytes > 0 ? ` · ${formatBytes(it.speed_bytes)}/s` : ''}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5">{renderImportBadge(it)}</td>
+                      {isAdmin && (
+                        <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                          {isCompleted ? (
+                            <button
+                              type="button"
+                              onClick={() => setManualImportItem(it)}
+                              className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-medium ${
+                                needsAction
+                                  ? 'border border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                                  : 'border border-zinc-700 bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                              }`}
+                            >
+                              📥 Manual Import
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-zinc-500">Waiting…</span>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -228,6 +554,17 @@ export function ActivityQueueView() {
           initialQuery={modalQuery}
           onClose={() => setModalQuery(null)}
           onGrabbed={() => void loadData()}
+        />
+      )}
+
+      {manualImportItem && (
+        <ManualImportModal
+          item={manualImportItem}
+          onClose={() => setManualImportItem(null)}
+          onImported={(msg) => {
+            setFeedback({ tone: 'success', message: msg });
+            void loadData();
+          }}
         />
       )}
     </div>

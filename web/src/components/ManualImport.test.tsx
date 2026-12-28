@@ -1,0 +1,227 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ActivityQueueView } from './ActivityQueueView';
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('ActivityQueueView & ManualImportModal', () => {
+  it('filters already-imported queue items by default, runs auto-import, and executes manual import with overrides', async () => {
+    const manualPayloads: unknown[] = [];
+    let autoImportCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+
+      if (url === '/api/v1/queue') {
+        return jsonResponse({
+          items: [
+            {
+              id: 'q-unmatched',
+              client_id: 'c1',
+              client_name: 'qBittorrent',
+              client_type: 'qbittorrent',
+              title: 'Mystery.Pack.T01-T02',
+              status: 'completed',
+              progress_pct: 100,
+              size_bytes: 200_000_000,
+              speed_bytes: 0,
+              save_path: '/downloads/Mystery.Pack.T01-T02',
+              local_path: '/downloads/Mystery.Pack.T01-T02',
+              category: 'guttarr',
+              added_at: '2026-12-28T08:00:00Z',
+              import_state: 'partial',
+              import_detail: '1 new to import · 1 on disk · 1 unmatched',
+              file_count: 3,
+            },
+            {
+              id: 'q-done',
+              client_id: 'c1',
+              client_name: 'qBittorrent',
+              client_type: 'qbittorrent',
+              title: 'Les.Vieux.Fourneaux.T09.CBR',
+              status: 'completed',
+              progress_pct: 100,
+              size_bytes: 332_000_000,
+              speed_bytes: 0,
+              save_path: '/downloads/Les.Vieux.Fourneaux.T09.CBR',
+              category: 'guttarr',
+              added_at: '2026-12-27T20:00:00Z',
+              import_state: 'imported',
+              import_detail: 'Imported (1 file in library)',
+              file_count: 1,
+            },
+          ],
+        });
+      }
+
+      if (url === '/api/v1/jobs') {
+        return jsonResponse({ jobs: [] });
+      }
+
+      if (url === '/api/v1/automation/tasks/import_completed/run') {
+        autoImportCalls++;
+        return jsonResponse({
+          id: 'import_completed',
+          name: 'Import Completed Downloads',
+          enabled: true,
+          interval_minutes: 5,
+          last_status: 'ok',
+          last_message: '1 imported',
+        });
+      }
+
+      if (url === '/api/v1/import/inspect') {
+        return jsonResponse({
+          title: 'Mystery.Pack.T01-T02',
+          local_path: '/downloads/Mystery.Pack.T01-T02',
+          files: [
+            {
+              path: '/downloads/Mystery.Pack.T01-T02/YBJ_T01.cbz',
+              relative_name: 'YBJ_T01.cbz',
+              format: 'cbz',
+              size_bytes: 80_000_000,
+              series_id: 'ser-ybj',
+              issue_id: 'iss-1',
+              already_on_disk: true,
+              alt_format_skipped: false,
+              default_selected: false,
+              note: 'Already on disk',
+            },
+            {
+              path: '/downloads/Mystery.Pack.T01-T02/YBJ_T02.cbz',
+              relative_name: 'YBJ_T02.cbz',
+              format: 'cbz',
+              size_bytes: 82_000_000,
+              series_id: 'ser-ybj',
+              issue_id: 'iss-2',
+              already_on_disk: false,
+              alt_format_skipped: false,
+              default_selected: true,
+              note: 'Ready to import',
+            },
+            {
+              path: '/downloads/Mystery.Pack.T01-T02/Bonus_File.cbz',
+              relative_name: 'Bonus_File.cbz',
+              format: 'cbz',
+              size_bytes: 38_000_000,
+              already_on_disk: false,
+              alt_format_skipped: false,
+              default_selected: false,
+              note: 'Select series & issue',
+            },
+          ],
+        });
+      }
+
+      if (url === '/api/v1/series') {
+        return jsonResponse({
+          series: [
+            { id: 'ser-ybj', title: 'Young Black Jack' },
+            { id: 'ser-gaston', title: 'Gaston (2018)' },
+          ],
+        });
+      }
+
+      if (url === '/api/v1/series/ser-ybj') {
+        return jsonResponse({
+          id: 'ser-ybj',
+          title: 'Young Black Jack',
+          issues: [
+            { id: 'iss-1', number: '1', title: 'Tome 1', file: { id: 'bf1', relative_path: 'T01.cbz' } },
+            { id: 'iss-2', number: '2', title: 'Tome 2' },
+            { id: 'iss-3', number: '3', title: 'Tome 3' },
+          ],
+        });
+      }
+
+      if (url === '/api/v1/series/ser-gaston') {
+        return jsonResponse({
+          id: 'ser-gaston',
+          title: 'Gaston (2018)',
+          issues: [{ id: 'g-23', number: '23', title: 'Des boum et des paf' }],
+        });
+      }
+
+      if (url === '/api/v1/import/manual') {
+        manualPayloads.push(JSON.parse(String(init?.body ?? '{}')));
+        return jsonResponse({ imported: 2, skipped: 0 });
+      }
+
+      return jsonResponse({});
+    });
+
+    render(<ActivityQueueView isAdmin />);
+
+    // Partial item visible, imported item hidden by default.
+    expect(await screen.findByText('Mystery.Pack.T01-T02')).toBeInTheDocument();
+    expect(screen.getByText('⚠ Pack / Partial')).toBeInTheDocument();
+    expect(screen.queryByText('Les.Vieux.Fourneaux.T09.CBR')).not.toBeInTheDocument();
+
+    // Toggling "Show already imported" reveals the imported item.
+    fireEvent.click(screen.getByLabelText(/Show already imported/i));
+    expect(screen.getByText('Les.Vieux.Fourneaux.T09.CBR')).toBeInTheDocument();
+    expect(screen.getByText('✓ Imported')).toBeInTheDocument();
+
+    // Quick "Run Auto-Import" triggers the scheduled task.
+    fireEvent.click(screen.getByRole('button', { name: /Run Auto-Import/i }));
+    await waitFor(() => {
+      expect(autoImportCalls).toBe(1);
+    });
+    expect(await screen.findByText(/Auto-Import finished: 1 imported/i)).toBeInTheDocument();
+
+    // Open Manual Import on the partial pack.
+    const manualButtons = screen.getAllByRole('button', { name: /Manual Import/i });
+    fireEvent.click(manualButtons[0]);
+
+    expect(await screen.findByText('YBJ_T02.cbz')).toBeInTheDocument();
+    expect(screen.getByText('Already on disk (skip)')).toBeInTheDocument();
+    expect(screen.getByText('✓ Ready to import')).toBeInTheDocument();
+
+    // Override Bonus_File.cbz to Gaston (2018) #23 — selecting a missing issue auto-checks it.
+    fireEvent.change(screen.getByLabelText('Series for Bonus_File.cbz'), {
+      target: { value: 'ser-gaston' },
+    });
+    await waitFor(() => {
+      const issueSelect = screen.getByLabelText('Issue for Bonus_File.cbz') as HTMLSelectElement;
+      expect(issueSelect.disabled).toBe(false);
+    });
+    fireEvent.change(screen.getByLabelText('Issue for Bonus_File.cbz'), {
+      target: { value: 'g-23' },
+    });
+
+    // Submit should now import 2 selected files (YBJ_T02.cbz + Bonus_File.cbz).
+    const importBtn = screen.getByRole('button', { name: /Import 2 selected file\(s\)/i });
+    expect(importBtn).not.toBeDisabled();
+    fireEvent.click(importBtn);
+
+    await waitFor(() => {
+      expect(manualPayloads).toHaveLength(1);
+    });
+    expect(manualPayloads[0]).toEqual({
+      release_title: 'Mystery.Pack.T01-T02',
+      items: [
+        {
+          path: '/downloads/Mystery.Pack.T01-T02/YBJ_T02.cbz',
+          series_id: 'ser-ybj',
+          issue_id: 'iss-2',
+          replace_existing: false,
+        },
+        {
+          path: '/downloads/Mystery.Pack.T01-T02/Bonus_File.cbz',
+          series_id: 'ser-gaston',
+          issue_id: 'g-23',
+          replace_existing: false,
+        },
+      ],
+    });
+  });
+});

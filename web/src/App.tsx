@@ -369,7 +369,7 @@ export function App() {
         {section === 'import-library' && <ImportLibraryView onImported={openSeries} />}
         {section === 'calendar' && <CalendarView onOpenSeries={openSeries} />}
         {section === 'reading-lists' && <ReadingListsView isAdmin={isAdmin} />}
-        {section === 'activity' && <ActivityQueueView />}
+        {section === 'activity' && <ActivityQueueView isAdmin={isAdmin} />}
         {section === 'root-folders' && (
           <RootFoldersView isAdmin={isAdmin} onCountChange={setRfCount} />
         )}

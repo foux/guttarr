@@ -43,8 +43,9 @@ type QueueItem struct {
 	ProgressPct float64 `json:"progress_pct"`
 	SizeBytes   int64   `json:"size_bytes"`
 	SpeedBytes  int64   `json:"speed_bytes"`
-	SavePath    string  `json:"save_path,omitempty"`
-	Category    string  `json:"category"`
+	SavePath    string     `json:"save_path,omitempty"`
+	Category    string     `json:"category"`
+	AddedAt     *time.Time `json:"added_at,omitempty"`
 }
 
 // Protocol returns "torrent" or "usenet" for a download client type.
@@ -260,6 +261,7 @@ func queueQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig) 
 		DlSpeed     int64   `json:"dlspeed"`
 		ContentPath string  `json:"content_path"`
 		Category    string  `json:"category"`
+		AddedOn     int64   `json:"added_on"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&torrents); err != nil {
 		return nil, err
@@ -275,6 +277,11 @@ func queueQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig) 
 		} else if strings.Contains(strings.ToLower(t.State), "error") {
 			status = "error"
 		}
+		var addedAt *time.Time
+		if t.AddedOn > 0 {
+			tm := time.Unix(t.AddedOn, 0).UTC()
+			addedAt = &tm
+		}
 		out = append(out, QueueItem{
 			ID:          t.Hash,
 			ClientID:    cfg.ID,
@@ -287,6 +294,7 @@ func queueQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig) 
 			SpeedBytes:  t.DlSpeed,
 			SavePath:    t.ContentPath,
 			Category:    t.Category,
+			AddedAt:     addedAt,
 		})
 	}
 	return out, nil

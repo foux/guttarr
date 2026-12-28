@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/foux/guttarr/internal/automation"
 	"github.com/foux/guttarr/internal/downloader"
 	"github.com/foux/guttarr/internal/notify"
 )
@@ -47,7 +48,7 @@ type GrabReleaseInput struct {
 
 type QueueOutput struct {
 	Body struct {
-		Items []downloader.QueueItem `json:"items"`
+		Items []automation.EnrichedQueueItem `json:"items"`
 	}
 }
 
@@ -182,13 +183,13 @@ func (s *Server) registerDownloaderRoutes() {
 		OperationID: "list-queue",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/queue",
-		Summary:     "Get unified live download queue across all enabled clients",
+		Summary:     "Get unified live download queue enriched with Guttarr import status",
 		Tags:        []string{"Downloaders"},
 	}, func(ctx context.Context, _ *struct{}) (*QueueOutput, error) {
 		if _, err := requireAuth(ctx); err != nil {
 			return nil, err
 		}
-		items, err := s.downloaders.ListQueue(ctx)
+		items, err := s.automation.ListEnrichedQueue(ctx)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to query download queue", err)
 		}

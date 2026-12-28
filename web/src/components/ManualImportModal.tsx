@@ -1,0 +1,548 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  api,
+  formatBytes,
+  type ImportFileCandidate,
+  type Issue,
+  type QueueItem,
+  type Series,
+} from '../lib/api';
+
+interface ManualImportModalProps {
+  item: QueueItem;
+  onClose: () => void;
+  onImported: (summary: string) => void;
+}
+
+interface DraftRow {
+  candidate: ImportFileCandidate;
+  selected: boolean;
+  seriesId: string;
+  issueId: string;
+}
+
+function quickMatchIssueInSeries(fileName: string, issues: Issue[]): Issue | undefined {
+  const lower = fileName.toLowerCase();
+  // Try explicit number patterns like T03, T3, #3, Tome 3, Vol 3
+  const numMatch = lower.match(/(?:^|[\s._\-#(])(?:tome|t|vol|v|#)?[\s._]*0*(\d{1,3}(?:\.\d{1,2})?)(?:[\s._\-)]|\.|$)/i);
+  if (numMatch?.[1]) {
+    const want = numMatch[1].replace(/^0+/, '') || '0';
+    const byNum = issues.find((i) => (i.number.trim().replace(/^#?0+/, '') || '0').toLowerCase() === want);
+    if (byNum) return byNum;
+  }
+  // Fallback: non-generic album title substring
+  return issues.find((i) => i.title.trim().length >= 4 && lower.includes(i.title.trim().toLowerCase()));
+}
+
+export function ManualImportModal({ item, onClose, onImported }: ManualImportModalProps) {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [localPath, setLocalPath] = useState(item.local_path || item.save_path || '');
+  const [seriesList, setSeriesList] = useState<Series[]>([]);
+  const [issuesBySeries, setIssuesBySeries] = useState<Record<string, Issue[]>>({});
+  const [loadingSeriesIds, setLoadingSeriesIds] = useState<Record<string, boolean>>({});
+  const [rows, setRows] = useState<DraftRow[]>([]);
+  const [applyAllSeriesId, setApplyAllSeriesId] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  // Lock background page scroll & allow Escape to close.
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [onClose]);
+
+  const ensureSeriesIssues = useCallback(
+    async (sid: string): Promise<Issue[]> => {
+      if (!sid) return [];
+      if (issuesBySeries[sid]) return issuesBySeries[sid];
+      setLoadingSeriesIds((prev) => ({ ...prev, [sid]: true }));
+      try {
+        const detail = await api.getSeries(sid);
+        setIssuesBySeries((prev) => ({ ...prev, [sid]: detail.issues }));
+        return detail.issues;
+      } finally {
+        setLoadingSeriesIds((prev) => {
+          const next = { ...prev };
+          delete next[sid];
+          return next;
+        });
+      }
+    },
+    [issuesBySeries],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    async function init() {
+      setLoading(true);
+      setError(null);
+      try {
+        const [insp, serRes] = await Promise.all([
+          api.inspectDownload({
+            client_id: item.client_id,
+            title: item.title,
+            save_path: item.save_path || item.local_path || '',
+          }),
+          api.listSeries(),
+        ]);
+        if (cancelled) return;
+
+        setLocalPath(insp.local_path || item.local_path || item.save_path || '');
+        const sortedSeries = [...serRes.series].sort((a, b) => a.title.localeCompare(b.title));
+        setSeriesList(sortedSeries);
+
+        const initialRows: DraftRow[] = insp.files.map((c) => ({
+          candidate: c,
+          selected: c.default_selected,
+          seriesId: c.series_id ?? '',
+          issueId: c.issue_id ?? '',
+        }));
+        setRows(initialRows);
+
+        // Pre-fetch issues for any auto-matched series.
+        const uniqueSeriesIds = Array.from(
+          new Set(initialRows.map((r) => r.seriesId).filter(Boolean)),
+        );
+        if (uniqueSeriesIds.length > 0) {
+          const details = await Promise.all(
+            uniqueSeriesIds.map((sid) => api.getSeries(sid).catch(() => null)),
+          );
+          if (cancelled) return;
+          const map: Record<string, Issue[]> = {};
+          for (const d of details) {
+            if (d) map[d.id] = d.issues;
+          }
+          setIssuesBySeries(map);
+          if (uniqueSeriesIds.length === 1) {
+            setApplyAllSeriesId(uniqueSeriesIds[0]);
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Failed to inspect download');
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    void init();
+    return () => {
+      cancelled = true;
+    };
+  }, [item.client_id, item.local_path, item.save_path, item.title]);
+
+  const isRowAlreadyOnDisk = useCallback(
+    (row: DraftRow): boolean => {
+      if (!row.seriesId || !row.issueId) return false;
+      const issues = issuesBySeries[row.seriesId];
+      if (issues) {
+        const iss = issues.find((i) => i.id === row.issueId);
+        if (iss) return Boolean(iss.file);
+      }
+      if (row.seriesId === row.candidate.series_id && row.issueId === row.candidate.issue_id) {
+        return row.candidate.already_on_disk;
+      }
+      return false;
+    },
+    [issuesBySeries],
+  );
+
+  const stats = useMemo(() => {
+    const targetCounts: Record<string, number> = {};
+    for (const r of rows) {
+      if (r.selected && r.seriesId && r.issueId) {
+        const k = `${r.seriesId}|${r.issueId}`;
+        targetCounts[k] = (targetCounts[k] || 0) + 1;
+      }
+    }
+    let readyCount = 0;
+    let replaceCount = 0;
+    let blockingIssues = 0;
+    for (const r of rows) {
+      if (!r.selected) continue;
+      if (!r.seriesId || !r.issueId) {
+        blockingIssues++;
+        continue;
+      }
+      if (targetCounts[`${r.seriesId}|${r.issueId}`] > 1) {
+        blockingIssues++;
+        continue;
+      }
+      readyCount++;
+      if (isRowAlreadyOnDisk(r)) {
+        replaceCount++;
+      }
+    }
+    return { targetCounts, readyCount, replaceCount, blockingIssues };
+  }, [rows, isRowAlreadyOnDisk]);
+
+  async function handleRowSeriesChange(idx: number, seriesId: string) {
+    setRows((prev) =>
+      prev.map((r, i) => (i === idx ? { ...r, seriesId, issueId: '' } : r)),
+    );
+    if (seriesId) {
+      const issues = await ensureSeriesIssues(seriesId);
+      setRows((prev) =>
+        prev.map((r, i) => {
+          if (i !== idx || r.seriesId !== seriesId) return r;
+          const match = quickMatchIssueInSeries(r.candidate.relative_name, issues);
+          if (!match) return r;
+          return {
+            ...r,
+            issueId: match.id,
+            selected: !match.file && !r.candidate.alt_format_skipped,
+          };
+        }),
+      );
+    }
+  }
+
+  function handleRowIssueChange(idx: number, issueId: string) {
+    setRows((prev) =>
+      prev.map((r, i) => {
+        if (i !== idx) return r;
+        const issues = issuesBySeries[r.seriesId] ?? [];
+        const iss = issues.find((x) => x.id === issueId);
+        return {
+          ...r,
+          issueId,
+          selected: issueId ? (iss ? !iss.file : true) : r.selected,
+        };
+      }),
+    );
+  }
+
+  function handleToggleSelected(idx: number, selected: boolean) {
+    setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, selected } : r)));
+  }
+
+  async function handleApplySeriesToAll() {
+    if (!applyAllSeriesId) return;
+    const issues = await ensureSeriesIssues(applyAllSeriesId);
+    setRows((prev) =>
+      prev.map((r) => {
+        const keepIssue = issues.some((x) => x.id === r.issueId);
+        if (keepIssue) {
+          return { ...r, seriesId: applyAllSeriesId };
+        }
+        const match = quickMatchIssueInSeries(r.candidate.relative_name, issues);
+        return {
+          ...r,
+          seriesId: applyAllSeriesId,
+          issueId: match ? match.id : '',
+          selected: match ? !match.file && !r.candidate.alt_format_skipped : r.selected,
+        };
+      }),
+    );
+  }
+
+  async function handleSubmit() {
+    const selectedRows = rows.filter((r) => r.selected && r.seriesId && r.issueId);
+    if (selectedRows.length === 0) return;
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await api.executeManualImport({
+        release_title: item.title,
+        items: selectedRows.map((r) => ({
+          path: r.candidate.path,
+          series_id: r.seriesId,
+          issue_id: r.issueId,
+          replace_existing: isRowAlreadyOnDisk(r),
+        })),
+      });
+      if (res.errors && res.errors.length > 0) {
+        setError(
+          `Imported ${res.imported} file(s), ${res.errors.length} error(s): ${res.errors.join(' · ')}`,
+        );
+        if (res.imported > 0) {
+          onImported(`Imported ${res.imported} file(s) from ${item.title} (with warnings).`);
+        }
+        return;
+      }
+      onImported(
+        `Imported ${res.imported} file(s) from ${item.title} (hardlinked, enriched, and ComicInfo.xml synced).`,
+      );
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Manual import failed');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 overscroll-contain"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Manual Import"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-zinc-700 bg-zinc-900 shadow-2xl">
+        {/* Header */}
+        <div className="flex items-start justify-between gap-3 border-b border-zinc-800 px-5 py-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="truncate text-base font-bold text-white">
+                Manual Import — {item.title}
+              </h2>
+              <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-amber-300">
+                Interactive Import
+              </span>
+            </div>
+            {localPath && (
+              <p className="mt-1 truncate font-mono text-[11px] text-zinc-400" title={localPath}>
+                {localPath}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="shrink-0 cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-700"
+          >
+            Close ✕
+          </button>
+        </div>
+
+        {/* Apply series to all toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-950/60 px-5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="mi-apply-all" className="text-zinc-400">
+              Apply series to all rows:
+            </label>
+            <select
+              id="mi-apply-all"
+              value={applyAllSeriesId}
+              onChange={(e) => setApplyAllSeriesId(e.target.value)}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-amber-500 focus:outline-none"
+            >
+              <option value="">— Select series —</option>
+              {seriesList.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.title}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={!applyAllSeriesId}
+              onClick={() => void handleApplySeriesToAll()}
+              className="cursor-pointer rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Apply to All
+            </button>
+          </div>
+          <span className="text-[11px] text-zinc-500">
+            Hardlinks + auto-convert + auto-enrich + ComicInfo.xml applied automatically
+          </span>
+        </div>
+
+        {error && (
+          <div className="border-b border-red-500/30 bg-red-500/10 px-5 py-2.5 text-xs text-red-200">
+            {error}
+          </div>
+        )}
+
+        {/* Body */}
+        <div className="flex-1 overflow-auto overscroll-contain">
+          {loading ? (
+            <p className="p-8 text-center text-xs text-zinc-400">
+              Inspecting comic archives in download folder…
+            </p>
+          ) : rows.length === 0 ? (
+            <div className="p-8 text-center text-xs text-zinc-400">
+              <p className="font-medium text-zinc-200">
+                No comic archives (.cbz, .cbr, .pdf) found at this path.
+              </p>
+              <p className="mt-1 text-zinc-500">
+                Verify your Remote Path Mappings in Automation &amp; Tasks if qBittorrent uses a
+                different mount point.
+              </p>
+            </div>
+          ) : (
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 z-10 border-b border-zinc-800 bg-zinc-900 text-zinc-400">
+                <tr>
+                  <th className="w-10 px-4 py-2.5">Sel</th>
+                  <th className="px-3 py-2.5">File</th>
+                  <th className="min-w-[200px] px-3 py-2.5">Series (Override)</th>
+                  <th className="min-w-[220px] px-3 py-2.5">Issue / Volume (Override)</th>
+                  <th className="px-4 py-2.5">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800">
+                {rows.map((row, idx) => {
+                  const issues = issuesBySeries[row.seriesId] ?? [];
+                  const isLoadingIssues = Boolean(loadingSeriesIds[row.seriesId]);
+                  const onDisk = isRowAlreadyOnDisk(row);
+                  const dupKey = `${row.seriesId}|${row.issueId}`;
+                  const isDup =
+                    row.selected &&
+                    Boolean(row.seriesId && row.issueId) &&
+                    (stats.targetCounts[dupKey] ?? 0) > 1;
+
+                  let statusEl: React.ReactNode;
+                  if (!row.selected) {
+                    if (row.candidate.alt_format_skipped) {
+                      statusEl = (
+                        <span className="inline-flex rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-400">
+                          {row.candidate.note || 'Alt format skipped'}
+                        </span>
+                      );
+                    } else if (onDisk) {
+                      statusEl = (
+                        <span className="inline-flex rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-400">
+                          Already on disk (skip)
+                        </span>
+                      );
+                    } else {
+                      statusEl = (
+                        <span className="inline-flex rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-400">
+                          Skipped
+                        </span>
+                      );
+                    }
+                  } else if (!row.seriesId || !row.issueId) {
+                    statusEl = (
+                      <span className="inline-flex rounded-full border border-orange-500/35 bg-orange-500/15 px-2 py-0.5 text-[11px] font-medium text-orange-300">
+                        Select series &amp; issue
+                      </span>
+                    );
+                  } else if (isDup) {
+                    statusEl = (
+                      <span className="inline-flex rounded-full border border-red-500/35 bg-red-500/15 px-2 py-0.5 text-[11px] font-medium text-red-300">
+                        Duplicate target
+                      </span>
+                    );
+                  } else if (onDisk) {
+                    statusEl = (
+                      <span className="inline-flex rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                        Replace existing
+                      </span>
+                    );
+                  } else {
+                    statusEl = (
+                      <span className="inline-flex rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                        ✓ Ready to import
+                      </span>
+                    );
+                  }
+
+                  return (
+                    <tr
+                      key={row.candidate.path}
+                      className={!row.selected ? 'opacity-60' : undefined}
+                    >
+                      <td className="px-4 py-2.5">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${row.candidate.relative_name}`}
+                          checked={row.selected}
+                          onChange={(e) => handleToggleSelected(idx, e.target.checked)}
+                          className="h-4 w-4 cursor-pointer accent-amber-500"
+                        />
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="break-words font-mono text-zinc-100">
+                          {row.candidate.relative_name}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[10px] text-zinc-500">
+                          {row.candidate.format.toUpperCase()} ·{' '}
+                          {formatBytes(row.candidate.size_bytes)}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <select
+                          aria-label={`Series for ${row.candidate.relative_name}`}
+                          value={row.seriesId}
+                          onChange={(e) => void handleRowSeriesChange(idx, e.target.value)}
+                          className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-amber-500 focus:outline-none"
+                        >
+                          <option value="">— Choose series —</option>
+                          {seriesList.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.title}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <select
+                          aria-label={`Issue for ${row.candidate.relative_name}`}
+                          value={row.issueId}
+                          disabled={!row.seriesId || isLoadingIssues}
+                          onChange={(e) => handleRowIssueChange(idx, e.target.value)}
+                          className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-amber-500 focus:outline-none disabled:opacity-40"
+                        >
+                          <option value="">
+                            {isLoadingIssues ? 'Loading issues…' : '— Choose issue —'}
+                          </option>
+                          {issues.map((iss) => (
+                            <option key={iss.id} value={iss.id}>
+                              #{iss.number} — {iss.title}
+                              {iss.file ? ' [on disk]' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5">{statusEl}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800 bg-zinc-950/70 px-5 py-3.5 text-xs">
+          <div className="text-zinc-300">
+            <strong className="text-white">{stats.readyCount}</strong> file(s) ready to import
+            {stats.replaceCount > 0 && (
+              <span className="text-amber-300">
+                {' '}
+                · {stats.replaceCount} will replace existing file
+              </span>
+            )}
+            {stats.blockingIssues > 0 && (
+              <span className="text-orange-300">
+                {' '}
+                · {stats.blockingIssues} selected row(s) need attention
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="cursor-pointer rounded-xl border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={submitting || stats.readyCount === 0 || stats.blockingIssues > 0}
+              onClick={() => void handleSubmit()}
+              className="cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {submitting ? 'Importing…' : `Import ${stats.readyCount} selected file(s)`}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
