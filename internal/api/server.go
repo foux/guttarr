@@ -13,6 +13,7 @@ import (
 	"github.com/foux/guttarr/internal/automation"
 	"github.com/foux/guttarr/internal/downloader"
 	"github.com/foux/guttarr/internal/files"
+	"github.com/foux/guttarr/internal/filesystem"
 	"github.com/foux/guttarr/internal/indexer"
 	"github.com/foux/guttarr/internal/jobs"
 	"github.com/foux/guttarr/internal/library"
@@ -30,6 +31,7 @@ type Options struct {
 	PublicURL       string
 	StaticFS        fs.FS
 	MetadataManager *metadata.Manager
+	BrowseRoots     []string
 }
 
 // Server wraps the Chi router and Huma OpenAPI instance.
@@ -39,6 +41,7 @@ type Server struct {
 	db          *sql.DB
 	auth        *auth.Service
 	rootFolders *rootfolder.Service
+	fsBrowser   *filesystem.Browser
 	metadata    *metadata.Manager
 	library     *library.Service
 	files       *files.Service
@@ -81,6 +84,7 @@ func NewServer(opts Options) *Server {
 		db:          opts.DB,
 		auth:        auth.NewService(opts.DB),
 		rootFolders: rootfolder.NewService(opts.DB),
+		fsBrowser:   filesystem.NewBrowser(opts.BrowseRoots),
 		metadata:    metaMgr,
 		library:     libSvc,
 		files:       fileSvc,
@@ -101,6 +105,7 @@ func NewServer(opts Options) *Server {
 	s.registerHealthRoutes()
 	s.registerAuthRoutes()
 	s.registerRootFolderRoutes()
+	s.registerFilesystemRoutes()
 	s.registerProviderRoutes()
 	s.registerLibraryRoutes()
 	s.registerFileRoutes()

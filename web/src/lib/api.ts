@@ -62,6 +62,19 @@ export interface RootFolder {
   updated_at: string;
 }
 
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+}
+
+export interface FilesystemBrowseResult {
+  path: string;
+  parent?: string;
+  free_space_bytes: number;
+  allowed_roots?: string[];
+  directories: DirectoryEntry[];
+}
+
 export interface MetadataProviderConfig {
   id: string;
   display_name: string;
@@ -362,8 +375,33 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  updateRootFolder: (
+    id: string,
+    payload: {
+      name: string;
+      path: string;
+      media_type: RootFolder['media_type'];
+      default_metadata_provider: string;
+      default_naming_template: string;
+    },
+  ) =>
+    request<RootFolder>(`/api/v1/root-folders/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   deleteRootFolder: (id: string) =>
     request<void>(`/api/v1/root-folders/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  browseFilesystem: (path?: string, includeHidden = false) => {
+    const qs = new URLSearchParams();
+    if (path) {
+      qs.set('path', path);
+    }
+    if (includeHidden) {
+      qs.set('include_hidden', 'true');
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<FilesystemBrowseResult>(`/api/v1/filesystem/browse${suffix}`);
+  },
 
   // Phase 2: Providers & Library
   listProviders: () => request<{ providers: MetadataProviderConfig[] }>('/api/v1/providers'),

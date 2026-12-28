@@ -41,3 +41,19 @@ func TestLoadInvalidLogLevel(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "log level")
 }
+
+func TestLoadBrowseRoots(t *testing.T) {
+	t.Setenv("GUTTARR_BROWSE_ROOTS", " /datas/medias , /mnt/books/ , ")
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/datas/medias", "/mnt/books"}, cfg.BrowseRoots)
+}
+
+func TestLoadInvalidBrowseRoots(t *testing.T) {
+	t.Setenv("GUTTARR_BROWSE_ROOTS", "relative/path")
+
+	_, err := config.Load()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "browse root")
+}

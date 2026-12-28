@@ -1,22 +1,27 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api, formatBytes, type RootFolder } from '../lib/api';
+import { FolderBrowserModal } from './FolderBrowserModal';
 
 interface RootFoldersViewProps {
   isAdmin: boolean;
   onCountChange?: (count: number) => void;
 }
 
+const DEFAULT_NAMING_TEMPLATE = '{Series Title} - T{Issue:00} - {Issue Title}.{Ext}';
+
 export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps) {
   const [folders, setFolders] = useState<RootFolder[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
+  const [editingFolder, setEditingFolder] = useState<RootFolder | null>(null);
+  const [showBrowser, setShowBrowser] = useState(false);
 
   const [name, setName] = useState('');
   const [path, setPath] = useState('');
   const [mediaType, setMediaType] = useState<RootFolder['media_type']>('bd');
   const [provider, setProvider] = useState('bedetheque');
-  const [template, setTemplate] = useState('{Series Title} - T{Issue:00} - {Issue Title}.{Ext}');
+  const [template, setTemplate] = useState(DEFAULT_NAMING_TEMPLATE);
   const [saving, setSaving] = useState(false);
 
   const loadFolders = useCallback(async () => {
@@ -37,24 +42,71 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
     void loadFolders();
   }, [loadFolders]);
 
-  async function handleCreate(e: FormEvent) {
+  function openAddModal() {
+    setEditingFolder(null);
+    setName('');
+    setPath('');
+    setMediaType('bd');
+    setProvider('bedetheque');
+    setTemplate(DEFAULT_NAMING_TEMPLATE);
+    setShowModal(true);
+  }
+
+  function openEditModal(folder: RootFolder) {
+    setEditingFolder(folder);
+    setName(folder.name);
+    setPath(folder.path);
+    setMediaType(folder.media_type);
+    setProvider(folder.default_metadata_provider);
+    setTemplate(folder.default_naming_template);
+    setShowModal(true);
+  }
+
+  function closeModal() {
+    setShowBrowser(false);
+    setShowModal(false);
+    setEditingFolder(null);
+  }
+
+  function handleSelectFolderPath(selectedPath: string) {
+    setPath(selectedPath);
+    if (!editingFolder && !name.trim() && selectedPath !== '/') {
+      const segments = selectedPath.split('/').filter(Boolean);
+      const base = segments[segments.length - 1];
+      if (base) {
+        setName(base);
+      }
+    }
+    setShowBrowser(false);
+  }
+
+  async function handleSave(e: FormEvent) {
     e.preventDefault();
     setSaving(true);
     setError(null);
     try {
-      await api.createRootFolder({
+      const payload = {
         name,
         path,
         media_type: mediaType,
         default_metadata_provider: provider,
         default_naming_template: template,
-      });
-      setName('');
-      setPath('');
-      setShowModal(false);
+      };
+      if (editingFolder) {
+        await api.updateRootFolder(editingFolder.id, payload);
+      } else {
+        await api.createRootFolder(payload);
+      }
+      closeModal();
       await loadFolders();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create root folder');
+      setError(
+        err instanceof Error
+          ? err.message
+          : editingFolder
+            ? 'Failed to update root folder'
+            : 'Failed to create root folder',
+      );
     } finally {
       setSaving(false);
     }
@@ -83,7 +135,7 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
         {isAdmin && (
           <button
             type="button"
-            onClick={() => setShowModal(true)}
+            onClick={openAddModal}
             className="cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
           >
             + Add Root Folder
@@ -134,18 +186,27 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-end justify-between gap-2 sm:flex-col">
+              <div className="flex shrink-0 items-center justify-between gap-3 sm:flex-col sm:items-end sm:gap-2">
                 <div className="text-right text-xs text-zinc-400">
                   {f.accessible ? `${formatBytes(f.free_space_bytes)} free` : 'Offline'}
                 </div>
                 {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => void handleDelete(f.id)}
-                    className="cursor-pointer text-xs text-red-400 hover:underline"
-                  >
-                    Delete
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(f)}
+                      className="cursor-pointer text-xs font-medium text-amber-400 hover:underline"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(f.id)}
+                      className="cursor-pointer text-xs text-red-400 hover:underline"
+                    >
+                      Delete
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
@@ -163,18 +224,18 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
           >
             <div className="flex items-center justify-between">
               <h2 id="add-rf-title" className="text-base font-semibold text-white">
-                Add Root Folder
+                {editingFolder ? 'Edit Root Folder' : 'Add Root Folder'}
               </h2>
               <button
                 type="button"
-                onClick={() => setShowModal(false)}
+                onClick={closeModal}
                 className="cursor-pointer text-xs text-zinc-400 hover:text-white"
               >
                 Close ✕
               </button>
             </div>
 
-            <form onSubmit={handleCreate} className="space-y-3 text-xs">
+            <form onSubmit={handleSave} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <label htmlFor="rf-name" className="block font-medium text-zinc-400">
@@ -212,15 +273,37 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
                 <label htmlFor="rf-path" className="block font-medium text-zinc-400">
                   Filesystem Path
                 </label>
-                <input
-                  id="rf-path"
-                  type="text"
-                  required
-                  value={path}
-                  onChange={(e) => setPath(e.target.value)}
-                  placeholder="/datas/medias/BDs"
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-sm text-white"
-                />
+                <div className="flex gap-2">
+                  <input
+                    id="rf-path"
+                    type="text"
+                    required
+                    value={path}
+                    onChange={(e) => setPath(e.target.value)}
+                    placeholder="/datas/medias/BDs"
+                    className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-sm text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowBrowser(true)}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-400 transition hover:bg-amber-500/25"
+                    title="Browse server directories"
+                  >
+                    <svg
+                      className="h-3.5 w-3.5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                    </svg>
+                    Browse
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -255,7 +338,7 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
               <div className="flex justify-end gap-2 border-t border-zinc-800 pt-3">
                 <button
                   type="button"
-                  onClick={() => setShowModal(false)}
+                  onClick={closeModal}
                   className="cursor-pointer rounded-lg border border-zinc-700 px-3.5 py-2 font-medium text-zinc-300"
                 >
                   Cancel
@@ -265,12 +348,20 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
                   disabled={saving}
                   className="cursor-pointer rounded-lg bg-amber-500 px-4 py-2 font-semibold text-zinc-950 disabled:opacity-50"
                 >
-                  {saving ? 'Saving…' : 'Save Library'}
+                  {saving ? 'Saving…' : editingFolder ? 'Update Library' : 'Save Library'}
                 </button>
               </div>
             </form>
           </div>
         </div>
+      )}
+
+      {showBrowser && (
+        <FolderBrowserModal
+          initialPath={path}
+          onSelect={handleSelectFolderPath}
+          onClose={() => setShowBrowser(false)}
+        />
       )}
     </div>
   );

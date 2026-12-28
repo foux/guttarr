@@ -1,0 +1,262 @@
+package filesystem
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+)
+
+var (
+	ErrInvalidPath = errors.New("invalid path")
+	ErrForbidden   = errors.New("path access forbidden")
+	ErrNotFound    = errors.New("directory not found")
+)
+
+// DirectoryEntry represents a single child directory returned by Browse.
+type DirectoryEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// BrowseResult holds the normalized directory listing for a browsed path.
+type BrowseResult struct {
+	Path           string           `json:"path"`
+	Parent         string           `json:"parent,omitempty"`
+	FreeSpaceBytes uint64           `json:"free_space_bytes"`
+	AllowedRoots   []string         `json:"allowed_roots,omitempty"`
+	Directories    []DirectoryEntry `json:"directories"`
+}
+
+// Browser safely lists server-side directories with optional root confinement.
+type Browser struct {
+	allowedRoots []string
+}
+
+// NewBrowser constructs a Browser optionally confined to allowedRoots.
+func NewBrowser(allowedRoots []string) *Browser {
+	normalized := make([]string, 0, len(allowedRoots))
+	seen := make(map[string]struct{}, len(allowedRoots))
+	for _, raw := range allowedRoots {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		clean := filepath.Clean(trimmed)
+		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+			clean = resolved
+		}
+		if _, exists := seen[clean]; exists {
+			continue
+		}
+		seen[clean] = struct{}{}
+		normalized = append(normalized, clean)
+	}
+	return &Browser{allowedRoots: normalized}
+}
+
+// Browse returns the subdirectories of rawPath (or the default root when empty).
+func (b *Browser) Browse(rawPath string, includeHidden bool) (*BrowseResult, error) {
+	trimmed := strings.TrimSpace(rawPath)
+
+	if trimmed == "" {
+		switch len(b.allowedRoots) {
+		case 0:
+			trimmed = string(filepath.Separator)
+		case 1:
+			trimmed = b.allowedRoots[0]
+		default:
+			return b.virtualRootsResult(), nil
+		}
+	}
+
+	if err := validateRawPath(trimmed); err != nil {
+		return nil, err
+	}
+
+	cleanPath := filepath.Clean(trimmed)
+
+	if len(b.allowedRoots) > 0 {
+		resolved, err := filepath.EvalSymlinks(cleanPath)
+		if err != nil {
+			// Check lexical containment before revealing existence.
+			if !b.isAllowed(cleanPath) {
+				return nil, fmt.Errorf("%w: path is outside allowed browse roots", ErrForbidden)
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("%w: %s", ErrNotFound, cleanPath)
+			}
+			if errors.Is(err, os.ErrPermission) {
+				return nil, fmt.Errorf("%w: permission denied", ErrForbidden)
+			}
+			return nil, fmt.Errorf("resolve path: %w", err)
+		}
+		if !b.isAllowed(resolved) {
+			return nil, fmt.Errorf("%w: path is outside allowed browse roots", ErrForbidden)
+		}
+	}
+
+	info, err := os.Stat(cleanPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %s", ErrNotFound, cleanPath)
+		}
+		if errors.Is(err, os.ErrPermission) {
+			return nil, fmt.Errorf("%w: permission denied", ErrForbidden)
+		}
+		return nil, fmt.Errorf("stat directory: %w", err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%w: path is not a directory", ErrInvalidPath)
+	}
+
+	entries, err := os.ReadDir(cleanPath)
+	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return nil, fmt.Errorf("%w: permission denied", ErrForbidden)
+		}
+		return nil, fmt.Errorf("read directory: %w", err)
+	}
+
+	dirs := make([]DirectoryEntry, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if !includeHidden && strings.HasPrefix(name, ".") {
+			continue
+		}
+
+		childPath := filepath.Join(cleanPath, name)
+		if !entry.IsDir() {
+			if entry.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			targetInfo, statErr := os.Stat(childPath)
+			if statErr != nil || !targetInfo.IsDir() {
+				continue
+			}
+		}
+
+		if len(b.allowedRoots) > 0 {
+			resolvedChild, resolveErr := filepath.EvalSymlinks(childPath)
+			if resolveErr != nil || !b.isAllowed(resolvedChild) {
+				continue
+			}
+		}
+
+		dirs = append(dirs, DirectoryEntry{
+			Name: name,
+			Path: childPath,
+		})
+	}
+
+	sort.Slice(dirs, func(i, j int) bool {
+		li := strings.ToLower(dirs[i].Name)
+		lj := strings.ToLower(dirs[j].Name)
+		if li == lj {
+			return dirs[i].Name < dirs[j].Name
+		}
+		return li < lj
+	})
+
+	parent := b.parentFor(cleanPath)
+	res := &BrowseResult{
+		Path:           cleanPath,
+		Parent:         parent,
+		FreeSpaceBytes: freeSpaceBytes(cleanPath),
+		Directories:    dirs,
+	}
+	if len(b.allowedRoots) > 0 {
+		res.AllowedRoots = append([]string(nil), b.allowedRoots...)
+	}
+	return res, nil
+}
+
+func (b *Browser) virtualRootsResult() *BrowseResult {
+	baseCounts := make(map[string]int, len(b.allowedRoots))
+	for _, r := range b.allowedRoots {
+		baseCounts[filepath.Base(r)]++
+	}
+
+	dirs := make([]DirectoryEntry, 0, len(b.allowedRoots))
+	for _, r := range b.allowedRoots {
+		name := filepath.Base(r)
+		if name == "" || name == string(filepath.Separator) || baseCounts[name] > 1 {
+			name = r
+		}
+		dirs = append(dirs, DirectoryEntry{
+			Name: name,
+			Path: r,
+		})
+	}
+	return &BrowseResult{
+		Path:         "",
+		Parent:       "",
+		AllowedRoots: append([]string(nil), b.allowedRoots...),
+		Directories:  dirs,
+	}
+}
+
+func (b *Browser) parentFor(cleanPath string) string {
+	if cleanPath == string(filepath.Separator) {
+		return ""
+	}
+	cand := filepath.Dir(cleanPath)
+	if cand == cleanPath {
+		return ""
+	}
+	if len(b.allowedRoots) == 0 {
+		return cand
+	}
+
+	check := cand
+	if resolved, err := filepath.EvalSymlinks(cand); err == nil {
+		check = resolved
+	}
+	if !b.isAllowed(check) {
+		return ""
+	}
+	return cand
+}
+
+func (b *Browser) isAllowed(target string) bool {
+	for _, root := range b.allowedRoots {
+		if isWithinRoot(target, root) {
+			return true
+		}
+	}
+	return false
+}
+
+func isWithinRoot(target, root string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func validateRawPath(raw string) error {
+	if strings.ContainsRune(raw, '\x00') {
+		return fmt.Errorf("%w: path contains null byte", ErrInvalidPath)
+	}
+	if !filepath.IsAbs(raw) {
+		return fmt.Errorf("%w: path must be absolute", ErrInvalidPath)
+	}
+	for _, seg := range strings.FieldsFunc(raw, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return fmt.Errorf("%w: directory traversal segments are not allowed", ErrInvalidPath)
+		}
+	}
+	return nil
+}
+
+func freeSpaceBytes(path string) uint64 {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(path, &stat); err == nil {
+		return stat.Bavail * uint64(stat.Bsize)
+	}
+	return 0
+}
