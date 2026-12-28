@@ -58,6 +58,49 @@ func NewBrowser(allowedRoots []string) *Browser {
 	return &Browser{allowedRoots: normalized}
 }
 
+// ValidatePath validates that rawPath is a clean existing path inside configured allowedRoots (if any).
+// Unlike Browse, ValidatePath allows both directories and regular files.
+func (b *Browser) ValidatePath(rawPath string) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: path is required", ErrInvalidPath)
+	}
+	if err := validateRawPath(trimmed); err != nil {
+		return "", err
+	}
+
+	cleanPath := filepath.Clean(trimmed)
+	if len(b.allowedRoots) > 0 {
+		resolved, err := filepath.EvalSymlinks(cleanPath)
+		if err != nil {
+			if !b.isAllowed(cleanPath) {
+				return "", fmt.Errorf("%w: path is outside allowed browse roots", ErrForbidden)
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				return "", fmt.Errorf("%w: %s", ErrNotFound, cleanPath)
+			}
+			if errors.Is(err, os.ErrPermission) {
+				return "", fmt.Errorf("%w: permission denied", ErrForbidden)
+			}
+			return "", fmt.Errorf("resolve path: %w", err)
+		}
+		if !b.isAllowed(resolved) {
+			return "", fmt.Errorf("%w: path is outside allowed browse roots", ErrForbidden)
+		}
+	}
+
+	if _, err := os.Stat(cleanPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: %s", ErrNotFound, cleanPath)
+		}
+		if errors.Is(err, os.ErrPermission) {
+			return "", fmt.Errorf("%w: permission denied", ErrForbidden)
+		}
+		return "", fmt.Errorf("stat path: %w", err)
+	}
+	return cleanPath, nil
+}
+
 // Browse returns the subdirectories of rawPath (or the default root when empty).
 func (b *Browser) Browse(rawPath string, includeHidden bool) (*BrowseResult, error) {
 	trimmed := strings.TrimSpace(rawPath)

@@ -172,3 +172,24 @@ func TestBrowserMultipleAllowedRoots(t *testing.T) {
 	assert.Equal(t, []string{resolved1, resolved2}, []string{res.Directories[0].Path, res.Directories[1].Path})
 	assert.Equal(t, []string{resolved1, resolved2}, res.AllowedRoots)
 }
+
+func TestBrowserValidatePathEnforcesAllowedRoots(t *testing.T) {
+	allowed, outside := setupTestTree(t)
+	browser := filesystem.NewBrowser([]string{allowed})
+
+	p, err := browser.ValidatePath(filepath.Join(allowed, "BDs"))
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(allowed, "BDs"), p)
+
+	_, err = browser.ValidatePath(outside)
+	assert.ErrorIs(t, err, filesystem.ErrForbidden)
+
+	_, err = browser.ValidatePath(filepath.Join(allowed, "LinkOutside"))
+	assert.ErrorIs(t, err, filesystem.ErrForbidden)
+
+	_, err = browser.ValidatePath(filepath.Join(allowed, "does-not-exist"))
+	assert.ErrorIs(t, err, filesystem.ErrNotFound)
+
+	_, err = browser.ValidatePath("relative/path")
+	assert.ErrorIs(t, err, filesystem.ErrInvalidPath)
+}

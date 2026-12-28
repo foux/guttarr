@@ -7,8 +7,25 @@ import {
   type QueueSnapshot,
   type QueueWatcherStatus,
 } from '../lib/api';
-import { ManualImportModal } from './ManualImportModal';
+import { FolderBrowserModal } from './FolderBrowserModal';
+import { ManualImportModal, type ManualImportTarget } from './ManualImportModal';
 import { ReleaseSearchModal } from './ReleaseSearchModal';
+
+const LAST_IMPORT_FOLDER_KEY = 'guttarr.manualImport.lastFolder';
+
+function loadLastImportFolder(): string {
+  try {
+    return localStorage.getItem(LAST_IMPORT_FOLDER_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function folderBaseName(path: string): string {
+  const clean = path.replace(/\/+$/, '');
+  const idx = clean.lastIndexOf('/');
+  return idx >= 0 ? clean.slice(idx + 1) || clean : clean || 'Folder';
+}
 
 interface ActivityQueueViewProps {
   isAdmin?: boolean;
@@ -134,7 +151,9 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
   const [refreshing, setRefreshing] = useState(false);
   const [adhocQuery, setAdhocQuery] = useState('');
   const [modalQuery, setModalQuery] = useState<string | null>(null);
-  const [manualImportItem, setManualImportItem] = useState<QueueItem | null>(null);
+  const [manualImportItem, setManualImportItem] = useState<ManualImportTarget | null>(null);
+  const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
+  const [lastImportFolder, setLastImportFolder] = useState<string>(loadLastImportFolder);
   const [showImported, setShowImported] = useState(false);
   const [sortKey, setSortKey] = useState<QueueSortKey>('status');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
@@ -309,6 +328,22 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
     }
   }
 
+  function handleSelectImportFolder(chosenPath: string) {
+    setFolderBrowserOpen(false);
+    setLastImportFolder(chosenPath);
+    try {
+      localStorage.setItem(LAST_IMPORT_FOLDER_KEY, chosenPath);
+    } catch {
+      // Ignore storage errors.
+    }
+    setManualImportItem({
+      title: folderBaseName(chosenPath),
+      save_path: chosenPath,
+      local_path: chosenPath,
+      isFolder: true,
+    });
+  }
+
   return (
     <div className="w-full space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -321,18 +356,27 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {isAdmin && (
-            <button
-              type="button"
-              disabled={runningAutoImport || Boolean(activeAutoImportJob)}
-              onClick={() => void handleRunAutoImport()}
-              className="cursor-pointer rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {activeAutoImportJob
-                ? `⏳ Importing (${activeAutoImportJob.current}/${activeAutoImportJob.total})…`
-                : runningAutoImport
-                  ? 'Importing…'
-                  : '⚡ Run Auto-Import'}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setFolderBrowserOpen(true)}
+                className="cursor-pointer rounded-xl border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-100 hover:border-amber-500/40 hover:bg-zinc-700"
+              >
+                📂 Manual Import from Folder
+              </button>
+              <button
+                type="button"
+                disabled={runningAutoImport || Boolean(activeAutoImportJob)}
+                onClick={() => void handleRunAutoImport()}
+                className="cursor-pointer rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {activeAutoImportJob
+                  ? `⏳ Importing (${activeAutoImportJob.current}/${activeAutoImportJob.total})…`
+                  : runningAutoImport
+                    ? 'Importing…'
+                    : '⚡ Run Auto-Import'}
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -651,13 +695,31 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
         />
       )}
 
+      {folderBrowserOpen && (
+        <FolderBrowserModal
+          initialPath={lastImportFolder}
+          title="Select Folder to Import"
+          confirmLabel="Inspect Folder"
+          onSelect={handleSelectImportFolder}
+          onClose={() => setFolderBrowserOpen(false)}
+        />
+      )}
+
       {manualImportItem && (
         <ManualImportModal
           item={manualImportItem}
           onClose={() => setManualImportItem(null)}
+          onChangeFolder={
+            manualImportItem.isFolder
+              ? () => {
+                  setManualImportItem(null);
+                  setFolderBrowserOpen(true);
+                }
+              : undefined
+          }
           onImported={(msg) => {
             setFeedback({ tone: 'success', message: msg });
-            void loadData();
+            void loadData(true);
           }}
         />
       )}

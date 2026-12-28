@@ -4,13 +4,21 @@ import {
   formatBytes,
   type ImportFileCandidate,
   type Issue,
-  type QueueItem,
   type Series,
 } from '../lib/api';
 
+export interface ManualImportTarget {
+  title: string;
+  client_id?: string;
+  save_path?: string;
+  local_path?: string;
+  isFolder?: boolean;
+}
+
 interface ManualImportModalProps {
-  item: QueueItem;
+  item: ManualImportTarget;
   onClose: () => void;
+  onChangeFolder?: () => void;
   onImported: (summary: string) => void;
 }
 
@@ -34,7 +42,12 @@ function quickMatchIssueInSeries(fileName: string, issues: Issue[]): Issue | und
   return issues.find((i) => i.title.trim().length >= 4 && lower.includes(i.title.trim().toLowerCase()));
 }
 
-export function ManualImportModal({ item, onClose, onImported }: ManualImportModalProps) {
+export function ManualImportModal({
+  item,
+  onClose,
+  onChangeFolder,
+  onImported,
+}: ManualImportModalProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [localPath, setLocalPath] = useState(item.local_path || item.save_path || '');
@@ -87,7 +100,7 @@ export function ManualImportModal({ item, onClose, onImported }: ManualImportMod
       try {
         const [insp, serRes] = await Promise.all([
           api.inspectDownload({
-            client_id: item.client_id,
+            client_id: item.client_id || undefined,
             title: item.title,
             save_path: item.save_path || item.local_path || '',
           }),
@@ -299,7 +312,7 @@ export function ManualImportModal({ item, onClose, onImported }: ManualImportMod
                 Manual Import — {item.title}
               </h2>
               <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-amber-300">
-                Interactive Import
+                {item.isFolder ? 'Local Folder' : 'Interactive Import'}
               </span>
             </div>
             {localPath && (
@@ -308,13 +321,24 @@ export function ManualImportModal({ item, onClose, onImported }: ManualImportMod
               </p>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="shrink-0 cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-700"
-          >
-            Close ✕
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {onChangeFolder && (
+              <button
+                type="button"
+                onClick={onChangeFolder}
+                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs text-zinc-200 hover:bg-zinc-700"
+              >
+                📂 Change Folder
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-700"
+            >
+              Close ✕
+            </button>
+          </div>
         </div>
 
         {/* Apply series to all toolbar */}

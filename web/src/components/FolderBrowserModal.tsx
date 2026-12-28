@@ -3,11 +3,19 @@ import { api, formatBytes, type FilesystemBrowseResult } from '../lib/api';
 
 interface FolderBrowserModalProps {
   initialPath?: string;
+  title?: string;
+  confirmLabel?: string;
   onSelect: (path: string) => void;
   onClose: () => void;
 }
 
-export function FolderBrowserModal({ initialPath = '', onSelect, onClose }: FolderBrowserModalProps) {
+export function FolderBrowserModal({
+  initialPath = '',
+  title = 'Browse Folders',
+  confirmLabel = 'Select Folder',
+  onSelect,
+  onClose,
+}: FolderBrowserModalProps) {
   const [result, setResult] = useState<FilesystemBrowseResult | null>(null);
   const [pathInput, setPathInput] = useState(initialPath);
   const [filter, setFilter] = useState('');
@@ -63,6 +71,8 @@ export function FolderBrowserModal({ initialPath = '', onSelect, onClose }: Fold
   }, [initialPath, loadDirectory]);
 
   useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -70,7 +80,10 @@ export function FolderBrowserModal({ initialPath = '', onSelect, onClose }: Fold
       }
     }
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [onClose]);
 
   useEffect(() => {
@@ -113,7 +126,12 @@ export function FolderBrowserModal({ initialPath = '', onSelect, onClose }: Fold
   const canSelect = !loading && !error && currentPath.length > 0;
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-3 backdrop-blur-xs sm:p-4">
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center overflow-hidden overscroll-contain bg-black/75 p-3 backdrop-blur-xs sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
         role="dialog"
         aria-modal="true"
@@ -136,7 +154,7 @@ export function FolderBrowserModal({ initialPath = '', onSelect, onClose }: Fold
               <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
             </svg>
             <h2 id="folder-browser-title" className="truncate text-sm font-semibold text-white">
-              Browse Folders
+              {title}
             </h2>
             {result && result.free_space_bytes > 0 && !error && (
               <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] text-emerald-400">
@@ -350,7 +368,7 @@ export function FolderBrowserModal({ initialPath = '', onSelect, onClose }: Fold
               onClick={() => canSelect && onSelect(currentPath)}
               className="cursor-pointer rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Select Folder
+              {confirmLabel}
             </button>
           </div>
         </div>
