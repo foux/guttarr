@@ -36,6 +36,81 @@ func TestParseReleaseTitle(t *testing.T) {
 	assert.Equal(t, "6", scene.IssueNumber)
 	assert.Equal(t, 2020, scene.Year)
 	assert.Equal(t, "cbz", scene.Format)
+
+	// Multi-language detection with zero false positives on normal title words ("de", "en", "It", "Des").
+	assert.Equal(t, "DE", indexer.ParseReleaseTitle("One.Piece.T114.2026.DE.CBZ").Language)
+	assert.Equal(t, "DE", indexer.ParseReleaseTitle("One Piece 114 [German] (CBZ)").Language)
+	assert.Equal(t, "JA", indexer.ParseReleaseTitle("One.Piece.v114.(2026).[JP].cbz").Language)
+	assert.Equal(t, "JA", indexer.ParseReleaseTitle("One.Piece.v114.[RAW].cbz").Language)
+	assert.Equal(t, "EN", indexer.ParseReleaseTitle("Raw.T01.EN.CBZ").Language)
+	assert.Equal(t, "EN", indexer.ParseReleaseTitle("Gaston.T23.[en].CBZ").Language)
+	assert.Equal(t, "EN", indexer.ParseReleaseTitle("Batman #150 (2026) (ENG) (CBZ)").Language)
+	assert.Equal(t, "", indexer.ParseReleaseTitle("Les.Aventures.de.Tintin.T01.CBZ").Language)
+	assert.Equal(t, "", indexer.ParseReleaseTitle("It's.Lonely.at.the.Center.of.the.Earth.2024.CBZ").Language)
+	assert.Equal(t, "FR", indexer.ParseReleaseTitle("Gaston.T23.Des.Boum.et.des.Paf.2026.FR.[CBZ]-DOOM").Language)
+
+	// Base scoring is language-neutral (FR and EN with same format/number score equally).
+	frRel := indexer.ParseReleaseTitle("Series.T05.FR.CBZ")
+	enRel := indexer.ParseReleaseTitle("Series.T05.EN.CBZ")
+	assert.Equal(t, frRel.Score, enRel.Score)
+}
+
+func TestFetchRSSFeedQueriesEmptyProwlarrAndTorznab(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "rss.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	var prowlarrQuery string
+	var torznabHasQ bool
+
+	pSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		prowlarrQuery = r.URL.Query().Get("query")
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{
+				"guid":        "rss-1",
+				"title":       "Gaston.T23.FR.CBZ",
+				"indexer":     "C411",
+				"protocol":    "torrent",
+				"downloadUrl": "https://prowlarr.local/dl/1",
+				"size":        120000000,
+				"seeders":     0,
+			},
+		})
+	}))
+	defer pSrv.Close()
+
+	tSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		torznabHasQ = r.URL.Query().Has("q")
+		_, _ = w.Write([]byte(`<?xml version="1.0"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <item>
+      <title>One.Piece.T114.DE.CBZ</title>
+      <guid>rss-2</guid>
+      <enclosure url="https://tracker.local/dl/114.torrent" length="98000000" />
+    </item>
+    <item>
+      <title>Gaston.T23.FR.CBZ</title>
+      <guid>rss-1</guid>
+      <enclosure url="https://tracker.local/dl/dup.torrent" length="120000000" />
+    </item>
+  </channel>
+</rss>`))
+	}))
+	defer tSrv.Close()
+
+	svc := indexer.NewService(db, pSrv.Client())
+	_, err = svc.UpdateProwlarrConfig(ctx, true, pSrv.URL, "secret", "7030,7020")
+	require.NoError(t, err)
+	_, err = svc.CreateIndexer(ctx, "Manual", "torznab", tSrv.URL, "tk", "7030")
+	require.NoError(t, err)
+
+	rels, err := svc.FetchRSSFeed(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "", prowlarrQuery)
+	assert.False(t, torznabHasQ, "RSS feed query to Torznab should omit 'q' parameter")
+	require.Len(t, rels, 2, "duplicate GUID across Prowlarr and Torznab must be deduplicated")
 }
 
 func TestProwlarrSyncAndSearchAndTorznab(t *testing.T) {

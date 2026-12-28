@@ -57,7 +57,7 @@ func TestPhase5CalendarAutomationAndNotificationsAPI(t *testing.T) {
 	assert.Equal(t, http.StatusOK, r.StatusCode)
 	_ = r.Body.Close()
 
-	// 2. Scheduled tasks list returns the 3 seeded tasks.
+	// 2. Scheduled tasks list returns the 4 seeded tasks (rss_sync first).
 	r = doReq(http.MethodGet, "/api/v1/automation/tasks", nil)
 	require.Equal(t, http.StatusOK, r.StatusCode)
 	var tasksPayload struct {
@@ -67,7 +67,41 @@ func TestPhase5CalendarAutomationAndNotificationsAPI(t *testing.T) {
 	}
 	require.NoError(t, json.NewDecoder(r.Body).Decode(&tasksPayload))
 	_ = r.Body.Close()
-	assert.Len(t, tasksPayload.Items, 3)
+	require.Len(t, tasksPayload.Items, 4)
+	assert.Equal(t, "rss_sync", tasksPayload.Items[0].ID)
+
+	// 2b. RSS Sync settings CRUD + dry-run preview endpoint + 5-min floor enforcement.
+	r = doReq(http.MethodPut, "/api/v1/automation/tasks/rss_sync", map[string]any{
+		"enabled":          true,
+		"interval_minutes": 2,
+	})
+	assert.Equal(t, http.StatusBadRequest, r.StatusCode)
+	_ = r.Body.Close()
+
+	r = doReq(http.MethodPut, "/api/v1/automation/rss/settings", map[string]any{
+		"pack_policy": "any_wanted",
+		"min_seeders": 0,
+	})
+	require.Equal(t, http.StatusOK, r.StatusCode)
+	_ = r.Body.Close()
+
+	r = doReq(http.MethodGet, "/api/v1/automation/rss/settings", nil)
+	require.Equal(t, http.StatusOK, r.StatusCode)
+	var rssCfg struct {
+		PackPolicy string `json:"pack_policy"`
+		MinSeeders int    `json:"min_seeders"`
+	}
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&rssCfg))
+	_ = r.Body.Close()
+	assert.Equal(t, "any_wanted", rssCfg.PackPolicy)
+	assert.Equal(t, 0, rssCfg.MinSeeders)
+
+	r = doReq(http.MethodPost, "/api/v1/automation/rss/preview", map[string]any{
+		"pack_policy": "skip",
+		"min_seeders": 0,
+	})
+	require.Equal(t, http.StatusOK, r.StatusCode)
+	_ = r.Body.Close()
 
 	// 3. Update task interval + trigger Run Now.
 	r = doReq(http.MethodPut, "/api/v1/automation/tasks/import_completed", map[string]any{

@@ -201,7 +201,14 @@ func (s *Service) ListCalendar(ctx context.Context, startDate, endDate string) (
 func (s *Service) ListTasks(ctx context.Context) ([]ScheduledTask, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, description, enabled, interval_minutes, last_run_at, last_status, last_message
-		FROM scheduled_tasks ORDER BY id ASC`)
+		FROM scheduled_tasks
+		ORDER BY CASE id
+			WHEN 'rss_sync' THEN 0
+			WHEN 'import_completed' THEN 1
+			WHEN 'refresh_metadata' THEN 2
+			WHEN 'search_wanted' THEN 3
+			ELSE 4
+		END, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -229,6 +236,9 @@ func (s *Service) ListTasks(ctx context.Context) ([]ScheduledTask, error) {
 func (s *Service) UpdateTask(ctx context.Context, id string, enabled bool, intervalMinutes int) (*ScheduledTask, error) {
 	if intervalMinutes < 1 {
 		return nil, errors.New("interval_minutes must be at least 1")
+	}
+	if id == "rss_sync" && intervalMinutes < 5 {
+		return nil, errors.New("rss_sync interval_minutes must be at least 5")
 	}
 	en := 0
 	if enabled {
@@ -287,6 +297,8 @@ func (s *Service) RunTaskNow(ctx context.Context, id string) (*ScheduledTask, er
 	var msg string
 	var runErr error
 	switch id {
+	case "rss_sync":
+		msg, runErr = s.runRSSSync(ctx)
 	case "import_completed":
 		msg, runErr = s.runImportCompleted(ctx)
 	case "refresh_metadata":

@@ -87,6 +87,7 @@ export function ReleaseSearchModal({
       const res = await api.grabRelease({
         series_id: seriesId,
         issue_id: r.parsed.is_pack ? undefined : issueId,
+        guid: r.guid,
         title: r.title,
         indexer: r.indexer,
         protocol: r.protocol,

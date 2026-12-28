@@ -379,22 +379,34 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 
 	// Load Prowlarr config and manual indexers upfront so no *sql.Rows stays open during network I/O.
 	var pCfg *ProwlarrConfig
-	if cfg, err := s.GetProwlarrConfig(ctx, false); err == nil && cfg.Enabled && cfg.URL != "" && cfg.APIKey != "" {
+	cfg, err := s.GetProwlarrConfig(ctx, false)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("load prowlarr config: %w", err)
+	}
+	if err == nil && cfg.Enabled && cfg.URL != "" && cfg.APIKey != "" {
 		pCfg = cfg
 	}
 
 	manualIndexers := make([]manualIndexerRow, 0)
-	if rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT name, protocol, url, api_key, categories
-		FROM indexers WHERE enabled = 1 AND prowlarr_id = 0`); err == nil {
-		for rows.Next() {
-			var r manualIndexerRow
-			if err := rows.Scan(&r.name, &r.proto, &r.rawURL, &r.apiKey, &r.cats); err == nil {
-				manualIndexers = append(manualIndexers, r)
-			}
-		}
-		_ = rows.Close()
+		FROM indexers WHERE enabled = 1 AND prowlarr_id = 0`)
+	if err != nil {
+		return nil, fmt.Errorf("load manual indexers: %w", err)
 	}
+	for rows.Next() {
+		var r manualIndexerRow
+		if scanErr := rows.Scan(&r.name, &r.proto, &r.rawURL, &r.apiKey, &r.cats); scanErr != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan manual indexer: %w", scanErr)
+		}
+		manualIndexers = append(manualIndexers, r)
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("iterate manual indexers: %w", rowsErr)
+	}
+	_ = rows.Close()
 
 	// Execute all planned queries concurrently.
 	perQueryResults := make([][]Release, len(queries))
@@ -493,6 +505,106 @@ func normalizeIssueNumKey(raw string) string {
 	return k
 }
 
+// FetchRSSFeed polls recent RSS releases across Prowlarr (empty query) and all enabled manual
+// Torznab/Newznab indexers, returning deduplicated releases.
+func (s *Service) FetchRSSFeed(ctx context.Context) ([]Release, error) {
+	// Load Prowlarr config and manual indexers upfront so no *sql.Rows stays open during network I/O.
+	var pCfg *ProwlarrConfig
+	cfg, err := s.GetProwlarrConfig(ctx, false)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("load prowlarr config: %w", err)
+	}
+	if err == nil && cfg.Enabled && cfg.URL != "" && cfg.APIKey != "" {
+		pCfg = cfg
+	}
+
+	manualIndexers := make([]manualIndexerRow, 0)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT name, protocol, url, api_key, categories
+		FROM indexers WHERE enabled = 1 AND prowlarr_id = 0`)
+	if err != nil {
+		return nil, fmt.Errorf("load manual indexers: %w", err)
+	}
+	for rows.Next() {
+		var r manualIndexerRow
+		if scanErr := rows.Scan(&r.name, &r.proto, &r.rawURL, &r.apiKey, &r.cats); scanErr != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan manual indexer: %w", scanErr)
+		}
+		manualIndexers = append(manualIndexers, r)
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("iterate manual indexers: %w", rowsErr)
+	}
+	_ = rows.Close()
+
+	if pCfg == nil && len(manualIndexers) == 0 {
+		return []Release{}, nil
+	}
+
+	var (
+		mu      sync.Mutex
+		wg      sync.WaitGroup
+		all     []Release
+		lastErr error
+		anyOK   bool
+	)
+
+	if pCfg != nil {
+		wg.Add(1)
+		go func(cfg ProwlarrConfig) {
+			defer wg.Done()
+			rels, err := s.searchProwlarr(ctx, &cfg, "")
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				lastErr = err
+				return
+			}
+			anyOK = true
+			all = append(all, rels...)
+		}(*pCfg)
+	}
+
+	for _, mi := range manualIndexers {
+		wg.Add(1)
+		go func(row manualIndexerRow) {
+			defer wg.Done()
+			rels, err := s.searchTorznab(ctx, row.name, row.proto, row.rawURL, row.apiKey, row.cats, "")
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				lastErr = err
+				return
+			}
+			anyOK = true
+			all = append(all, rels...)
+		}(mi)
+	}
+	wg.Wait()
+
+	if !anyOK && lastErr != nil {
+		return nil, lastErr
+	}
+
+	releases := make([]Release, 0, len(all))
+	seen := make(map[string]bool, len(all))
+	for _, r := range all {
+		key := strings.TrimSpace(r.GUID)
+		if key == "" {
+			key = strings.ToLower(strings.TrimSpace(r.Title)) + "|" + strings.ToLower(strings.TrimSpace(r.Indexer))
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		releases = append(releases, r)
+	}
+
+	return releases, nil
+}
+
 func (s *Service) searchProwlarr(ctx context.Context, cfg *ProwlarrConfig, query string) ([]Release, error) {
 	u, err := url.Parse(cfg.URL + "/api/v1/search")
 	if err != nil {
@@ -501,6 +613,9 @@ func (s *Service) searchProwlarr(ctx context.Context, cfg *ProwlarrConfig, query
 	q := u.Query()
 	q.Set("query", query)
 	q.Set("type", "search")
+	if query == "" {
+		q.Set("limit", "100")
+	}
 	for _, c := range strings.Split(cfg.Categories, ",") {
 		if trimmed := strings.TrimSpace(c); trimmed != "" {
 			q.Add("categories", trimmed)
@@ -574,7 +689,9 @@ func (s *Service) searchTorznab(ctx context.Context, name, proto, rawURL, apiKey
 	}
 	q := u.Query()
 	q.Set("t", "search")
-	q.Set("q", query)
+	if strings.TrimSpace(query) != "" {
+		q.Set("q", query)
+	}
 	if cats != "" {
 		q.Set("cat", cats)
 	}
