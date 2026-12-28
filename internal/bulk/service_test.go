@@ -146,7 +146,7 @@ func TestBulkPreviewRunSyncComicInfoRenameAndEnrich(t *testing.T) {
 	assert.True(t, statuses[0].FolderNeedsRename)
 	assert.Equal(t, 3, statuses[0].NeedsRenameCount)
 
-	// 2. Preview RefreshBooks with OnlyDownloaded=true should target 2 downloaded books and skip HS1 (no file).
+	// 2. Preview RefreshBooks with OnlyDownloaded=true should target 2 downloaded books and exclude HS1 (no file) from scope.
 	prevBooks, err := bulkSvc.Preview(ctx, bulk.PreviewRequest{
 		Action:    bulk.ActionRefreshBooks,
 		SeriesIDs: []string{sr.ID},
@@ -158,7 +158,7 @@ func TestBulkPreviewRunSyncComicInfoRenameAndEnrich(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 2, prevBooks.TotalEligible)
-	assert.Equal(t, 1, prevBooks.TotalSkipped)
+	assert.Equal(t, 0, prevBooks.TotalSkipped)
 	require.Len(t, prevBooks.ProviderLoad, 1)
 	assert.Equal(t, 2, prevBooks.ProviderLoad[0].Requests)
 
@@ -189,7 +189,7 @@ func TestBulkPreviewRunSyncComicInfoRenameAndEnrich(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 1, prevBooks2.TotalEligible)
-	assert.Equal(t, 2, prevBooks2.TotalSkipped)
+	assert.Equal(t, 1, prevBooks2.TotalSkipped)
 
 	// 3. Bulk Sync ComicInfo should skip tome 1 (already synced by RefreshBooks) and only sync tome 2!
 	prevCI, err := bulkSvc.Preview(ctx, bulk.PreviewRequest{

@@ -353,16 +353,21 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*PreviewResp
 				detailHint = "Bedetheque album page (per-album summary)"
 			}
 			for _, iss := range issues {
+				// Scope filters remove out-of-scope issues rather than inflating the skipped count
+				// (consistent with Sync ComicInfo, Rename, and Convert).
+				if req.Options.OnlyDownloaded && iss.bookFileID == "" {
+					continue
+				}
+				if req.Options.ExcludeExtras && (iss.issueType == "special" || iss.issueType == "omnibus") {
+					continue
+				}
+
 				skip := ""
 				switch {
 				case !supportsDetail:
 					skip = "Provider does not support per-book metadata"
 				case !iss.hasExtID:
 					skip = "No external issue ID linked"
-				case req.Options.OnlyDownloaded && iss.bookFileID == "":
-					skip = "No file on disk"
-				case req.Options.ExcludeExtras && (iss.issueType == "special" || iss.issueType == "omnibus"):
-					skip = "Excluded extra (HS / Omnibus)"
 				case skipMode == "never" && iss.enrichedAt != nil:
 					skip = fmt.Sprintf("Already enriched (%s)", formatAge(now, *iss.enrichedAt))
 				case skipMode == "30d" && iss.enrichedAt != nil && now.Sub(*iss.enrichedAt) < 30*24*time.Hour:
@@ -523,6 +528,9 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*PreviewResp
 			}
 		}
 
+		if len(grp.Items) == 0 {
+			continue
+		}
 		for _, it := range grp.Items {
 			if it.SkipReason == "" {
 				grp.EligibleCount++
