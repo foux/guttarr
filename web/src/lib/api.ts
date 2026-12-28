@@ -469,11 +469,12 @@ export interface ManualImportResult {
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
+    ...init,
     headers: {
       'Content-Type': 'application/json',
+      'X-Guttarr-Request': '1',
       ...(init?.headers ?? {}),
     },
-    ...init,
   });
 
   if (!res.ok) {

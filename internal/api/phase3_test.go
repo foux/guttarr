@@ -33,6 +33,7 @@ func TestPhase3FileSettingsAndCBLAPI(t *testing.T) {
 	}`
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/file-management", bytes.NewBufferString(settingsPayload))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -47,6 +48,7 @@ func TestPhase3FileSettingsAndCBLAPI(t *testing.T) {
 	})
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/reading-lists/import", bytes.NewReader(cblBody))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)

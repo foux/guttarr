@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -414,7 +415,7 @@ func (p *ComicVineProvider) getJSON(ctx context.Context, endpoint string, target
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("comic vine returned HTTP %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(target); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxMetadataBodyBytes)).Decode(target); err != nil {
 		return fmt.Errorf("decode comic vine JSON: %w", err)
 	}
 	return nil

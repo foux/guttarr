@@ -75,3 +75,17 @@ func TestBedethequeReturnsTypedRateLimitError(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, metadata.ErrRateLimited))
 }
+
+func TestParseRetryAfterCap(t *testing.T) {
+	assert.Equal(t, 45*time.Second, metadata.ParseRetryAfter("45", 30*time.Second))
+	assert.Equal(t, 45*time.Second, metadata.ParseRetryAfter(" 45 ", 30*time.Second))
+	assert.Equal(t, metadata.MaxRetryAfter, metadata.ParseRetryAfter("86400", 30*time.Second))
+
+	farFuture := time.Now().UTC().Add(48 * time.Hour).Format(http.TimeFormat)
+	assert.Equal(t, metadata.MaxRetryAfter, metadata.ParseRetryAfter(farFuture, 30*time.Second))
+
+	pastDate := time.Now().UTC().Add(-10 * time.Minute).Format(http.TimeFormat)
+	assert.Equal(t, 30*time.Second, metadata.ParseRetryAfter(pastDate, 30*time.Second))
+	assert.Equal(t, 30*time.Second, metadata.ParseRetryAfter("", 30*time.Second))
+	assert.Equal(t, metadata.MaxRetryAfter, metadata.ParseRetryAfter("invalid", 2*time.Hour))
+}

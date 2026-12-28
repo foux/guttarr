@@ -66,6 +66,7 @@ func TestPhase1AuthAndRootFoldersFlow(t *testing.T) {
 	// 4. Create an API key using the session cookie.
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/api-keys", bytes.NewBufferString(`{"name":"Prowlarr"}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(sessionCookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -108,6 +109,7 @@ func TestPhase1AuthAndRootFoldersFlow(t *testing.T) {
 
 	// 7. Delete Root Folder.
 	req = httptest.NewRequest(http.MethodDelete, "/api/v1/root-folders/"+created.ID, nil)
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(sessionCookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)

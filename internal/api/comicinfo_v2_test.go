@@ -30,6 +30,7 @@ func TestComicInfoV2APIEndpoints(t *testing.T) {
 		"default_language_iso": "fr"
 	}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -47,6 +48,7 @@ func TestComicInfoV2APIEndpoints(t *testing.T) {
 		"embed_comicinfo_pages": true
 	}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -88,6 +90,7 @@ func TestComicInfoV2APIEndpoints(t *testing.T) {
 	})
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/providers/bedetheque", bytes.NewReader(provPayload))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -103,6 +106,7 @@ func TestComicInfoV2APIEndpoints(t *testing.T) {
 	})
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/root-folders", bytes.NewReader(rfPayload))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -120,6 +124,7 @@ func TestComicInfoV2APIEndpoints(t *testing.T) {
 	})
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/series", bytes.NewReader(addPayload))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -141,6 +146,7 @@ func TestComicInfoV2APIEndpoints(t *testing.T) {
 	// Patch series language_iso to "de".
 	req = httptest.NewRequest(http.MethodPatch, "/api/v1/series/"+sr.ID, bytes.NewBufferString(`{"language_iso":"de"}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)

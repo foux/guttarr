@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/foux/guttarr/internal/netutil"
 	"github.com/foux/guttarr/internal/redact"
 	"github.com/google/uuid"
 )
@@ -517,6 +518,11 @@ func validateAndNormalizeChannel(in *Channel) error {
 	if in.Name == "" || in.URL == "" {
 		return errors.New("name and url are required")
 	}
+	validatedURL, err := netutil.ValidateHTTPURL(in.URL)
+	if err != nil {
+		return fmt.Errorf("notification url: %w", err)
+	}
+	in.URL = strings.TrimRight(validatedURL, "/")
 	switch in.Provider {
 	case "discord", "gotify", "webhook":
 	default:
@@ -527,8 +533,12 @@ func validateAndNormalizeChannel(in *Channel) error {
 	default:
 		return fmt.Errorf("unsupported cover_style: %s", in.CoverStyle)
 	}
-	if in.AvatarURL != "" && !strings.HasPrefix(in.AvatarURL, "http://") && !strings.HasPrefix(in.AvatarURL, "https://") {
-		return errors.New("avatar_url must start with http:// or https://")
+	if in.AvatarURL != "" {
+		validatedAvatar, err := netutil.ValidateHTTPURL(in.AvatarURL)
+		if err != nil {
+			return fmt.Errorf("avatar_url: %w", err)
+		}
+		in.AvatarURL = validatedAvatar
 	}
 	return nil
 }

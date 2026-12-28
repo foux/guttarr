@@ -70,6 +70,7 @@ func NewServer(opts Options) *Server {
 	router := chi.NewRouter()
 	router.Use(middleware.RequestID)
 	router.Use(middleware.Recoverer)
+	router.Use(securityHeadersMiddleware)
 
 	version := opts.Version
 	if version == "" {
@@ -120,8 +121,11 @@ func NewServer(opts Options) *Server {
 
 	router.Use(maxRequestBodyMiddleware)
 	router.Use(s.authContextMiddleware)
+	router.Use(protectOpenAPIMiddleware)
+	router.Use(s.csrfProtectionMiddleware)
 
 	humaCfg := huma.DefaultConfig("Guttarr API", version)
+	humaCfg.DocsPath = ""
 	s.api = humachi.New(router, humaCfg)
 
 	s.registerHealthRoutes()

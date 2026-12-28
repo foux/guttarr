@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -31,20 +32,32 @@ func (e *RateLimitError) Unwrap() error {
 	return ErrRateLimited
 }
 
+// MaxRetryAfter caps upstream Retry-After cooldowns to prevent indefinite provider lockouts.
+const MaxRetryAfter = 15 * time.Minute
+
 // ParseRetryAfter parses an HTTP Retry-After header (seconds or HTTP-date), falling back to defaultWait.
+// The returned duration is capped at MaxRetryAfter.
 func ParseRetryAfter(header string, defaultWait time.Duration) time.Duration {
+	header = strings.TrimSpace(header)
 	if header == "" {
-		return defaultWait
+		return min(defaultWait, MaxRetryAfter)
 	}
 	if secs, err := strconv.Atoi(header); err == nil && secs > 0 {
-		return time.Duration(secs) * time.Second
+		d := time.Duration(secs) * time.Second
+		if d > MaxRetryAfter {
+			return MaxRetryAfter
+		}
+		return d
 	}
 	if t, err := http.ParseTime(header); err == nil {
 		if d := time.Until(t); d > 0 {
+			if d > MaxRetryAfter {
+				return MaxRetryAfter
+			}
 			return d
 		}
 	}
-	return defaultWait
+	return min(defaultWait, MaxRetryAfter)
 }
 
 type providerBucket struct {
