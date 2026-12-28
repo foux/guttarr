@@ -269,3 +269,47 @@ func TestQBittorrentStalledMappingAndSessionReuse(t *testing.T) {
 	assert.Len(t, items, 5)
 	assert.Equal(t, 2, loginCalls, "expected automatic re-login after HTTP 403")
 }
+
+func TestListQueueWithStatusTracksClientFailures(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "queue-status.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/torrents/info":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"hash": "ok1", "name": "Alix.T45.cbz", "state": "downloading", "progress": 0.5, "size": 1000, "dlspeed": 100, "category": "guttarr"},
+			})
+		}
+	}))
+	defer okSrv.Close()
+
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer badSrv.Close()
+
+	svc := downloader.NewService(db, okSrv.Client())
+	_, err = svc.CreateClient(ctx, downloader.ClientConfig{
+		Name: "Healthy qBit", ClientType: "qbittorrent", URL: okSrv.URL,
+		Category: "guttarr", Priority: 1, Enabled: true,
+	})
+	require.NoError(t, err)
+	badClient, err := svc.CreateClient(ctx, downloader.ClientConfig{
+		Name: "Broken qBit", ClientType: "qbittorrent", URL: badSrv.URL,
+		Category: "guttarr", Priority: 2, Enabled: true,
+	})
+	require.NoError(t, err)
+
+	rep, err := svc.ListQueueWithStatus(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, rep.QueriedCount)
+	require.Len(t, rep.Items, 1)
+	assert.Equal(t, "ok1", rep.Items[0].ID)
+	require.Len(t, rep.FailedClients, 1)
+	assert.Contains(t, rep.FailedClients, badClient.ID)
+}

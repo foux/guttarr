@@ -768,7 +768,24 @@ func (s *Service) SetSeriesMonitored(ctx context.Context, id string, monitored b
 	return s.GetSeries(ctx, id)
 }
 
-// SetIssueMonitored toggles monitoring on a single issue, updating status between wanted/unmonitored unless downloaded.
+// nextStatusForMonitorToggle computes the next issue status when toggling monitoring.
+// Downloaded issues stay downloaded; unmonitoring clears downloading -> unmonitored;
+// re-monitoring preserves an active downloading status.
+func nextStatusForMonitorToggle(currentStatus string, monitored bool) string {
+	if currentStatus == "downloaded" {
+		return "downloaded"
+	}
+	if !monitored {
+		return "unmonitored"
+	}
+	if currentStatus == "downloading" {
+		return "downloading"
+	}
+	return "wanted"
+}
+
+// SetIssueMonitored toggles monitoring on a single issue, updating status between wanted/unmonitored
+// (and clearing downloading -> unmonitored when unmonitoring), while preserving downloaded.
 func (s *Service) SetIssueMonitored(ctx context.Context, id string, monitored bool) (*Issue, error) {
 	var currentStatus string
 	err := s.db.QueryRowContext(ctx, "SELECT status FROM issues WHERE id = ?", id).Scan(&currentStatus)
@@ -779,14 +796,7 @@ func (s *Service) SetIssueMonitored(ctx context.Context, id string, monitored bo
 		return nil, err
 	}
 
-	nextStatus := currentStatus
-	if currentStatus != "downloaded" && currentStatus != "downloading" {
-		if monitored {
-			nextStatus = "wanted"
-		} else {
-			nextStatus = "unmonitored"
-		}
-	}
+	nextStatus := nextStatusForMonitorToggle(currentStatus, monitored)
 
 	monInt := 0
 	if monitored {
@@ -834,14 +844,7 @@ func (s *Service) BulkSetIssuesMonitored(ctx context.Context, issueIDs []string,
 		if err != nil {
 			return 0, err
 		}
-		nextStatus := currentStatus
-		if currentStatus != "downloaded" && currentStatus != "downloading" {
-			if monitored {
-				nextStatus = "wanted"
-			} else {
-				nextStatus = "unmonitored"
-			}
-		}
+		nextStatus := nextStatusForMonitorToggle(currentStatus, monitored)
 		res, err := tx.ExecContext(ctx, "UPDATE issues SET monitored = ?, status = ?, updated_at = ? WHERE id = ?",
 			monInt, nextStatus, now, id)
 		if err != nil {
