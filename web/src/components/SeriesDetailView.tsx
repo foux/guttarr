@@ -570,7 +570,7 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
   const showSeriesStickyBar = isAdmin && bulkMode && selectedIssueIds.size > 0;
 
   return (
-    <div className={`max-w-6xl space-y-6 ${showSeriesStickyBar ? 'pb-24' : ''}`}>
+    <div className={`w-full space-y-6 ${showSeriesStickyBar ? 'pb-24' : ''}`}>
       <button
         type="button"
         onClick={onBack}
@@ -1150,7 +1150,7 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
 
       {showSeriesStickyBar && (
         <div className="fixed inset-x-0 bottom-0 z-40 border-t border-amber-500/35 bg-zinc-900/95 shadow-2xl backdrop-blur">
-          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-8">
             <div className="flex items-center gap-2.5 text-xs">
               <span className="rounded-full bg-amber-500 px-2.5 py-0.5 font-mono font-bold text-zinc-950">
                 {selectedIssueIds.size}

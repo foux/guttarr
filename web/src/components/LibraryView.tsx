@@ -188,7 +188,7 @@ export function LibraryView({
   const selectedSeriesIdList = useMemo(() => Array.from(selectedIds), [selectedIds]);
 
   return (
-    <div className={`max-w-6xl space-y-5 ${showStickyBar ? 'pb-24' : ''}`}>
+    <div className={`w-full space-y-5 ${showStickyBar ? 'pb-24' : ''}`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-white">Library</h1>
@@ -402,7 +402,7 @@ export function LibraryView({
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-[repeat(auto-fill,minmax(185px,1fr))]">
           {visibleSeries.map((s) => {
             const pct = s.total_count > 0 ? Math.round((s.have_count / s.total_count) * 100) : 0;
             const complete = s.total_count > 0 && s.have_count >= s.total_count;
@@ -523,7 +523,7 @@ export function LibraryView({
       {/* Sticky Bottom Bulk Action Bar */}
       {showStickyBar && (
         <div className="fixed inset-x-0 bottom-0 z-40 border-t border-amber-500/35 bg-zinc-900/95 shadow-2xl backdrop-blur">
-          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-8">
             <div className="flex items-center gap-2.5 text-xs">
               <span className="rounded-full bg-amber-500 px-2.5 py-0.5 font-mono font-bold text-zinc-950">
                 {selectedIds.size}

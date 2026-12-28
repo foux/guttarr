@@ -226,7 +226,7 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
   }
 
   return (
-    <div className="max-w-6xl space-y-6">
+    <div className="w-full space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-white">Activity &amp; Queue</h1>
