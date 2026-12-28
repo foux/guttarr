@@ -58,15 +58,17 @@ type itemProgressState struct {
 }
 
 type queueWatcher struct {
-	mu           sync.Mutex
-	cfg          WatcherConfig
-	status       QueueWatcherStatus
+	pollMu              sync.Mutex
+	mu                  sync.Mutex
+	cfg                 WatcherConfig
+	status              QueueWatcherStatus
 	itemsState          map[string]*itemProgressState
 	graceUntil          time.Time
 	seenActiveSinceGrab bool
+	pendingImport       bool
 	cooldownStep        int
-	lastSig      string
-	lastSnap     *QueueSnapshot
+	lastSig             string
+	lastSnap            *QueueSnapshot
 
 	wakeCh chan struct{}
 
@@ -114,6 +116,18 @@ func (s *Service) WatcherStatus() QueueWatcherStatus {
 	s.watcher.mu.Lock()
 	defer s.watcher.mu.Unlock()
 	return s.watcher.status
+}
+
+// LastQueueSnapshot returns a copy of the most recently observed queue snapshot, if any.
+func (s *Service) LastQueueSnapshot() *QueueSnapshot {
+	s.watcher.mu.Lock()
+	defer s.watcher.mu.Unlock()
+	if s.watcher.lastSnap == nil {
+		return nil
+	}
+	cp := *s.watcher.lastSnap
+	cp.Items = append([]EnrichedQueueItem(nil), s.watcher.lastSnap.Items...)
+	return &cp
 }
 
 // SubscribeQueue subscribes to live QueueSnapshot broadcasts.
@@ -200,7 +214,7 @@ func (s *Service) StartQueueWatcher(ctx context.Context) {
 
 	// One quiet initial check on boot so in-progress downloads are resumed immediately,
 	// while idle/stalled queues stay asleep.
-	_, _ = s.pollQueue(ctx, false, false)
+	_, _ = s.pollQueue(ctx, false)
 
 	var timer *time.Timer
 	var timerCh <-chan time.Time
@@ -239,10 +253,10 @@ func (s *Service) StartQueueWatcher(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-s.watcher.wakeCh:
-			_, _ = s.pollQueue(ctx, false, false)
+			_, _ = s.pollQueue(ctx, false)
 			resetTimer(nextDelay())
 		case <-timerCh:
-			_, _ = s.pollQueue(ctx, false, true)
+			_, _ = s.pollQueue(ctx, true)
 			resetTimer(nextDelay())
 		}
 	}
@@ -251,17 +265,22 @@ func (s *Service) StartQueueWatcher(ctx context.Context) {
 // CheckQueueSnapshot refreshes the enriched queue immediately, updates the adaptive watcher state,
 // wakes the watcher if an active download is progressing, and returns the current snapshot.
 func (s *Service) CheckQueueSnapshot(ctx context.Context) (*QueueSnapshot, error) {
-	return s.pollQueue(ctx, true, false)
+	return s.pollQueue(ctx, false)
 }
 
-func (s *Service) pollQueue(ctx context.Context, fromManualCheck, advanceCooldown bool) (*QueueSnapshot, error) {
+func (s *Service) pollQueue(ctx context.Context, advanceCooldown bool) (*QueueSnapshot, error) {
+	w := s.watcher
+	// Serialize observations, state commits, and SSE broadcasts so overlapping API/watcher/post-import
+	// polls never overwrite or deliver a stale snapshot after a fresher one.
+	w.pollMu.Lock()
+	defer w.pollMu.Unlock()
+
 	items, err := s.ListEnrichedQueue(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	now := time.Now().UTC()
-	w := s.watcher
 
 	w.mu.Lock()
 	cfg := w.cfg
@@ -303,8 +322,14 @@ func (s *Service) pollQueue(ctx context.Context, fromManualCheck, advanceCooldow
 				} else {
 					stalledCount++
 				}
+			case "queued":
+				// Queued items are waiting on client slot limits: never relabel them as stalled,
+				// but don't keep the watcher actively spinning if nothing is transferring.
+				if it.SpeedBytes > 0 || inGrace {
+					activeCount++
+				}
 			default:
-				// downloading / queued: verify real progress vs silent stall (0 B/s).
+				// downloading: verify real progress vs silent stall (0 B/s).
 				if it.SpeedBytes > 0 || inGrace || now.Sub(prev.lastProgressAt) < cfg.StallTimeout {
 					activeCount++
 				} else {
@@ -422,7 +447,7 @@ func (s *Service) pollQueue(ctx context.Context, fromManualCheck, advanceCooldow
 	w.lastSnap = &snap
 	w.mu.Unlock()
 
-	if fromManualCheck && nextState == WatcherStateActive && prevState == WatcherStateIdle {
+	if nextState == WatcherStateActive && prevState == WatcherStateIdle {
 		w.signalWake()
 	}
 
@@ -439,7 +464,14 @@ func (s *Service) pollQueue(ctx context.Context, fromManualCheck, advanceCooldow
 
 func (s *Service) triggerInstantAutoImport() {
 	runCtx := s.watcher.context()
-	if runCtx.Err() != nil || s.isTaskRunning("import_completed") {
+	if runCtx.Err() != nil {
+		return
+	}
+	if s.isTaskRunning("import_completed") {
+		// Record a pending follow-up run so completions arriving mid-import aren't delayed until the next cron tick.
+		s.watcher.mu.Lock()
+		s.watcher.pendingImport = true
+		s.watcher.mu.Unlock()
 		return
 	}
 	task, err := s.getTask(runCtx, "import_completed")
@@ -449,15 +481,35 @@ func (s *Service) triggerInstantAutoImport() {
 	go func() {
 		slog.Info("queue watcher triggering instant auto-import for newly completed download")
 		if _, err := s.RunTaskNow(runCtx, "import_completed"); err != nil && runCtx.Err() == nil {
+			if strings.Contains(strings.ToLower(err.Error()), "already running") {
+				s.watcher.mu.Lock()
+				s.watcher.pendingImport = true
+				s.watcher.mu.Unlock()
+				return
+			}
 			slog.Warn("instant auto-import failed", "error", err)
 		}
 	}()
+}
+
+func (s *Service) consumePendingInstantImport() bool {
+	s.watcher.mu.Lock()
+	defer s.watcher.mu.Unlock()
+	if !s.watcher.pendingImport {
+		return false
+	}
+	s.watcher.pendingImport = false
+	return true
 }
 
 func queueSnapshotSignature(snap QueueSnapshot) string {
 	type itemSig struct {
 		ID           string  `json:"id"`
 		ClientID     string  `json:"c"`
+		Title        string  `json:"t"`
+		SavePath     string  `json:"sv"`
+		LocalPath    string  `json:"lp"`
+		SizeBytes    int64   `json:"sz"`
 		Status       string  `json:"s"`
 		ImportState  string  `json:"is"`
 		ImportDetail string  `json:"d"`
@@ -483,6 +535,10 @@ func queueSnapshotSignature(snap QueueSnapshot) string {
 		fs.Items = append(fs.Items, itemSig{
 			ID:           it.ID,
 			ClientID:     it.ClientID,
+			Title:        it.Title,
+			SavePath:     it.SavePath,
+			LocalPath:    it.LocalPath,
+			SizeBytes:    it.SizeBytes,
 			Status:       it.Status,
 			ImportState:  it.ImportState,
 			ImportDetail: it.ImportDetail,

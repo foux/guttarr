@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   api,
   formatBytes,
@@ -144,8 +144,10 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
     message: string;
   } | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const queueGenRef = useRef(0);
 
   const loadData = useCallback(async (silent = false) => {
+    const startGen = queueGenRef.current;
     if (silent) {
       setRefreshing(true);
     } else {
@@ -153,9 +155,12 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
     }
     try {
       const [qRes, jRes] = await Promise.all([api.listQueue(), api.listJobs()]);
-      setItems(qRes.items);
-      if (qRes.watcher) {
-        setWatcher(qRes.watcher);
+      // Never let a slower HTTP response overwrite a newer live SSE queue snapshot.
+      if (queueGenRef.current === startGen) {
+        setItems(qRes.items);
+        if (qRes.watcher) {
+          setWatcher(qRes.watcher);
+        }
       }
       setJobs(jRes.jobs);
     } finally {
@@ -175,6 +180,7 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
     const onQueueUpdate = (ev: Event) => {
       const snap = (ev as CustomEvent<QueueSnapshot>).detail;
       if (!snap || !Array.isArray(snap.items)) return;
+      queueGenRef.current += 1;
       setItems(snap.items);
       if (snap.watcher) {
         setWatcher(snap.watcher);

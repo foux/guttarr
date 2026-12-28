@@ -195,11 +195,40 @@ func TestQueueWatcherSilentStallDetectionAndDisabledAutoImport(t *testing.T) {
 	_, err = db.ExecContext(ctx, "UPDATE scheduled_tasks SET enabled = 0 WHERE id = 'import_completed'")
 	require.NoError(t, err)
 
+	rfPath := filepath.Join(tmpDir, "library")
+	dlDir := filepath.Join(tmpDir, "downloads")
+	require.NoError(t, os.MkdirAll(rfPath, 0o755))
+	require.NoError(t, os.MkdirAll(dlDir, 0o755))
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, default_naming_template, created_at, updated_at)
+		VALUES ('rf-1', 'BDs', ?, 'bd', 'bedetheque', '{Series Title} - T{Issue Number:02}.{ext}', ?, ?)`,
+		rfPath, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
+		VALUES ('ser-gaston', 'rf-1', 'Gaston', 'Gaston', 'gaston', 'bd', 'bedetheque', 'continuing', 'Dupuis', 1957, 1, ?, ?)`,
+		now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, status, monitored, created_at, updated_at)
+		VALUES ('iss-23', 'ser-gaston', '23', 23, 'volume', 'Des boum et des paf', 'wanted', 1, ?, ?)`,
+		now, now)
+	require.NoError(t, err)
+
+	gastonPath := filepath.Join(dlDir, "Gaston.T23.cbz")
+	createWatcherTestCBZ(t, gastonPath)
+
 	var qMu sync.Mutex
 	torrents := []map[string]any{
 		{
 			"hash": "silent-stuck", "name": "Stuck.As.Downloading.cbz", "state": "downloading",
 			"progress": 0.12, "size": 50000000, "dlspeed": 0, "category": "guttarr",
+		},
+		{
+			"hash": "queued-item", "name": "Queued.Waiting.Slot.cbz", "state": "queuedDL",
+			"progress": 0.0, "size": 25000000, "dlspeed": 0, "category": "guttarr",
 		},
 	}
 
@@ -223,7 +252,8 @@ func TestQueueWatcherSilentStallDetectionAndDisabledAutoImport(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	autoSvc := automation.NewService(db, library.NewService(db, nil), files.NewService(db, nil), indexer.NewService(db, nil), dlSvc, notify.NewService(db, nil))
+	jt := jobs.NewTracker()
+	autoSvc := automation.NewService(db, library.NewService(db, nil), files.NewService(db, jt), indexer.NewService(db, nil), dlSvc, notify.NewService(db, nil), jt)
 	autoSvc.SetWatcherConfig(automation.WatcherConfig{
 		ActiveInterval:  20 * time.Millisecond,
 		CooldownBackoff: []time.Duration{20 * time.Millisecond},
@@ -232,7 +262,8 @@ func TestQueueWatcherSilentStallDetectionAndDisabledAutoImport(t *testing.T) {
 	})
 	go autoSvc.StartQueueWatcher(ctx)
 
-	// Initially within StallTimeout -> active, then after 60ms with 0 B/s and no progress -> reclassified stalled & idle.
+	// Initially within StallTimeout -> active, then after 60ms with 0 B/s and no progress -> silent downloading item
+	// becomes stalled while queued item stays queued (not relabeled stalled), and watcher returns to idle.
 	autoSvc.NotifyGrab()
 	require.Eventually(t, func() bool {
 		st := autoSvc.WatcherStatus()
@@ -241,7 +272,37 @@ func TestQueueWatcherSilentStallDetectionAndDisabledAutoImport(t *testing.T) {
 
 	snap, err := autoSvc.CheckQueueSnapshot(ctx)
 	require.NoError(t, err)
-	require.Len(t, snap.Items, 1)
-	assert.Equal(t, "stalled", snap.Items[0].ImportState)
+	require.Len(t, snap.Items, 2)
+	stateByID := make(map[string]string, len(snap.Items))
+	for _, it := range snap.Items {
+		stateByID[it.ID] = it.ImportState
+	}
+	assert.Equal(t, "stalled", stateByID["silent-stuck"])
+	assert.Equal(t, "downloading", stateByID["queued-item"], "queued item must not be relabeled stalled")
 	assert.Equal(t, automation.WatcherStateIdle, snap.Watcher.State)
+
+	// Completing a matched download while import_completed is disabled must NOT trigger instant auto-import.
+	qMu.Lock()
+	torrents = append(torrents, map[string]any{
+		"hash": "gaston-disabled", "name": "Gaston.T23.cbz", "state": "downloading",
+		"progress": 0.5, "size": 128000000, "dlspeed": 5000000, "category": "guttarr",
+		"content_path": gastonPath,
+	})
+	qMu.Unlock()
+	_, err = autoSvc.CheckQueueSnapshot(ctx)
+	require.NoError(t, err)
+
+	qMu.Lock()
+	torrents[2]["state"] = "uploading"
+	torrents[2]["progress"] = 1.0
+	torrents[2]["dlspeed"] = 0
+	qMu.Unlock()
+	_, err = autoSvc.CheckQueueSnapshot(ctx)
+	require.NoError(t, err)
+
+	time.Sleep(120 * time.Millisecond)
+	var fileCount int
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM book_files WHERE issue_id = 'iss-23'").Scan(&fileCount))
+	assert.Equal(t, 0, fileCount, "expected no instant auto-import while import_completed is disabled")
+	assert.Empty(t, jt.List(), "expected no import background job while import_completed is disabled")
 }

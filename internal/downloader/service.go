@@ -56,30 +56,38 @@ func NewService(db *sql.DB, httpClient *http.Client) *Service {
 	}
 }
 
+func (s *Service) newQBitSession(cfg ClientConfig, fp string) *qbitSession {
+	jar, _ := cookiejar.New(nil)
+	c := *s.client
+	c.Jar = jar
+	return &qbitSession{
+		fingerprint: fp,
+		client:      &c,
+	}
+}
+
 func (s *Service) getQBitSession(cfg ClientConfig) *qbitSession {
 	fp := cfg.URL + "|" + cfg.Username + "|" + cfg.Password
 	s.qbitMu.Lock()
 	defer s.qbitMu.Unlock()
-	sess, ok := s.qbitSessions[cfg.ID]
-	if ok && sess.fingerprint == fp {
+	if sess, ok := s.qbitSessions[cfg.ID]; ok && sess.fingerprint == fp {
 		return sess
 	}
-	jar, _ := cookiejar.New(nil)
-	c := *s.client
-	c.Jar = jar
-	sess = &qbitSession{
-		fingerprint: fp,
-		client:      &c,
-	}
+	sess := s.newQBitSession(cfg, fp)
 	s.qbitSessions[cfg.ID] = sess
 	return sess
 }
 
-func (s *Service) resetQBitSession(cfg ClientConfig) *qbitSession {
+func (s *Service) resetQBitSession(cfg ClientConfig, stale *qbitSession) *qbitSession {
+	fp := cfg.URL + "|" + cfg.Username + "|" + cfg.Password
 	s.qbitMu.Lock()
-	delete(s.qbitSessions, cfg.ID)
-	s.qbitMu.Unlock()
-	return s.getQBitSession(cfg)
+	defer s.qbitMu.Unlock()
+	if cur, ok := s.qbitSessions[cfg.ID]; ok && cur != stale && cur.fingerprint == fp {
+		return cur
+	}
+	sess := s.newQBitSession(cfg, fp)
+	s.qbitSessions[cfg.ID] = sess
+	return sess
 }
 
 // ListClients returns all configured download clients with secrets stripped.

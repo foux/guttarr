@@ -153,7 +153,7 @@ func (s *Service) addQBittorrentWithSession(ctx context.Context, cfg ClientConfi
 	sess := s.getQBitSession(cfg)
 	statusCode, err := attempt(sess)
 	if err != nil && statusCode == http.StatusForbidden {
-		sess = s.resetQBitSession(cfg)
+		sess = s.resetQBitSession(cfg, sess)
 		_, err = attempt(sess)
 	}
 	return err
@@ -268,7 +268,7 @@ func (s *Service) queueQBittorrentWithSession(ctx context.Context, cfg ClientCon
 	sess := s.getQBitSession(cfg)
 	items, statusCode, err := attempt(sess)
 	if err != nil && statusCode == http.StatusForbidden {
-		sess = s.resetQBitSession(cfg)
+		sess = s.resetQBitSession(cfg, sess)
 		items, _, err = attempt(sess)
 	}
 	return items, err
