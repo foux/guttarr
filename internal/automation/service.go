@@ -444,8 +444,7 @@ func ResolveLocalPath(mappings []RemotePathMapping, clientID, remotePath string)
 				bestLen = len(prefix)
 				rel := strings.TrimPrefix(normalizedRemote, prefix)
 				cand := filepath.Join(localBase, filepath.FromSlash(rel))
-				relCheck, err := filepath.Rel(localBase, cand)
-				if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+				if err := files.EnsurePathConfined(localBase, cand, true); err != nil {
 					return ""
 				}
 				bestLocal = cand
@@ -490,7 +489,7 @@ func normalizeForMatch(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
-func (s *Service) importSingleFile(ctx context.Context, settings *files.FileManagementSettings, seriesID, issueID, srcPath string) error {
+func (s *Service) importSingleFile(ctx context.Context, settings *files.FileManagementSettings, seriesID, issueID, srcPath string) (string, error) {
 	// Best-effort per-book metadata enrichment on auto-import before renaming & embedding ComicInfo.xml.
 	if s.library != nil {
 		var alreadyEnriched int
@@ -514,20 +513,23 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 		WHERE s.id = ?`, seriesID).
 		Scan(&seriesTitle, &publisher, &startYear, &rfPath, &folderName, &rfNamingTemplate)
 	if err != nil {
-		return err
+		return "", err
 	}
 	seriesPath := filepath.Join(rfPath, folderName)
+	if err := files.EnsurePathConfined(rfPath, seriesPath, false); err != nil {
+		return "", fmt.Errorf("series directory escapes root folder: %w", err)
+	}
 
 	var issNum, issTitle, relDate, issueType string
 	err = s.db.QueryRowContext(ctx, `
 		SELECT number, title, release_date, issue_type FROM issues WHERE id = ?`, issueID).
 		Scan(&issNum, &issTitle, &relDate, &issueType)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if err := os.MkdirAll(seriesPath, 0o755); err != nil {
-		return err
+		return "", err
 	}
 
 	detectedFmt := files.DetectArchiveFormat(srcPath)
@@ -549,19 +551,19 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 		targetExt,
 	)
 	dstPath := filepath.Join(seriesPath, filename)
-	if !files.IsPathWithinDir(seriesPath, dstPath) {
-		return fmt.Errorf("rendered destination path escapes series directory")
+	if err := files.EnsurePathConfined(seriesPath, dstPath, false); err != nil {
+		return "", fmt.Errorf("rendered destination path escapes series directory: %w", err)
 	}
 
 	var isHardlink bool
 	if needConvert {
 		if err := files.ConvertToCBZ(ctx, srcPath, dstPath); err != nil {
-			return err
+			return "", err
 		}
 	} else {
 		isHardlink, err = files.SafeImportFile(srcPath, dstPath, settings.UseHardlinks)
 		if err != nil {
-			return err
+			return "", err
 		}
 	}
 
@@ -577,7 +579,7 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 
 	st, err := os.Stat(dstPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	now := time.Now().UTC()
@@ -589,6 +591,7 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 	if metaHash != "" {
 		syncedAt = now
 	}
+	relFilename := filepath.ToSlash(filename)
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO book_files (id, series_id, issue_id, relative_path, format, size_bytes, page_count, is_hardlinked, metadata_hash, comicinfo_synced_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -600,14 +603,14 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 			is_hardlinked = excluded.is_hardlinked,
 			metadata_hash = excluded.metadata_hash,
 			comicinfo_synced_at = excluded.comicinfo_synced_at`,
-		uuid.NewString(), seriesID, issueID, filename, targetExt, st.Size(), pageCount, hlInt, metaHash, syncedAt, now,
+		uuid.NewString(), seriesID, issueID, relFilename, targetExt, st.Size(), pageCount, hlInt, metaHash, syncedAt, now,
 	)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	_, err = s.db.ExecContext(ctx, "UPDATE issues SET status = 'downloaded', updated_at = ? WHERE id = ?", now, issueID)
-	return err
+	return relFilename, err
 }
 
 func (s *Service) runRefreshMetadata(ctx context.Context) (string, error) {

@@ -43,7 +43,14 @@ func TestNamingTemplateValidationAndSafeRenameCollision(t *testing.T) {
 		require.ErrorIs(t, err, files.ErrValidation, "expected validation error for file template %q", badFile)
 	}
 
-	// Valid templates succeed.
+	// Valid templates succeed (including harmless consecutive dots inside a single directory name).
+	_, err = svc.UpdateSettings(ctx, files.FileManagementSettings{
+		SeriesFolderTemplate: "{Series Title} Vol..1 ({Year})",
+		FileNamingTemplate:   "{Series Title} - T{Issue:00}.{Ext}",
+		AutoConvertMode:      "cbr_to_cbz",
+	})
+	require.NoError(t, err)
+
 	_, err = svc.UpdateSettings(ctx, files.FileManagementSettings{
 		SeriesFolderTemplate: "{Series Title} ({Year})",
 		FileNamingTemplate:   "{Series Title} - T{Issue:00}.{Ext}",
@@ -92,22 +99,44 @@ func TestNamingTemplateValidationAndSafeRenameCollision(t *testing.T) {
 	data, err := os.ReadFile(existingTarget)
 	require.NoError(t, err)
 	assert.Equal(t, "precious-existing-content", string(data))
+
+	// ApplyRename must also refuse to create subdirectories or move files through a symlink ancestor escaping seriesDir.
+	outsideDir := t.TempDir()
+	require.NoError(t, os.Symlink(outsideDir, filepath.Join(seriesDir, "escape")))
+	_, err = db.ExecContext(ctx, `UPDATE root_folders SET default_naming_template = 'escape/nested/T{Issue:00}.{Ext}' WHERE id = 'rf-1'`)
+	require.NoError(t, err)
+
+	escapeRes, err := svc.ApplyRename(ctx, "ser-1")
+	require.NoError(t, err)
+	assert.Equal(t, 0, escapeRes.Processed)
+	require.NotEmpty(t, escapeRes.Errors)
+	_, statOutside := os.Stat(filepath.Join(outsideDir, "nested"))
+	assert.True(t, os.IsNotExist(statOutside), "ApplyRename must never create dirs or write through symlink ancestors")
 }
 
 func TestSymlinkRejectionInSafeImportAndConvert(t *testing.T) {
 	dir := t.TempDir()
-	secretFile := filepath.Join(dir, "secret.txt")
-	require.NoError(t, os.WriteFile(secretFile, []byte("top-secret"), 0o644))
+	validCBZ := filepath.Join(dir, "valid.cbz")
+	createZIPWithEntries(t, validCBZ, map[string][]byte{"01.jpg": []byte{0xFF, 0xD8, 0xFF, 0xD9}})
 
 	symlinkCBZ := filepath.Join(dir, "evil.cbz")
-	require.NoError(t, os.Symlink(secretFile, symlinkCBZ))
+	require.NoError(t, os.Symlink(validCBZ, symlinkCBZ))
 
+	// Regular-file control succeeds for both SafeImportFile and ConvertToCBZ.
+	controlDst := filepath.Join(dir, "out", "control.cbz")
+	_, err := files.SafeImportFile(validCBZ, controlDst, false)
+	require.NoError(t, err)
+	require.NoError(t, files.ConvertToCBZ(context.Background(), validCBZ, filepath.Join(dir, "out", "converted.cbz")))
+
+	// Symlink to the exact same valid CBZ must be rejected specifically as a symlink.
 	dst := filepath.Join(dir, "out", "imported.cbz")
-	_, err := files.SafeImportFile(symlinkCBZ, dst, true)
-	require.Error(t, err, "SafeImportFile must reject symlinks")
+	_, err = files.SafeImportFile(symlinkCBZ, dst, true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "symlink")
 
 	err = files.ConvertToCBZ(context.Background(), symlinkCBZ, dst)
-	require.Error(t, err, "ConvertToCBZ must reject symlinks")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "symlink")
 }
 
 func TestArchiveDecompressionQuotasZIPAndEmbed(t *testing.T) {
@@ -168,8 +197,29 @@ func TestArchiveDecompressionQuotasZIPAndEmbed(t *testing.T) {
 	})
 
 	err = files.ConvertToCBZ(context.Background(), bigEntryZIP, filepath.Join(dir, "out3.cbz"))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "quota")
+	require.ErrorIs(t, err, files.ErrArchiveQuota)
+
+	// 4. Exact byte quota followed by an empty 0-byte entry must succeed.
+	exactPlusEmptyZIP := filepath.Join(dir, "exact_empty.cbz")
+	createZIPWithEntries(t, exactPlusEmptyZIP, map[string][]byte{
+		"a.jpg": bytes.Repeat([]byte("A"), 4096),
+		"b.jpg": bytes.Repeat([]byte("B"), 4096),
+		"c.txt": []byte{},
+	})
+	require.NoError(t, files.ConvertToCBZ(context.Background(), exactPlusEmptyZIP, filepath.Join(dir, "out4.cbz")))
+
+	// 5. EmbedComicInfoInCBZ must account for the added ComicInfo.xml in MaxArchiveEntries
+	// so embedding into a MaxArchiveEntries-page CBZ does not create an un-updatable (Max+1)-entry archive.
+	atLimitNoMeta := filepath.Join(dir, "at_limit_no_meta.cbz")
+	createZIPWithEntries(t, atLimitNoMeta, map[string][]byte{
+		"p1.jpg": []byte("a"),
+		"p2.jpg": []byte("b"),
+		"p3.jpg": []byte("c"),
+		"p4.jpg": []byte("d"),
+		"p5.jpg": []byte("e"),
+	})
+	err = files.EmbedComicInfoInCBZ(atLimitNoMeta, files.ComicInfo{Series: "Test"})
+	require.ErrorIs(t, err, files.ErrArchiveQuota)
 }
 
 func createZIPWithEntries(t *testing.T, dst string, entries map[string][]byte) {

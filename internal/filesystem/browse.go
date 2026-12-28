@@ -82,6 +82,9 @@ func (b *Browser) ValidateConfiguredPath(rawPath string) (string, error) {
 
 	resolved, err := resolveWithExistingAncestor(cleanPath)
 	if err != nil {
+		if errors.Is(err, ErrForbidden) {
+			return "", err
+		}
 		if errors.Is(err, os.ErrPermission) {
 			return "", fmt.Errorf("%w: permission denied", ErrForbidden)
 		}
@@ -99,6 +102,9 @@ func resolveWithExistingAncestor(cleanPath string) (string, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
+	if fi, lerr := os.Lstat(cleanPath); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%w: dangling symlink %s", ErrForbidden, cleanPath)
+	}
 
 	var missingParts []string
 	curr := cleanPath
@@ -115,6 +121,9 @@ func resolveWithExistingAncestor(cleanPath string) (string, error) {
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return "", err
+		}
+		if fi, lerr := os.Lstat(parent); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%w: dangling symlink %s", ErrForbidden, parent)
 		}
 		curr = parent
 	}

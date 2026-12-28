@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -390,9 +391,10 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
-		if s.fsBrowser.HasAllowedRoots() {
-			for i := range input.Body.Items {
-				validated, valErr := s.fsBrowser.ValidatePath(input.Body.Items[i].Path)
+		for i := range input.Body.Items {
+			rawPath := input.Body.Items[i].Path
+			if s.fsBrowser.HasAllowedRoots() {
+				validated, valErr := s.fsBrowser.ValidatePath(rawPath)
 				if valErr != nil {
 					switch {
 					case errors.Is(valErr, filesystem.ErrForbidden):
@@ -403,7 +405,13 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 						return nil, huma.Error400BadRequest(valErr.Error())
 					}
 				}
+				// Reject symlinks on the original pathname even when their target sits inside BrowseRoots.
+				if fi, lerr := os.Lstat(rawPath); lerr == nil && !fi.Mode().IsRegular() {
+					return nil, huma.Error400BadRequest("refusing to import symlink or non-regular file")
+				}
 				input.Body.Items[i].Path = validated
+			} else if fi, lerr := os.Lstat(rawPath); lerr == nil && !fi.Mode().IsRegular() {
+				return nil, huma.Error400BadRequest("refusing to import symlink or non-regular file")
 			}
 		}
 		res, err := s.automation.ExecuteManualImport(ctx, input.Body)

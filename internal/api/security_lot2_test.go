@@ -185,6 +185,52 @@ func TestSecurityLot2BrowseRootsConfinementMappingsAndManualImport(t *testing.T)
 	var bfCount int
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM book_files WHERE id = 'bf-b1'").Scan(&bfCount))
 	assert.Equal(t, 1, bfCount)
+
+	// 8. Symlink inside allowed root pointing to another regular file inside allowed root must STILL be rejected on manual import!
+	internalSymlink := filepath.Join(allowedRoot, "Downloads", "alias.cbz")
+	require.NoError(t, os.Symlink(allowedCBZ, internalSymlink))
+	req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/import/manual",
+		bytes.NewBufferString(`{"items":[{"path":"`+internalSymlink+`","series_id":"ser-a","issue_id":"iss-a1"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "manual import must reject symlinks even when target is inside BrowseRoots")
+
+	// 9. ResolveLocalPath must reject symlink ancestors escaping LocalPath.
+	dlSymlink := filepath.Join(allowedRoot, "Downloads", "escape-dir")
+	require.NoError(t, os.Symlink(outsideRoot, dlSymlink))
+	escapedViaLink := automation.ResolveLocalPath(mappings, "c1", "/downloads/escape-dir/Secret - T01.cbz")
+	assert.Empty(t, escapedViaLink, "ResolveLocalPath must reject symlink ancestors escaping LocalPath")
+
+	// 10. Failed replacement (e.g. legacy escaping naming template) must preserve existing file & book_files row!
+	_, err = db.ExecContext(ctx, `UPDATE root_folders SET default_naming_template = '../escape/T{Issue:00}.{Ext}' WHERE id = ?`, createdRF.ID)
+	require.NoError(t, err)
+	req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/import/manual",
+		bytes.NewBufferString(`{"items":[{"path":"`+allowedCBZ+`","series_id":"ser-b","issue_id":"iss-b1","replace_existing":true}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var failedReplaceRes automation.ManualImportResult
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &failedReplaceRes))
+	assert.Equal(t, 0, failedReplaceRes.Imported)
+	require.NotEmpty(t, failedReplaceRes.Errors)
+
+	_, statErr = os.Stat(otherSeriesFile)
+	assert.NoError(t, statErr, "failed replace_existing must preserve the existing file on disk")
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM book_files WHERE id = 'bf-b1'").Scan(&bfCount))
+	assert.Equal(t, 1, bfCount, "failed replace_existing must preserve the existing book_files DB row")
+
+	// 11. Free-folder inspection (client_id="") preserves literal backslashes in Linux directory names.
+	backslashDir := filepath.Join(allowedRoot, `dir\name`)
+	require.NoError(t, os.MkdirAll(backslashDir, 0o755))
+	writeMinimalCBZ(t, filepath.Join(backslashDir, "Blacksad - T01.cbz"))
+	insp, err := srv.automation.InspectDownload(ctx, "", "dir\\name", backslashDir)
+	require.NoError(t, err)
+	require.Len(t, insp.Files, 1)
 }
 
 func writeMinimalCBZ(t *testing.T, dst string) {

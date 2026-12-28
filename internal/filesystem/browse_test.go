@@ -212,6 +212,12 @@ func TestBrowserValidateConfiguredPathAllowsFutureSubdirsButBlocksEscape(t *test
 	_, err = browser.ValidateConfiguredPath(filepath.Join(allowed, "LinkOutside", "Future"))
 	assert.ErrorIs(t, err, filesystem.ErrForbidden)
 
+	// Path traversing through a dangling symlink pointing outside allowed root is forbidden.
+	danglingLink := filepath.Join(allowed, "DanglingOutside")
+	require.NoError(t, os.Symlink(filepath.Join(outside, "DoesNotExistYet"), danglingLink))
+	_, err = browser.ValidateConfiguredPath(filepath.Join(danglingLink, "Series"))
+	assert.ErrorIs(t, err, filesystem.ErrForbidden)
+
 	// Traversal segments are invalid.
 	_, err = browser.ValidateConfiguredPath(allowed + "/BDs/../outside")
 	assert.ErrorIs(t, err, filesystem.ErrInvalidPath)

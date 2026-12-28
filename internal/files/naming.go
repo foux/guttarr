@@ -3,6 +3,7 @@ package files
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -22,7 +23,7 @@ func ValidateFolderTemplate(tpl string) error {
 	if strings.ContainsAny(trimmed, `/\`) {
 		return errors.New("series folder template must not contain path separators")
 	}
-	if trimmed == "." || trimmed == ".." || strings.Contains(trimmed, "..") {
+	if trimmed == "." || trimmed == ".." {
 		return errors.New("series folder template must not contain path traversal segments")
 	}
 	return nil
@@ -57,6 +58,38 @@ func IsPathWithinDir(baseDir, targetPath string) bool {
 		return false
 	}
 	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// EnsurePathConfined verifies that targetPath is lexically inside baseDir and that no existing
+// path component strictly below baseDir is a symlink (preventing symlink escapes on mkdir/write/rename).
+func EnsurePathConfined(baseDir, targetPath string, allowEqual bool) error {
+	cleanBase := filepath.Clean(baseDir)
+	cleanTarget := filepath.Clean(targetPath)
+	rel, err := filepath.Rel(cleanBase, cleanTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || (!allowEqual && rel == ".") {
+		return fmt.Errorf("path escapes confined directory")
+	}
+	if rel == "." {
+		return nil
+	}
+	curr := cleanBase
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		curr = filepath.Join(curr, seg)
+		fi, err := os.Lstat(curr)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to traverse symlink inside confined directory: %s", seg)
+		}
+	}
+	return nil
 }
 
 // SeriesNamingInfo holds metadata tokens used in folder and file templates.

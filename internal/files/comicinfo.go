@@ -429,9 +429,15 @@ func EmbedComicInfoInCBZ(cbzPath string, info ComicInfo) error {
 	if err != nil {
 		return fmt.Errorf("open source cbz: %w", err)
 	}
-	if len(src.File) > MaxArchiveEntries {
+	keptEntries := 0
+	for _, f := range src.File {
+		if !strings.EqualFold(filepath.Base(f.Name), "ComicInfo.xml") {
+			keptEntries++
+		}
+	}
+	if keptEntries+1 > MaxArchiveEntries {
 		_ = src.Close()
-		return fmt.Errorf("archive entry quota exceeded (%d > %d)", len(src.File), MaxArchiveEntries)
+		return fmt.Errorf("%w: entry count including ComicInfo.xml (%d) exceeds limit %d", ErrArchiveQuota, keptEntries+1, MaxArchiveEntries)
 	}
 
 	dir := filepath.Dir(cbzPath)
@@ -505,10 +511,10 @@ func EmbedComicInfoInCBZ(cbzPath string, info ComicInfo) error {
 
 func copyZipEntryWithQuota(zw *zip.Writer, f *zip.File, maxEntry, remainingTotal int64) (int64, error) {
 	if remainingTotal < 0 {
-		return 0, fmt.Errorf("archive total size quota exceeded (%d bytes)", MaxArchiveTotalBytes)
+		return 0, fmt.Errorf("%w: total size limit %d bytes exceeded", ErrArchiveQuota, MaxArchiveTotalBytes)
 	}
 	if int64(f.UncompressedSize64) > maxEntry {
-		return 0, fmt.Errorf("archive entry size quota exceeded for %s (%d > %d bytes)", f.Name, f.UncompressedSize64, maxEntry)
+		return 0, fmt.Errorf("%w: entry %s size %d exceeds limit %d bytes", ErrArchiveQuota, f.Name, f.UncompressedSize64, maxEntry)
 	}
 	rc, err := f.Open()
 	if err != nil {
@@ -527,7 +533,7 @@ func copyZipEntryWithQuota(zw *zip.Writer, f *zip.File, maxEntry, remainingTotal
 		return n, err
 	}
 	if n > limit {
-		return n, fmt.Errorf("archive decompression quota exceeded for %s", f.Name)
+		return n, fmt.Errorf("%w: decompression limit exceeded for %s", ErrArchiveQuota, f.Name)
 	}
 	return n, nil
 }

@@ -3,6 +3,9 @@ package files
 import (
 	"archive/zip"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -17,6 +20,9 @@ import (
 
 	"github.com/nwaples/rardecode/v2"
 )
+
+// ErrArchiveQuota is returned when archive extraction, repacking, or PDF conversion exceeds a configured quota.
+var ErrArchiveQuota = errors.New("archive quota exceeded")
 
 var (
 	// MaxArchiveEntries bounds the number of entries extracted or rewritten in a single comic archive.
@@ -63,6 +69,17 @@ func SafeImportFile(srcPath, dstPath string, useHardlink bool) (usedHardlink boo
 	if useHardlink {
 		if err := os.Link(srcPath, dstPath); err == nil {
 			return true, nil
+		} else if errors.Is(err, os.ErrExist) {
+			var randBytes [8]byte
+			if _, rErr := rand.Read(randBytes[:]); rErr == nil {
+				tmpLink := filepath.Join(filepath.Dir(dstPath), ".guttarr-link-"+hex.EncodeToString(randBytes[:])+".tmp")
+				if linkErr := os.Link(srcPath, tmpLink); linkErr == nil {
+					if renameErr := os.Rename(tmpLink, dstPath); renameErr == nil {
+						return true, nil
+					}
+					_ = os.Remove(tmpLink)
+				}
+			}
 		}
 	}
 
@@ -154,6 +171,9 @@ func ConvertToCBZ(ctx context.Context, srcPath, dstPath string) error {
 	switch detected {
 	case "cbr", "rar", "7z", "cb7":
 		if err := extractWithRAR(ctx, srcPath, tmpDir); err != nil {
+			if errors.Is(err, ErrArchiveQuota) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
 			// Fallback to 7z in case a .cbr is actually a 7z or misnamed archive.
 			if err7z := extractWith7z(ctx, srcPath, tmpDir); err7z != nil {
 				return fmt.Errorf("rar extract failed (%v); 7z fallback failed (%w)", err, err7z)
@@ -182,7 +202,7 @@ func extractWithZIP(ctx context.Context, srcPath, outDir string) error {
 	defer func() { _ = zr.Close() }()
 
 	if len(zr.File) > MaxArchiveEntries {
-		return fmt.Errorf("archive entry quota exceeded (%d > %d)", len(zr.File), MaxArchiveEntries)
+		return fmt.Errorf("%w: entry count %d exceeds limit %d", ErrArchiveQuota, len(zr.File), MaxArchiveEntries)
 	}
 
 	cleanOut := filepath.Clean(outDir) + string(os.PathSeparator)
@@ -195,11 +215,11 @@ func extractWithZIP(ctx context.Context, srcPath, outDir string) error {
 			continue
 		}
 		if int64(f.UncompressedSize64) > MaxArchiveEntryBytes {
-			return fmt.Errorf("archive entry size quota exceeded for %s (%d > %d bytes)", f.Name, f.UncompressedSize64, MaxArchiveEntryBytes)
+			return fmt.Errorf("%w: entry %s size %d exceeds limit %d bytes", ErrArchiveQuota, f.Name, f.UncompressedSize64, MaxArchiveEntryBytes)
 		}
 		remaining := MaxArchiveTotalBytes - totalBytes
-		if remaining <= 0 {
-			return fmt.Errorf("archive total size quota exceeded (%d bytes)", MaxArchiveTotalBytes)
+		if remaining < 0 {
+			return fmt.Errorf("%w: total size limit %d bytes exceeded", ErrArchiveQuota, MaxArchiveTotalBytes)
 		}
 		target := filepath.Join(outDir, filepath.FromSlash(f.Name))
 		if !strings.HasPrefix(filepath.Clean(target), cleanOut) {
@@ -228,7 +248,7 @@ func extractWithZIP(ctx context.Context, srcPath, outDir string) error {
 			return closeErr
 		}
 		if n > limit {
-			return fmt.Errorf("archive decompression quota exceeded for %s", f.Name)
+			return fmt.Errorf("%w: decompression limit exceeded for %s", ErrArchiveQuota, f.Name)
 		}
 		totalBytes += n
 	}
@@ -258,17 +278,17 @@ func extractWithRAR(ctx context.Context, srcPath, outDir string) error {
 		}
 		entryCount++
 		if entryCount > MaxArchiveEntries {
-			return fmt.Errorf("archive entry quota exceeded (> %d)", MaxArchiveEntries)
+			return fmt.Errorf("%w: entry count exceeds limit %d", ErrArchiveQuota, MaxArchiveEntries)
 		}
 		if hdr.IsDir || hdr.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
 		if hdr.UnPackedSize > MaxArchiveEntryBytes {
-			return fmt.Errorf("archive entry size quota exceeded for %s (%d > %d bytes)", hdr.Name, hdr.UnPackedSize, MaxArchiveEntryBytes)
+			return fmt.Errorf("%w: entry %s size %d exceeds limit %d bytes", ErrArchiveQuota, hdr.Name, hdr.UnPackedSize, MaxArchiveEntryBytes)
 		}
 		remaining := MaxArchiveTotalBytes - totalBytes
-		if remaining <= 0 {
-			return fmt.Errorf("archive total size quota exceeded (%d bytes)", MaxArchiveTotalBytes)
+		if remaining < 0 {
+			return fmt.Errorf("%w: total size limit %d bytes exceeded", ErrArchiveQuota, MaxArchiveTotalBytes)
 		}
 		// Guard against path traversal.
 		target := filepath.Join(outDir, filepath.FromSlash(hdr.Name))
@@ -292,7 +312,7 @@ func extractWithRAR(ctx context.Context, srcPath, outDir string) error {
 			return closeErr
 		}
 		if n > limit {
-			return fmt.Errorf("archive decompression quota exceeded for %s", hdr.Name)
+			return fmt.Errorf("%w: decompression limit exceeded for %s", ErrArchiveQuota, hdr.Name)
 		}
 		totalBytes += n
 	}
@@ -310,7 +330,8 @@ func extractWith7z(ctx context.Context, srcPath, outDir string) error {
 	subCtx, cancel := withSubprocessTimeout(ctx)
 	defer cancel()
 
-	cmd := exec.CommandContext(subCtx, bin, "x", "-y", "-o"+outDir, "--", srcPath)
+	outArg := "-o" + outDir
+	cmd := exec.CommandContext(subCtx, bin, "x", "-y", outArg, "--", srcPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("7z extract failed: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
@@ -318,16 +339,26 @@ func extractWith7z(ctx context.Context, srcPath, outDir string) error {
 }
 
 func renderPDFPages(ctx context.Context, srcPath, outDir string) error {
-	// Enforce MaxPDFPages via pdfinfo (when installed) before attempting either pdfimages or pdftoppm.
-	if pdfinfoBin, err := exec.LookPath("pdfinfo"); err == nil {
-		subCtx, cancel := withSubprocessTimeout(ctx)
-		infoOut, infoErr := exec.CommandContext(subCtx, pdfinfoBin, "--", srcPath).CombinedOutput()
-		cancel()
-		if infoErr == nil {
-			if pageCount, _, parseErr := parsePDFInfo(string(infoOut)); parseErr == nil && pageCount > MaxPDFPages {
-				return fmt.Errorf("pdf page quota exceeded (%d > %d pages)", pageCount, MaxPDFPages)
-			}
-		}
+	// Fail closed: require pdfinfo to verify 1 <= pageCount <= MaxPDFPages before invoking any renderer.
+	pdfinfoBin, err := exec.LookPath("pdfinfo")
+	if err != nil {
+		return fmt.Errorf("pdfinfo binary is required to enforce PDF page quota: %w", err)
+	}
+	subCtx, cancel := withSubprocessTimeout(ctx)
+	infoOut, infoErr := exec.CommandContext(subCtx, pdfinfoBin, "--", srcPath).CombinedOutput()
+	cancel()
+	if infoErr != nil {
+		return fmt.Errorf("pdfinfo page-count check failed: %w", infoErr)
+	}
+	pageCount, _, parseErr := parsePDFInfo(string(infoOut))
+	if parseErr != nil {
+		return fmt.Errorf("unable to verify PDF page count: %w", parseErr)
+	}
+	if pageCount <= 0 {
+		return fmt.Errorf("pdf has no pages")
+	}
+	if pageCount > MaxPDFPages {
+		return fmt.Errorf("%w: pdf page count %d exceeds limit %d", ErrArchiveQuota, pageCount, MaxPDFPages)
 	}
 
 	if err := extractPDFImagesFast(ctx, srcPath, outDir); err == nil {
@@ -514,18 +545,18 @@ func packDirToCBZ(srcDir, dstPath string) error {
 			return nil
 		}
 		if len(fileList) >= MaxArchiveEntries {
-			return fmt.Errorf("archive entry quota exceeded (> %d)", MaxArchiveEntries)
+			return fmt.Errorf("%w: entry count exceeds limit %d", ErrArchiveQuota, MaxArchiveEntries)
 		}
 		fi, infoErr := d.Info()
 		if infoErr != nil {
 			return infoErr
 		}
 		if fi.Size() > MaxArchiveEntryBytes {
-			return fmt.Errorf("archive entry size quota exceeded for %s (%d > %d bytes)", d.Name(), fi.Size(), MaxArchiveEntryBytes)
+			return fmt.Errorf("%w: entry %s size %d exceeds limit %d bytes", ErrArchiveQuota, d.Name(), fi.Size(), MaxArchiveEntryBytes)
 		}
 		totalBytes += fi.Size()
 		if totalBytes > MaxArchiveTotalBytes {
-			return fmt.Errorf("archive total size quota exceeded (%d bytes)", MaxArchiveTotalBytes)
+			return fmt.Errorf("%w: total size limit %d bytes exceeded", ErrArchiveQuota, MaxArchiveTotalBytes)
 		}
 		fileList = append(fileList, path)
 		return nil
@@ -538,6 +569,9 @@ func packDirToCBZ(srcDir, dstPath string) error {
 	}
 	sort.Strings(fileList)
 
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o750); err != nil {
+		return fmt.Errorf("create destination directory: %w", err)
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(dstPath), ".guttarr-conv-*.tmp")
 	if err != nil {
 		return err
