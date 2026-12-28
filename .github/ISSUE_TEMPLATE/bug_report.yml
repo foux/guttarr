@@ -1,0 +1,41 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Guttarr
+title: "fix(scope): "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: How can we reproduce the issue?
+    validations:
+      required: false
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Guttarr version / image tag
+      placeholder: "e.g. v0.1.0 or edge (sha-xxxxxxx)"
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Please remove any API keys, tokens, or personal hostnames before pasting.
+      render: shell
+    validations:
+      required: false
