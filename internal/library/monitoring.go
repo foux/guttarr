@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/foux/guttarr/internal/metadata"
 )
 
 // MonitoringRule holds the effective monitoring policy for a series or root folder.
@@ -18,7 +20,7 @@ type MonitoringRule struct {
 	Inherited        bool
 }
 
-// UpdateSeriesMonitoringInput updates monitoring flags and/or policy overrides on an existing series.
+// UpdateSeriesMonitoringInput updates monitoring flags, policy overrides, and/or language override on an existing series.
 type UpdateSeriesMonitoringInput struct {
 	Monitored        *bool
 	Inherit          *bool
@@ -26,6 +28,7 @@ type UpdateSeriesMonitoringInput struct {
 	MonitorSpecials  *bool
 	MonitorOmnibuses *bool
 	ApplyToExisting  bool
+	LanguageISO      *string
 }
 
 func resolvePolicyInput(
@@ -196,21 +199,35 @@ func (s *Service) UpdateSeriesMonitoring(ctx context.Context, id string, in Upda
 	var rfPolicy string
 	var rfSpec, rfOmni int
 	var curMon int
-	var curPolicy string
+	var curPolicy, curLang string
 	var curSpec, curOmni sql.NullInt64
 
 	err := s.db.QueryRowContext(ctx, `
-		SELECT s.monitored, s.monitor_policy, s.monitor_specials, s.monitor_omnibuses,
+		SELECT s.monitored, s.monitor_policy, s.monitor_specials, s.monitor_omnibuses, s.language_iso,
 		       rf.default_monitor_policy, rf.default_monitor_specials, rf.default_monitor_omnibuses
 		FROM series s
 		JOIN root_folders rf ON rf.id = s.root_folder_id
 		WHERE s.id = ?`, id,
-	).Scan(&curMon, &curPolicy, &curSpec, &curOmni, &rfPolicy, &rfSpec, &rfOmni)
+	).Scan(&curMon, &curPolicy, &curSpec, &curOmni, &curLang, &rfPolicy, &rfSpec, &rfOmni)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("load series monitoring state: %w", err)
+	}
+
+	nextLang := curLang
+	if in.LanguageISO != nil {
+		rawLang := strings.TrimSpace(*in.LanguageISO)
+		if rawLang == "" {
+			nextLang = ""
+		} else {
+			norm := metadata.NormalizeLanguageISO(rawLang)
+			if norm == "" {
+				return nil, fmt.Errorf("%w: language_iso must be a valid 2-letter ISO 639-1 code", ErrValidation)
+			}
+			nextLang = norm
+		}
 	}
 
 	rfRule := MonitoringRule{
@@ -262,9 +279,9 @@ func (s *Service) UpdateSeriesMonitoring(ctx context.Context, id string, in Upda
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE series
-		SET monitored = ?, monitor_policy = ?, monitor_specials = ?, monitor_omnibuses = ?, updated_at = ?
+		SET monitored = ?, monitor_policy = ?, monitor_specials = ?, monitor_omnibuses = ?, language_iso = ?, updated_at = ?
 		WHERE id = ?`,
-		boolToInt(nextMon), nextPolicy, nextSpec, nextOmni, now, id,
+		boolToInt(nextMon), nextPolicy, nextSpec, nextOmni, nextLang, now, id,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update series monitoring: %w", err)

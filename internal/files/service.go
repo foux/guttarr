@@ -23,7 +23,18 @@ type FileManagementSettings struct {
 	AutoConvertMode      string    `json:"auto_convert_mode"` // none | cbr_to_cbz | cbr_pdf_to_cbz
 	EmbedComicInfo       bool      `json:"embed_comicinfo"`
 	AutoSyncComicInfo    bool      `json:"auto_sync_comicinfo"`
+	EmbedComicInfoPages  bool      `json:"embed_comicinfo_pages"`
 	UpdatedAt            time.Time `json:"updated_at"`
+}
+
+// IssueComicInfoPreview returns the computed ComicInfo v2.0/v2.1 metadata and XML for an issue.
+type IssueComicInfoPreview struct {
+	ComicInfo              ComicInfo `json:"comicinfo"`
+	XML                    string    `json:"xml"`
+	UsingSeriesSynopsis    bool      `json:"using_series_synopsis"`
+	IncludePages           bool      `json:"include_pages"`
+	HasCBZFile             bool      `json:"has_cbz_file"`
+	Synced                 bool      `json:"synced"`
 }
 
 // RenamePreviewItem describes a proposed rename and metadata/conversion status for one file.
@@ -64,18 +75,19 @@ func NewService(db *sql.DB, tracker ...*jobs.Tracker) *Service {
 // GetSettings returns the global file management configuration.
 func (s *Service) GetSettings(ctx context.Context) (*FileManagementSettings, error) {
 	var cfg FileManagementSettings
-	var hl, embed, autoSync int
+	var hl, embed, autoSync, embedPages int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT series_folder_template, file_naming_template, use_hardlinks, auto_convert_mode,
-		       embed_comicinfo, auto_sync_comicinfo, updated_at
+		       embed_comicinfo, auto_sync_comicinfo, embed_comicinfo_pages, updated_at
 		FROM file_management_settings WHERE id = 1`,
-	).Scan(&cfg.SeriesFolderTemplate, &cfg.FileNamingTemplate, &hl, &cfg.AutoConvertMode, &embed, &autoSync, &cfg.UpdatedAt)
+	).Scan(&cfg.SeriesFolderTemplate, &cfg.FileNamingTemplate, &hl, &cfg.AutoConvertMode, &embed, &autoSync, &embedPages, &cfg.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("load file management settings: %w", err)
 	}
 	cfg.UseHardlinks = hl == 1
 	cfg.EmbedComicInfo = embed == 1
 	cfg.AutoSyncComicInfo = autoSync == 1
+	cfg.EmbedComicInfoPages = embedPages == 1
 	return &cfg, nil
 }
 
@@ -97,11 +109,11 @@ func (s *Service) UpdateSettings(ctx context.Context, cfg FileManagementSettings
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE file_management_settings
 		SET series_folder_template = ?, file_naming_template = ?, use_hardlinks = ?,
-		    auto_convert_mode = ?, embed_comicinfo = ?, auto_sync_comicinfo = ?, updated_at = ?
+		    auto_convert_mode = ?, embed_comicinfo = ?, auto_sync_comicinfo = ?, embed_comicinfo_pages = ?, updated_at = ?
 		WHERE id = 1`,
 		strings.TrimSpace(cfg.SeriesFolderTemplate), strings.TrimSpace(cfg.FileNamingTemplate),
 		boolToInt(cfg.UseHardlinks), cfg.AutoConvertMode,
-		boolToInt(cfg.EmbedComicInfo), boolToInt(cfg.AutoSyncComicInfo), now,
+		boolToInt(cfg.EmbedComicInfo), boolToInt(cfg.AutoSyncComicInfo), boolToInt(cfg.EmbedComicInfoPages), now,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update file management settings: %w", err)
@@ -110,54 +122,111 @@ func (s *Service) UpdateSettings(ctx context.Context, cfg FileManagementSettings
 }
 
 type seriesFileRow struct {
-	bookFileID   string
-	issueID      string
-	relativePath string
-	format       string
-	metadataHash string
-	issueNumber  string
-	issueTitle   string
-	releaseDate  string
-	issueType    string
-	writers      string
-	artists      string
-	isbn         string
+	bookFileID      string
+	issueID         string
+	relativePath    string
+	format          string
+	metadataHash    string
+	issueNumber     string
+	issueTitle      string
+	issueSummary    string
+	issueExtURL     string
+	releaseDate     string
+	issueType       string
+	writers         string
+	artists         string
+	inkers          string
+	colorists       string
+	letterers       string
+	coverArtists    string
+	editors         string
+	translators     string
+	imprint         string
+	genres          string
+	tags            string
+	ageRating       string
+	characters      string
+	teams           string
+	locations       string
+	storyArc        string
+	storyArcNumber  string
+	communityRating float64
+	isbn            string
 }
 
 type seriesContext struct {
-	id             string
-	title          string
-	publisher      string
-	startYear      int
-	synopsis       string
-	rootFolderPath string
-	folderName     string
-	namingTemplate string
+	id                  string
+	title               string
+	publisher           string
+	imprint             string
+	startYear           int
+	synopsis            string
+	mediaType           string
+	primaryProvider     string
+	languageISO         string
+	providerDefaultLang string
+	seriesExtURL        string
+	genres              string
+	tags                string
+	ageRating           string
+	seriesGroup         string
+	communityRating     float64
+	regularIssueCount   int
+	rootFolderPath      string
+	folderName          string
+	namingTemplate      string
 }
 
-func (s *Service) loadSeriesContext(ctx context.Context, seriesID string) (*seriesContext, []seriesFileRow, error) {
+func (s *Service) loadSeriesHeader(ctx context.Context, seriesID string) (*seriesContext, error) {
 	var sc seriesContext
 	err := s.db.QueryRowContext(ctx, `
-		SELECT s.id, s.title, s.publisher, s.start_year, s.synopsis,
+		SELECT s.id, s.title, s.publisher, s.imprint, s.start_year, s.synopsis,
+		       s.media_type, s.primary_metadata_provider, s.language_iso,
+		       COALESCE(mp.default_language_iso, ''),
+		       COALESCE(se.external_url, ''),
+		       s.genres, s.tags, s.age_rating, s.series_group, s.community_rating,
+		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id AND i.issue_type NOT IN ('special', 'omnibus')),
 		       rf.path, s.folder_name, rf.default_naming_template
 		FROM series s
 		JOIN root_folders rf ON rf.id = s.root_folder_id
+		LEFT JOIN metadata_providers mp ON mp.id = s.primary_metadata_provider
+		LEFT JOIN series_external_ids se ON se.series_id = s.id AND se.provider = s.primary_metadata_provider
 		WHERE s.id = ?`, seriesID,
-	).Scan(&sc.id, &sc.title, &sc.publisher, &sc.startYear, &sc.synopsis, &sc.rootFolderPath, &sc.folderName, &sc.namingTemplate)
+	).Scan(
+		&sc.id, &sc.title, &sc.publisher, &sc.imprint, &sc.startYear, &sc.synopsis,
+		&sc.mediaType, &sc.primaryProvider, &sc.languageISO,
+		&sc.providerDefaultLang, &sc.seriesExtURL,
+		&sc.genres, &sc.tags, &sc.ageRating, &sc.seriesGroup, &sc.communityRating,
+		&sc.regularIssueCount,
+		&sc.rootFolderPath, &sc.folderName, &sc.namingTemplate,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, ErrNotFound
+		return nil, ErrNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
+	return &sc, nil
+}
+
+func (s *Service) loadSeriesContext(ctx context.Context, seriesID string) (*seriesContext, []seriesFileRow, error) {
+	sc, err := s.loadSeriesHeader(ctx, seriesID)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT bf.id, i.id, bf.relative_path, bf.format, bf.metadata_hash,
-		       i.number, i.title, i.release_date, i.issue_type, i.writers, i.artists, i.isbn
+		       i.number, i.title, i.summary, COALESCE(ie.external_url, ''),
+		       i.release_date, i.issue_type, i.writers, i.artists, i.inkers, i.colorists,
+		       i.letterers, i.cover_artists, i.editors, i.translators, i.imprint, i.genres,
+		       i.tags, i.age_rating, i.characters, i.teams, i.locations, i.story_arc,
+		       i.story_arc_number, i.community_rating, i.isbn
 		FROM book_files bf
 		JOIN issues i ON i.id = bf.issue_id
+		LEFT JOIN issue_external_ids ie ON ie.issue_id = i.id AND ie.provider = ?
 		WHERE bf.series_id = ?
-		ORDER BY i.sort_order ASC`, seriesID)
+		ORDER BY i.sort_order ASC`, sc.primaryProvider, seriesID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -168,13 +237,17 @@ func (s *Service) loadSeriesContext(ctx context.Context, seriesID string) (*seri
 		var r seriesFileRow
 		if err := rows.Scan(
 			&r.bookFileID, &r.issueID, &r.relativePath, &r.format, &r.metadataHash,
-			&r.issueNumber, &r.issueTitle, &r.releaseDate, &r.issueType, &r.writers, &r.artists, &r.isbn,
+			&r.issueNumber, &r.issueTitle, &r.issueSummary, &r.issueExtURL,
+			&r.releaseDate, &r.issueType, &r.writers, &r.artists, &r.inkers, &r.colorists,
+			&r.letterers, &r.coverArtists, &r.editors, &r.translators, &r.imprint, &r.genres,
+			&r.tags, &r.ageRating, &r.characters, &r.teams, &r.locations, &r.storyArc,
+			&r.storyArcNumber, &r.communityRating, &r.isbn,
 		); err != nil {
 			return nil, nil, err
 		}
 		items = append(items, r)
 	}
-	return &sc, items, rows.Err()
+	return sc, items, rows.Err()
 }
 
 // PreviewRename computes target filenames, conversion needs, and ComicInfo.xml sync state for a series.
@@ -201,7 +274,7 @@ func (s *Service) PreviewRename(ctx context.Context, seriesID string) ([]RenameP
 			r.format,
 		)
 		info := buildComicInfoFromRow(sc, r)
-		expectedHash := ComputeMetadataHash(info)
+		expectedHash := ComputeMetadataHash(info, settings.EmbedComicInfoPages)
 
 		needsConv := (r.format == "cbr" && settings.AutoConvertMode != "none") ||
 			(r.format == "pdf" && settings.AutoConvertMode == "cbr_pdf_to_cbz")
@@ -260,6 +333,10 @@ func (s *Service) SyncSeriesMetadata(ctx context.Context, seriesID string) (*Bat
 	if err != nil {
 		return nil, err
 	}
+	settings, err := s.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	seriesDir := filepath.Join(sc.rootFolderPath, sc.folderName)
 	res := &BatchOpResult{}
@@ -282,20 +359,30 @@ func (s *Service) SyncSeriesMetadata(ctx context.Context, seriesID string) (*Bat
 			continue
 		}
 		info := buildComicInfoFromRow(sc, r)
-		hash := ComputeMetadataHash(info)
+		hash := ComputeMetadataHash(info, settings.EmbedComicInfoPages)
 		if r.metadataHash == hash {
 			res.Skipped++
 			continue
 		}
 
 		absPath := filepath.Join(seriesDir, filepath.FromSlash(r.relativePath))
+		pageCount, pages, err := InspectCBZPages(absPath, settings.EmbedComicInfoPages)
+		if err != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", r.relativePath, err))
+			continue
+		}
+		info.PageCount = pageCount
+		if settings.EmbedComicInfoPages && len(pages) > 0 {
+			info.Pages = &ComicPages{Pages: pages}
+		}
+
 		if err := EmbedComicInfoInCBZ(absPath, info); err != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", r.relativePath, err))
 			continue
 		}
 		if _, err := s.db.ExecContext(ctx,
-			"UPDATE book_files SET metadata_hash = ?, comicinfo_synced_at = ?, is_hardlinked = 0 WHERE id = ?",
-			hash, now, r.bookFileID,
+			"UPDATE book_files SET metadata_hash = ?, comicinfo_synced_at = ?, page_count = ?, is_hardlinked = 0 WHERE id = ?",
+			hash, now, pageCount, r.bookFileID,
 		); err != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("db update %s: %v", r.relativePath, err))
 			continue
@@ -306,6 +393,130 @@ func (s *Service) SyncSeriesMetadata(ctx context.Context, seriesID string) (*Bat
 		}
 	}
 	return res, nil
+}
+
+// BuildAndEmbedIssueComicInfo constructs the full Anansi v2.0/v2.1 ComicInfo for an issue,
+// inspects the target CBZ for PageCount and optional <Pages>, atomically embeds ComicInfo.xml,
+// and returns the metadata hash and page count for persistence in book_files.
+func (s *Service) BuildAndEmbedIssueComicInfo(ctx context.Context, seriesID, issueID, cbzPath string) (string, int, error) {
+	sc, err := s.loadSeriesHeader(ctx, seriesID)
+	if err != nil {
+		return "", 0, err
+	}
+	r, err := s.loadSingleIssueRow(ctx, sc.primaryProvider, issueID)
+	if err != nil {
+		return "", 0, err
+	}
+	settings, err := s.GetSettings(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	info := buildComicInfoFromRow(sc, *r)
+	pageCount, pages, err := InspectCBZPages(cbzPath, settings.EmbedComicInfoPages)
+	if err != nil {
+		return "", 0, err
+	}
+	info.PageCount = pageCount
+	if settings.EmbedComicInfoPages && len(pages) > 0 {
+		info.Pages = &ComicPages{Pages: pages}
+	}
+
+	if err := EmbedComicInfoInCBZ(cbzPath, info); err != nil {
+		return "", 0, err
+	}
+	return ComputeMetadataHash(info, settings.EmbedComicInfoPages), pageCount, nil
+}
+
+// PreviewIssueComicInfo builds the ComicInfo v2.0/v2.1 structure and rendered XML for a single issue.
+func (s *Service) PreviewIssueComicInfo(ctx context.Context, issueID string, includePagesOverride *bool) (*IssueComicInfoPreview, error) {
+	var seriesID string
+	err := s.db.QueryRowContext(ctx, "SELECT series_id FROM issues WHERE id = ?", issueID).Scan(&seriesID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	sc, err := s.loadSeriesHeader(ctx, seriesID)
+	if err != nil {
+		return nil, err
+	}
+	r, err := s.loadSingleIssueRow(ctx, sc.primaryProvider, issueID)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := s.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	includePages := settings.EmbedComicInfoPages
+	if includePagesOverride != nil {
+		includePages = *includePagesOverride
+	}
+
+	info := buildComicInfoFromRow(sc, *r)
+	expectedHash := ComputeMetadataHash(info, settings.EmbedComicInfoPages)
+
+	var hasCBZ bool
+	var synced bool
+	if r.format == "cbz" && r.relativePath != "" {
+		absPath := filepath.Join(sc.rootFolderPath, sc.folderName, filepath.FromSlash(r.relativePath))
+		if pc, pages, err := InspectCBZPages(absPath, includePages); err == nil {
+			hasCBZ = true
+			info.PageCount = pc
+			if includePages && len(pages) > 0 {
+				info.Pages = &ComicPages{Pages: pages}
+			}
+			synced = r.metadataHash != "" && r.metadataHash == expectedHash
+		}
+	}
+
+	xmlBytes, err := MarshalComicInfoXML(info)
+	if err != nil {
+		return nil, err
+	}
+	return &IssueComicInfoPreview{
+		ComicInfo:           info,
+		XML:                 string(xmlBytes),
+		UsingSeriesSynopsis: strings.TrimSpace(r.issueSummary) == "" && strings.TrimSpace(sc.synopsis) != "",
+		IncludePages:        includePages,
+		HasCBZFile:          hasCBZ,
+		Synced:              synced,
+	}, nil
+}
+
+func (s *Service) loadSingleIssueRow(ctx context.Context, provider, issueID string) (*seriesFileRow, error) {
+	var r seriesFileRow
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(bf.id, ''), i.id, COALESCE(bf.relative_path, ''), COALESCE(bf.format, ''), COALESCE(bf.metadata_hash, ''),
+		       i.number, i.title, i.summary, COALESCE(ie.external_url, ''),
+		       i.release_date, i.issue_type, i.writers, i.artists, i.inkers, i.colorists,
+		       i.letterers, i.cover_artists, i.editors, i.translators, i.imprint, i.genres,
+		       i.tags, i.age_rating, i.characters, i.teams, i.locations, i.story_arc,
+		       i.story_arc_number, i.community_rating, i.isbn
+		FROM issues i
+		LEFT JOIN book_files bf ON bf.issue_id = i.id
+		LEFT JOIN issue_external_ids ie ON ie.issue_id = i.id AND ie.provider = ?
+		WHERE i.id = ?
+		LIMIT 1`, provider, issueID,
+	).Scan(
+		&r.bookFileID, &r.issueID, &r.relativePath, &r.format, &r.metadataHash,
+		&r.issueNumber, &r.issueTitle, &r.issueSummary, &r.issueExtURL,
+		&r.releaseDate, &r.issueType, &r.writers, &r.artists, &r.inkers, &r.colorists,
+		&r.letterers, &r.coverArtists, &r.editors, &r.translators, &r.imprint, &r.genres,
+		&r.tags, &r.ageRating, &r.characters, &r.teams, &r.locations, &r.storyArc,
+		&r.storyArcNumber, &r.communityRating, &r.isbn,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
 }
 
 // ConvertSeriesFiles converts CBR (and PDF if enabled) files in a series into CBZ archives.
@@ -379,20 +590,92 @@ func buildComicInfoFromRow(sc *seriesContext, r seriesFileRow) ComicInfo {
 	if y == 0 {
 		y = sc.startYear
 	}
-	return ComicInfo{
-		Title:     r.issueTitle,
-		Series:    sc.title,
-		Number:    r.issueNumber,
-		Summary:   sc.synopsis,
-		Year:      y,
-		Month:     m,
-		Day:       d,
-		Writer:    r.writers,
-		Penciller: r.artists,
-		Publisher: sc.publisher,
-		GTIN:      r.isbn,
-		Notes:     "Tagged by Guttarr",
+
+	summary := strings.TrimSpace(r.issueSummary)
+	if summary == "" {
+		summary = strings.TrimSpace(sc.synopsis)
 	}
+	webURL := strings.TrimSpace(r.issueExtURL)
+	if webURL == "" {
+		webURL = strings.TrimSpace(sc.seriesExtURL)
+	}
+	imprint := strings.TrimSpace(r.imprint)
+	if imprint == "" {
+		imprint = strings.TrimSpace(sc.imprint)
+	}
+	genre := strings.TrimSpace(r.genres)
+	if genre == "" {
+		genre = strings.TrimSpace(sc.genres)
+	}
+	tags := mergeCSV(sc.tags, r.tags)
+	ageRating := strings.TrimSpace(r.ageRating)
+	if ageRating == "" {
+		ageRating = strings.TrimSpace(sc.ageRating)
+	}
+	rating := r.communityRating
+	if rating <= 0 {
+		rating = sc.communityRating
+	}
+
+	return ComicInfo{
+		Title:           r.issueTitle,
+		Series:          sc.title,
+		Number:          r.issueNumber,
+		Count:           sc.regularIssueCount,
+		Volume:          sc.startYear,
+		Summary:         summary,
+		Notes:           "Tagged by Guttarr",
+		Year:            y,
+		Month:           m,
+		Day:             d,
+		Writer:          r.writers,
+		Penciller:       r.artists,
+		Inker:           r.inkers,
+		Colorist:        r.colorists,
+		Letterer:        r.letterers,
+		CoverArtist:     r.coverArtists,
+		Editor:          r.editors,
+		Translator:      r.translators,
+		Publisher:       sc.publisher,
+		Imprint:         imprint,
+		Genre:           genre,
+		Tags:            tags,
+		Web:             webURL,
+		LanguageISO:     ResolveLanguageISO(sc.languageISO, sc.providerDefaultLang, sc.primaryProvider),
+		Format:          MapIssueTypeToFormat(r.issueType),
+		Manga:           MapMediaTypeToManga(sc.mediaType),
+		Characters:      r.characters,
+		Teams:           r.teams,
+		Locations:       r.locations,
+		StoryArc:        r.storyArc,
+		StoryArcNumber:  r.storyArcNumber,
+		SeriesGroup:     sc.seriesGroup,
+		AgeRating:       ageRating,
+		CommunityRating: ComicRating(rating),
+		GTIN:            r.isbn,
+	}
+}
+
+func mergeCSV(a, b string) string {
+	parts := make([]string, 0)
+	seen := make(map[string]bool)
+	add := func(raw string) {
+		for _, tok := range strings.Split(raw, ",") {
+			cleaned := strings.TrimSpace(tok)
+			if cleaned == "" {
+				continue
+			}
+			key := strings.ToLower(cleaned)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			parts = append(parts, cleaned)
+		}
+	}
+	add(a)
+	add(b)
+	return strings.Join(parts, ", ")
 }
 
 func boolToInt(v bool) int {

@@ -36,6 +36,7 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
         base_url: p.base_url,
         api_key: apiKeys[p.id] || undefined,
         rate_limit_rpm: p.rate_limit_rpm,
+        default_language_iso: p.default_language_iso,
       });
       setProviders((prev) => prev.map((x) => (x.id === p.id ? updated : x)));
       setApiKeys((prev) => ({ ...prev, [p.id]: '' }));
@@ -133,6 +134,32 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
                   onChange={(e) => updateLocal(p.id, { rate_limit_rpm: Number(e.target.value) })}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-white"
                 />
+              </div>
+
+              <div>
+                <label
+                  htmlFor={`prov-lang-${p.id}`}
+                  className="mb-1 block text-zinc-400"
+                >
+                  Default Language (ISO 639-1)
+                </label>
+                <input
+                  id={`prov-lang-${p.id}`}
+                  aria-label={`${p.display_name} default language`}
+                  type="text"
+                  maxLength={5}
+                  disabled={!isAdmin}
+                  value={p.default_language_iso ?? ''}
+                  placeholder={p.id === 'bedetheque' ? 'fr' : 'en'}
+                  onChange={(e) =>
+                    updateLocal(p.id, { default_language_iso: e.target.value.toLowerCase() })
+                  }
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-white"
+                />
+                <p className="mt-1 text-[11px] text-zinc-500">
+                  Written as <code>&lt;LanguageISO&gt;</code> in ComicInfo.xml when a series has no
+                  override.
+                </p>
               </div>
             </div>
 

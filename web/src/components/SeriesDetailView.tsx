@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   api,
   formatBytes,
+  type Issue,
   type MonitorPolicy,
   type RenamePreviewItem,
   type SeriesDetail,
@@ -12,6 +13,7 @@ import {
   policyBadgeClass,
   shouldMonitorIssuePreview,
 } from '../lib/monitoring';
+import { IssueComicInfoModal } from './IssueComicInfoModal';
 import { MonitoringPolicyFields } from './MonitoringPolicyFields';
 import { ReleaseSearchModal } from './ReleaseSearchModal';
 
@@ -40,6 +42,7 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
   const [draftSpecials, setDraftSpecials] = useState(false);
   const [draftOmnibuses, setDraftOmnibuses] = useState(false);
   const [draftApplyExisting, setDraftApplyExisting] = useState(false);
+  const [inspectedIssue, setInspectedIssue] = useState<Issue | null>(null);
 
   const loadSeries = useCallback(async (silent = false) => {
     if (!silent) {
@@ -68,6 +71,26 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     try {
       const updated = await api.setSeriesMonitored(detail.id, !detail.monitored);
       setDetail(updated);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLanguageChange(languageISO: string) {
+    if (!detail) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const updated = await api.updateSeriesMonitoring(detail.id, { language_iso: languageISO });
+      setDetail(updated);
+      setMessage(
+        languageISO
+          ? `Series ComicInfo language set to "${languageISO}".`
+          : `Series ComicInfo language inherited (${updated.effective_language_iso || 'default'}).`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update language');
     } finally {
       setBusy(false);
     }
@@ -272,7 +295,7 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
               <th className="px-3 py-2.5">Type</th>
               <th className="px-3 py-2.5">Release</th>
               <th className="px-3 py-2.5">File / Status</th>
-              {isAdmin && <th className="px-3 py-2.5 text-right">Search</th>}
+              <th className="px-3 py-2.5 text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-800">
@@ -297,6 +320,7 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                   {iss.file ? (
                     <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-emerald-300">
                       {iss.file.format.toUpperCase()} · {formatBytes(iss.file.size_bytes)}
+                      {iss.file.page_count && iss.file.page_count > 0 ? ` · ${iss.file.page_count}p` : ''}
                     </span>
                   ) : (
                     <span
@@ -312,23 +336,33 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                     </span>
                   )}
                 </td>
-                {isAdmin && (
-                  <td className="px-3 py-2.5 text-right">
+                <td className="px-3 py-2.5 text-right">
+                  <div className="inline-flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        setSearchTarget({
-                          query: `${detail.title} ${iss.number}`,
-                          issueId: iss.id,
-                          issueNumber: iss.number,
-                        })
-                      }
-                      className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                      aria-label={`Inspect ComicInfo for ${iss.number}`}
+                      onClick={() => setInspectedIssue(iss)}
+                      className="cursor-pointer rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
                     >
-                      🔍 Search
+                      Info / XML
                     </button>
-                  </td>
-                )}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSearchTarget({
+                            query: `${detail.title} ${iss.number}`,
+                            issueId: iss.id,
+                            issueNumber: iss.number,
+                          })
+                        }
+                        className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                      >
+                        🔍 Search
+                      </button>
+                    )}
+                  </div>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -368,10 +402,27 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                 <span className="rounded-full border border-zinc-700 px-2.5 py-0.5 font-mono text-xs text-amber-400">
                   {detail.primary_metadata_provider}
                 </span>
+                {detail.media_type === 'manga' && (
+                  <span className="rounded-full bg-purple-500/15 px-2.5 py-0.5 font-mono text-xs text-purple-300">
+                    Manga · RTL
+                  </span>
+                )}
+                {detail.age_rating && (
+                  <span className="rounded-full border border-zinc-700 px-2.5 py-0.5 text-xs text-zinc-300">
+                    {detail.age_rating}
+                  </span>
+                )}
+                {detail.community_rating && detail.community_rating > 0 ? (
+                  <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-300">
+                    ★ {detail.community_rating.toFixed(1)} / 5
+                  </span>
+                ) : null}
               </div>
               <p className="mt-1 text-xs text-zinc-400">
                 {detail.publisher || 'Unknown publisher'}
+                {detail.imprint ? ` · ${detail.imprint}` : ''}
                 {detail.start_year > 0 ? ` · ${detail.start_year}` : ''}
+                {detail.series_group ? ` · Group: ${detail.series_group}` : ''}
               </p>
             </div>
 
@@ -439,7 +490,36 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
             <p className="text-xs leading-relaxed text-zinc-400">{detail.synopsis}</p>
           )}
 
-          <div className="grid grid-cols-1 gap-3 border-t border-zinc-800 pt-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+          {(detail.genres || detail.tags) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(detail.genres || '')
+                .split(',')
+                .map((g) => g.trim())
+                .filter(Boolean)
+                .map((g) => (
+                  <span
+                    key={`genre-${g}`}
+                    className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-medium text-sky-300"
+                  >
+                    {g}
+                  </span>
+                ))}
+              {(detail.tags || '')
+                .split(',')
+                .map((t) => t.trim())
+                .filter(Boolean)
+                .map((t) => (
+                  <span
+                    key={`tag-${t}`}
+                    className="rounded-full border border-zinc-700 px-2.5 py-0.5 text-[11px] text-zinc-400"
+                  >
+                    #{t}
+                  </span>
+                ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 border-t border-zinc-800 pt-3 text-xs sm:grid-cols-2 lg:grid-cols-5">
             <div>
               <span className="block text-zinc-500">Root Folder &amp; Path</span>
               <code className="break-all font-mono text-zinc-200">
@@ -471,6 +551,36 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                   {detail.monitor_policy_inherited ? 'Inherited' : 'Series Override'}
                 </span>
               </div>
+            </div>
+            <div>
+              <span className="block text-zinc-500">ComicInfo Language</span>
+              {isAdmin ? (
+                <select
+                  aria-label="Series language override"
+                  disabled={busy}
+                  value={detail.language_iso ?? ''}
+                  onChange={(e) => void handleLanguageChange(e.target.value)}
+                  className="mt-0.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-200"
+                >
+                  <option value="">
+                    Inherit ({detail.provider_default_language_iso || detail.effective_language_iso || 'auto'})
+                  </option>
+                  <option value="fr">fr — Français</option>
+                  <option value="en">en — English</option>
+                  <option value="ja">ja — 日本語</option>
+                  <option value="de">de — Deutsch</option>
+                  <option value="es">es — Español</option>
+                  <option value="it">it — Italiano</option>
+                  <option value="pt">pt — Português</option>
+                  <option value="nl">nl — Nederlands</option>
+                  <option value="ko">ko — 한국어</option>
+                  <option value="zh">zh — 中文</option>
+                </select>
+              ) : (
+                <span className="font-mono text-zinc-300">
+                  {detail.effective_language_iso || '—'}
+                </span>
+              )}
             </div>
             <div>
               <span className="block text-zinc-500">External IDs</span>
@@ -752,6 +862,16 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
           </div>
         );
       })()}
+
+      {inspectedIssue && (
+        <IssueComicInfoModal
+          series={detail}
+          issue={inspectedIssue}
+          isAdmin={isAdmin}
+          onClose={() => setInspectedIssue(null)}
+          onUpdated={() => loadSeries(true)}
+        />
+      )}
 
       {searchTarget && (
         <ReleaseSearchModal

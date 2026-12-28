@@ -13,22 +13,24 @@ import (
 )
 
 var (
-	ErrProviderNotFound = errors.New("metadata provider not found")
-	ErrProviderDisabled = errors.New("metadata provider is disabled")
+	ErrProviderNotFound     = errors.New("metadata provider not found")
+	ErrProviderDisabled     = errors.New("metadata provider is disabled")
+	ErrIssueDetailNotFound  = errors.New("issue metadata detail not supported by provider")
 )
 
 const userAgent = "Guttarr/0.2 (+https://github.com/foux/guttarr)"
 
 // ProviderConfig holds persisted settings for a metadata provider.
 type ProviderConfig struct {
-	ID           string    `json:"id"`
-	DisplayName  string    `json:"display_name"`
-	Enabled      bool      `json:"enabled"`
-	BaseURL      string    `json:"base_url"`
-	APIKey       string    `json:"api_key,omitempty"`
-	HasAPIKey    bool      `json:"has_api_key"`
-	RateLimitRPM int       `json:"rate_limit_rpm"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID                 string    `json:"id"`
+	DisplayName        string    `json:"display_name"`
+	Enabled            bool      `json:"enabled"`
+	BaseURL            string    `json:"base_url"`
+	APIKey             string    `json:"api_key,omitempty"`
+	HasAPIKey          bool      `json:"has_api_key"`
+	RateLimitRPM       int       `json:"rate_limit_rpm"`
+	DefaultLanguageISO string    `json:"default_language_iso"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 // SeriesSearchResult represents a single search match returned by a provider.
@@ -47,31 +49,56 @@ type SeriesSearchResult struct {
 
 // IssueMetadata represents a single volume/issue/special returned by a provider.
 type IssueMetadata struct {
-	ExternalID  string  `json:"external_id"`
-	Number      string  `json:"number"`
-	SortOrder   float64 `json:"sort_order"`
-	IssueType   string  `json:"issue_type"`
-	Title       string  `json:"title"`
-	ReleaseDate string  `json:"release_date"`
-	ISBN        string  `json:"isbn"`
-	Writers     string  `json:"writers"`
-	Artists     string  `json:"artists"`
-	CoverURL    string  `json:"cover_url"`
+	ExternalID      string  `json:"external_id"`
+	ExternalURL     string  `json:"external_url"`
+	Number          string  `json:"number"`
+	SortOrder       float64 `json:"sort_order"`
+	IssueType       string  `json:"issue_type"`
+	Title           string  `json:"title"`
+	Summary         string  `json:"summary"`
+	ReleaseDate     string  `json:"release_date"`
+	ISBN            string  `json:"isbn"`
+	Writers         string  `json:"writers"`
+	Artists         string  `json:"artists"`
+	Inkers          string  `json:"inkers"`
+	Colorists       string  `json:"colorists"`
+	Letterers       string  `json:"letterers"`
+	CoverArtists    string  `json:"cover_artists"`
+	Editors         string  `json:"editors"`
+	Translators     string  `json:"translators"`
+	Imprint         string  `json:"imprint"`
+	Genres          string  `json:"genres"`
+	Tags            string  `json:"tags"`
+	AgeRating       string  `json:"age_rating"`
+	Characters      string  `json:"characters"`
+	Teams           string  `json:"teams"`
+	Locations       string  `json:"locations"`
+	StoryArc        string  `json:"story_arc"`
+	StoryArcNumber  string  `json:"story_arc_number"`
+	CommunityRating float64 `json:"community_rating"`
+	CoverURL        string  `json:"cover_url"`
 }
 
 // SeriesDetails contains full series metadata and its list of issues.
 type SeriesDetails struct {
-	Provider    string          `json:"provider"`
-	ExternalID  string          `json:"external_id"`
-	ExternalURL string          `json:"external_url"`
-	Title       string          `json:"title"`
-	Publisher   string          `json:"publisher"`
-	Status      string          `json:"status"`
-	StartYear   int             `json:"start_year"`
-	Synopsis    string          `json:"synopsis"`
-	CoverURL    string          `json:"cover_url"`
-	MediaType   string          `json:"media_type"`
-	Issues      []IssueMetadata `json:"issues"`
+	Provider        string          `json:"provider"`
+	ExternalID      string          `json:"external_id"`
+	ExternalURL     string          `json:"external_url"`
+	Title           string          `json:"title"`
+	Publisher       string          `json:"publisher"`
+	Imprint         string          `json:"imprint"`
+	Status          string          `json:"status"`
+	StartYear       int             `json:"start_year"`
+	Synopsis        string          `json:"synopsis"`
+	CoverURL        string          `json:"cover_url"`
+	MediaType       string          `json:"media_type"`
+	LanguageISO     string          `json:"language_iso"`
+	Genres          string          `json:"genres"`
+	Tags            string          `json:"tags"`
+	AgeRating       string          `json:"age_rating"`
+	SeriesGroup     string          `json:"series_group"`
+	CommunityRating float64         `json:"community_rating"`
+	Issues          []IssueMetadata `json:"issues"`
 }
 
 // TestResult reports provider connectivity test results.
@@ -88,6 +115,12 @@ type Provider interface {
 	SearchSeries(ctx context.Context, cfg ProviderConfig, query string) ([]SeriesSearchResult, error)
 	GetSeries(ctx context.Context, cfg ProviderConfig, externalID string) (*SeriesDetails, error)
 	TestConnection(ctx context.Context, cfg ProviderConfig) (*TestResult, error)
+}
+
+// IssueDetailProvider is an optional interface implemented by providers that expose
+// richer per-issue metadata on a dedicated endpoint (e.g., Comic Vine /issue/4000-<id>/).
+type IssueDetailProvider interface {
+	GetIssue(ctx context.Context, cfg ProviderConfig, externalID string) (*IssueMetadata, error)
 }
 
 // Manager coordinates registered metadata providers and their SQLite configurations.
@@ -118,7 +151,7 @@ func (m *Manager) Register(p Provider) {
 // ListConfigs returns all persisted provider configurations with secrets stripped.
 func (m *Manager) ListConfigs(ctx context.Context) ([]ProviderConfig, error) {
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT id, display_name, enabled, base_url, api_key, rate_limit_rpm, updated_at
+		SELECT id, display_name, enabled, base_url, api_key, rate_limit_rpm, default_language_iso, updated_at
 		FROM metadata_providers
 		ORDER BY id ASC`)
 	if err != nil {
@@ -130,7 +163,7 @@ func (m *Manager) ListConfigs(ctx context.Context) ([]ProviderConfig, error) {
 	for rows.Next() {
 		var cfg ProviderConfig
 		var enabled int
-		if err := rows.Scan(&cfg.ID, &cfg.DisplayName, &enabled, &cfg.BaseURL, &cfg.APIKey, &cfg.RateLimitRPM, &cfg.UpdatedAt); err != nil {
+		if err := rows.Scan(&cfg.ID, &cfg.DisplayName, &enabled, &cfg.BaseURL, &cfg.APIKey, &cfg.RateLimitRPM, &cfg.DefaultLanguageISO, &cfg.UpdatedAt); err != nil {
 			return nil, err
 		}
 		cfg.Enabled = enabled == 1
@@ -146,9 +179,9 @@ func (m *Manager) GetConfig(ctx context.Context, id string) (*ProviderConfig, er
 	var cfg ProviderConfig
 	var enabled int
 	err := m.db.QueryRowContext(ctx, `
-		SELECT id, display_name, enabled, base_url, api_key, rate_limit_rpm, updated_at
+		SELECT id, display_name, enabled, base_url, api_key, rate_limit_rpm, default_language_iso, updated_at
 		FROM metadata_providers WHERE id = ?`, id,
-	).Scan(&cfg.ID, &cfg.DisplayName, &enabled, &cfg.BaseURL, &cfg.APIKey, &cfg.RateLimitRPM, &cfg.UpdatedAt)
+	).Scan(&cfg.ID, &cfg.DisplayName, &enabled, &cfg.BaseURL, &cfg.APIKey, &cfg.RateLimitRPM, &cfg.DefaultLanguageISO, &cfg.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrProviderNotFound
 	}
@@ -161,7 +194,7 @@ func (m *Manager) GetConfig(ctx context.Context, id string) (*ProviderConfig, er
 }
 
 // UpdateConfig updates settings for a provider, preserving the existing API key if blank.
-func (m *Manager) UpdateConfig(ctx context.Context, id string, enabled bool, baseURL, apiKey string, rateLimitRPM int) (*ProviderConfig, error) {
+func (m *Manager) UpdateConfig(ctx context.Context, id string, enabled bool, baseURL, apiKey string, rateLimitRPM int, defaultLanguageISO ...string) (*ProviderConfig, error) {
 	existing, err := m.GetConfig(ctx, id)
 	if err != nil {
 		return nil, err
@@ -176,6 +209,15 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, enabled bool, bas
 	if rateLimitRPM <= 0 {
 		rateLimitRPM = existing.RateLimitRPM
 	}
+	langISO := existing.DefaultLanguageISO
+	if len(defaultLanguageISO) > 0 {
+		if trimmed := NormalizeLanguageISO(defaultLanguageISO[0]); trimmed != "" {
+			langISO = trimmed
+		} else if strings.TrimSpace(defaultLanguageISO[0]) == "" {
+			// Preserve existing unless explicitly cleared via another mechanism; allow setting valid ISO.
+			langISO = existing.DefaultLanguageISO
+		}
+	}
 
 	enabledInt := 0
 	if enabled {
@@ -185,9 +227,9 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, enabled bool, bas
 	now := time.Now().UTC()
 	_, err = m.db.ExecContext(ctx, `
 		UPDATE metadata_providers
-		SET enabled = ?, base_url = ?, api_key = ?, rate_limit_rpm = ?, updated_at = ?
+		SET enabled = ?, base_url = ?, api_key = ?, rate_limit_rpm = ?, default_language_iso = ?, updated_at = ?
 		WHERE id = ?`,
-		enabledInt, strings.TrimRight(strings.TrimSpace(baseURL), "/"), strings.TrimSpace(apiKey), rateLimitRPM, now, id,
+		enabledInt, strings.TrimRight(strings.TrimSpace(baseURL), "/"), strings.TrimSpace(apiKey), rateLimitRPM, langISO, now, id,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update provider config: %w", err)
@@ -282,6 +324,23 @@ func (m *Manager) GetSeries(ctx context.Context, providerID, externalID string) 
 		return nil, err
 	}
 	return p.GetSeries(ctx, *cfg, externalID)
+}
+
+// GetIssue fetches detailed per-issue metadata when the provider supports IssueDetailProvider.
+func (m *Manager) GetIssue(ctx context.Context, providerID, externalID string) (*IssueMetadata, error) {
+	p, ok := m.providers[providerID]
+	if !ok {
+		return nil, ErrProviderNotFound
+	}
+	idp, ok := p.(IssueDetailProvider)
+	if !ok {
+		return nil, ErrIssueDetailNotFound
+	}
+	cfg, err := m.GetConfig(ctx, providerID)
+	if err != nil {
+		return nil, err
+	}
+	return idp.GetIssue(ctx, *cfg, externalID)
 }
 
 func parseSortOrder(numStr string, fallback int) float64 {

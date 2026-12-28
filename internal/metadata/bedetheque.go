@@ -200,6 +200,7 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 		ExternalURL: seriesURL,
 		Status:      "continuing",
 		MediaType:   "bd",
+		LanguageISO: "fr",
 		Issues:      make([]IssueMetadata, 0),
 	}
 
@@ -233,8 +234,22 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 						details.StartYear = y
 					}
 				}
-			case n.Data == "p" && details.Synopsis == "" && (hasClass(class, "serie-synopsis") || hasClass(class, "synopsis")):
+			case currentIssue == nil && details.Synopsis == "" &&
+				(hasClass(class, "serie-synopsis") || hasClass(class, "synopsis") || hasClass(class, "bdt-synopsis") || itemprop == "description"):
 				details.Synopsis = cleanWhitespace(nodeText(n))
+			case currentIssue != nil && currentIssue.Summary == "" &&
+				(hasClass(class, "bdt-album-synopsis") || hasClass(class, "album-synopsis") || itemprop == "description"):
+				currentIssue.Summary = cleanWhitespace(nodeText(n))
+			case itemprop == "ratingValue":
+				if r := parseBedethequeRating(nodeText(n)); r > 0 {
+					if currentIssue != nil && currentIssue.CommunityRating == 0 {
+						currentIssue.CommunityRating = r
+					} else if currentIssue == nil && details.CommunityRating == 0 {
+						details.CommunityRating = r
+					}
+				}
+			case n.Data == "dl":
+				parseBedethequeDL(n, details, currentIssue)
 			case n.Data == "a" && itemprop == "url":
 				href := getAttr(n, "href")
 				rawName := cleanWhitespace(nodeText(n))
@@ -247,12 +262,17 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 						if num == "" {
 							num = strconv.Itoa(idx)
 						}
+						fullAlbumURL := href
+						if strings.HasPrefix(fullAlbumURL, "/") {
+							fullAlbumURL = baseURL + fullAlbumURL
+						}
 						details.Issues = append(details.Issues, IssueMetadata{
-							ExternalID: extAlbumID,
-							Number:     num,
-							SortOrder:  parseSortOrder(num, idx),
-							IssueType:  classifyBedethequeIssueType(num, title),
-							Title:      title,
+							ExternalID:  extAlbumID,
+							ExternalURL: fullAlbumURL,
+							Number:      num,
+							SortOrder:   parseSortOrder(num, idx),
+							IssueType:   classifyBedethequeIssueType(num, title),
+							Title:       title,
 						})
 						currentIssue = &details.Issues[len(details.Issues)-1]
 					}
@@ -268,18 +288,16 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 			case itemprop == "isbn" && currentIssue != nil && currentIssue.ISBN == "":
 				currentIssue.ISBN = cleanWhitespace(nodeText(n))
 			case itemprop == "author" && currentIssue != nil:
-				if w := cleanWhitespace(nodeText(n)); w != "" && !strings.HasPrefix(w, "<") && !strings.Contains(currentIssue.Writers, w) {
-					if currentIssue.Writers != "" {
-						currentIssue.Writers += ", "
-					}
-					currentIssue.Writers += w
+				if w := cleanBedethequeValue(nodeText(n)); w != "" {
+					currentIssue.Writers = AppendUniqueCSV(currentIssue.Writers, w)
 				}
 			case itemprop == "illustrator" && currentIssue != nil:
-				if a := cleanWhitespace(nodeText(n)); a != "" && !strings.HasPrefix(a, "<") && !strings.Contains(currentIssue.Artists, a) {
-					if currentIssue.Artists != "" {
-						currentIssue.Artists += ", "
-					}
-					currentIssue.Artists += a
+				if a := cleanBedethequeValue(nodeText(n)); a != "" {
+					currentIssue.Artists = AppendUniqueCSV(currentIssue.Artists, a)
+				}
+			case itemprop == "colorist" && currentIssue != nil:
+				if c := cleanBedethequeValue(nodeText(n)); c != "" {
+					currentIssue.Colorists = AppendUniqueCSV(currentIssue.Colorists, c)
 				}
 			case n.Data == "img" && itemprop == "image" && currentIssue != nil && currentIssue.CoverURL == "":
 				src := getAttr(n, "src")
@@ -328,6 +346,146 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 	}
 
 	return details, nil
+}
+
+func parseBedethequeDL(dl *html.Node, details *SeriesDetails, currentIssue *IssueMetadata) {
+	var currentLabel string
+	for c := dl.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type != html.ElementNode {
+			continue
+		}
+		switch c.Data {
+		case "dt":
+			currentLabel = foldAccents(strings.TrimRight(cleanWhitespace(nodeText(c)), " :"))
+		case "dd":
+			if currentLabel == "" {
+				continue
+			}
+			rawVal := cleanWhitespace(nodeText(c))
+			cleanVal := cleanBedethequeValue(rawVal)
+			if currentIssue == nil {
+				applyBedethequeSeriesField(details, currentLabel, cleanVal)
+			} else {
+				applyBedethequeIssueField(currentIssue, currentLabel, cleanVal)
+			}
+		}
+	}
+}
+
+func applyBedethequeSeriesField(details *SeriesDetails, label, val string) {
+	if val == "" {
+		return
+	}
+	switch {
+	case strings.Contains(label, "genre"):
+		details.Genres = AppendUniqueCSV(details.Genres, val)
+	case strings.Contains(label, "collection"):
+		if details.Imprint == "" {
+			details.Imprint = val
+		}
+	case strings.Contains(label, "public"):
+		if r := NormalizeAgeRating(val); r != "" && details.AgeRating == "" {
+			details.AgeRating = r
+		}
+	case strings.Contains(label, "langue"):
+		if l := NormalizeLanguageISO(val); l != "" {
+			details.LanguageISO = l
+		}
+	case strings.Contains(label, "cycle") || strings.Contains(label, "univers"):
+		if details.SeriesGroup == "" {
+			details.SeriesGroup = val
+		}
+	case strings.Contains(label, "origine") || strings.Contains(label, "style") || strings.Contains(label, "mot"):
+		details.Tags = AppendUniqueCSV(details.Tags, val)
+	case strings.Contains(label, "editeur") && details.Publisher == "":
+		details.Publisher = val
+	}
+}
+
+func applyBedethequeIssueField(iss *IssueMetadata, label, val string) {
+	if val == "" {
+		return
+	}
+	switch {
+	case strings.Contains(label, "scenario"):
+		iss.Writers = AppendUniqueCSV(iss.Writers, val)
+	case strings.Contains(label, "dessin"):
+		iss.Artists = AppendUniqueCSV(iss.Artists, val)
+	case strings.Contains(label, "encrage"):
+		iss.Inkers = AppendUniqueCSV(iss.Inkers, val)
+	case strings.Contains(label, "couleur") || strings.Contains(label, "coloriste"):
+		iss.Colorists = AppendUniqueCSV(iss.Colorists, val)
+	case strings.Contains(label, "lettrage"):
+		iss.Letterers = AppendUniqueCSV(iss.Letterers, val)
+	case strings.Contains(label, "couverture"):
+		iss.CoverArtists = AppendUniqueCSV(iss.CoverArtists, val)
+	case strings.Contains(label, "direction") || strings.Contains(label, "editorial") || strings.Contains(label, "directeur"):
+		iss.Editors = AppendUniqueCSV(iss.Editors, val)
+	case strings.Contains(label, "traduction") || strings.Contains(label, "traducteur"):
+		iss.Translators = AppendUniqueCSV(iss.Translators, val)
+	case strings.Contains(label, "collection"):
+		if iss.Imprint == "" {
+			iss.Imprint = val
+		}
+	case strings.Contains(label, "genre"):
+		iss.Genres = AppendUniqueCSV(iss.Genres, val)
+	case strings.Contains(label, "public"):
+		if r := NormalizeAgeRating(val); r != "" && iss.AgeRating == "" {
+			iss.AgeRating = r
+		}
+	case strings.Contains(label, "cycle") || strings.Contains(label, "arc") || strings.Contains(label, "histoire"):
+		if iss.StoryArc == "" {
+			iss.StoryArc = val
+		}
+	case strings.Contains(label, "origine") || strings.Contains(label, "style") || strings.Contains(label, "mot"):
+		iss.Tags = AppendUniqueCSV(iss.Tags, val)
+	case strings.Contains(label, "resume"):
+		if iss.Summary == "" {
+			iss.Summary = val
+		}
+	}
+}
+
+// cleanBedethequeValue strips Bedetheque placeholders like "<Quadrichromie>", "<N&B>", "<Indéterminé>".
+func cleanBedethequeValue(raw string) string {
+	cleaned := cleanWhitespace(raw)
+	if cleaned == "" {
+		return ""
+	}
+	parts := strings.Split(cleaned, ",")
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		tok := strings.TrimSpace(p)
+		if tok == "" {
+			continue
+		}
+		if strings.HasPrefix(tok, "<") && strings.HasSuffix(tok, ">") {
+			continue
+		}
+		kept = append(kept, tok)
+	}
+	return strings.Join(kept, ", ")
+}
+
+func parseBedethequeRating(raw string) float64 {
+	s := strings.TrimSpace(raw)
+	s = strings.ReplaceAll(s, ",", ".")
+	if idx := strings.Index(s, "/"); idx > 0 {
+		num, err1 := strconv.ParseFloat(strings.TrimSpace(s[:idx]), 64)
+		den, err2 := strconv.ParseFloat(strings.TrimSpace(s[idx+1:]), 64)
+		if err1 == nil && err2 == nil && den > 0 {
+			return NormalizeCommunityRating(num, den)
+		}
+	}
+	val, err := strconv.ParseFloat(s, 64)
+	if err != nil || val <= 0 {
+		return 0
+	}
+	scale := 5.0
+	if val > 5 {
+		scale = 10.0
+	}
+	return NormalizeCommunityRating(val, scale)
 }
 
 func parseLegacyBedethequeAlbums(ul *html.Node, baseURL string) []IssueMetadata {

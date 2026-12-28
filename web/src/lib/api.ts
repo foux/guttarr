@@ -87,6 +87,7 @@ export interface MetadataProviderConfig {
   base_url: string;
   has_api_key: boolean;
   rate_limit_rpm: number;
+  default_language_iso?: string;
   updated_at: string;
 }
 
@@ -116,6 +117,7 @@ export interface BookFile {
   relative_path: string;
   format: string;
   size_bytes: number;
+  page_count?: number;
   is_hardlinked: boolean;
   created_at: string;
 }
@@ -127,10 +129,28 @@ export interface Issue {
   sort_order: number;
   issue_type: 'volume' | 'issue' | 'special' | 'omnibus' | 'oneshot';
   title: string;
+  summary?: string;
+  external_url?: string;
   release_date: string;
   isbn: string;
   writers: string;
   artists: string;
+  inkers?: string;
+  colorists?: string;
+  letterers?: string;
+  cover_artists?: string;
+  editors?: string;
+  translators?: string;
+  imprint?: string;
+  genres?: string;
+  tags?: string;
+  age_rating?: string;
+  characters?: string;
+  teams?: string;
+  locations?: string;
+  story_arc?: string;
+  story_arc_number?: string;
+  community_rating?: number;
   cover_url: string;
   monitored: boolean;
   status: 'wanted' | 'downloading' | 'downloaded' | 'unmonitored';
@@ -149,9 +169,18 @@ export interface Series {
   primary_metadata_provider: string;
   status: 'continuing' | 'ended' | 'hiatus';
   publisher: string;
+  imprint?: string;
   start_year: number;
   synopsis: string;
   cover_url: string;
+  language_iso?: string;
+  effective_language_iso?: string;
+  provider_default_language_iso?: string;
+  genres?: string;
+  tags?: string;
+  age_rating?: string;
+  series_group?: string;
+  community_rating?: number;
   monitored: boolean;
   monitor_policy: MonitorPolicy;
   monitor_specials: boolean;
@@ -192,7 +221,67 @@ export interface FileManagementSettings {
   auto_convert_mode: 'none' | 'cbr_to_cbz' | 'cbr_pdf_to_cbz';
   embed_comicinfo: boolean;
   auto_sync_comicinfo: boolean;
+  embed_comicinfo_pages?: boolean;
   updated_at: string;
+}
+
+export interface ComicPageInfo {
+  image: number;
+  type?: string;
+  double_page?: boolean;
+  image_size?: number;
+  image_width?: number;
+  image_height?: number;
+}
+
+export interface ComicInfo {
+  title?: string;
+  series?: string;
+  number?: string;
+  count?: number;
+  volume?: number;
+  summary?: string;
+  notes?: string;
+  year?: number;
+  month?: number;
+  day?: number;
+  writer?: string;
+  penciller?: string;
+  inker?: string;
+  colorist?: string;
+  letterer?: string;
+  cover_artist?: string;
+  editor?: string;
+  translator?: string;
+  publisher?: string;
+  imprint?: string;
+  genre?: string;
+  tags?: string;
+  web?: string;
+  page_count?: number;
+  language_iso?: string;
+  format?: string;
+  black_and_white?: string;
+  manga?: string;
+  characters?: string;
+  teams?: string;
+  locations?: string;
+  story_arc?: string;
+  story_arc_number?: string;
+  series_group?: string;
+  age_rating?: string;
+  pages?: { pages: ComicPageInfo[] };
+  community_rating?: number;
+  gtin?: string;
+}
+
+export interface IssueComicInfoPreview {
+  comicinfo: ComicInfo;
+  xml: string;
+  using_series_synopsis: boolean;
+  include_pages: boolean;
+  has_cbz_file: boolean;
+  synced: boolean;
 }
 
 export interface RenamePreviewItem {
@@ -425,7 +514,13 @@ export const api = {
   listProviders: () => request<{ providers: MetadataProviderConfig[] }>('/api/v1/providers'),
   updateProvider: (
     id: string,
-    payload: { enabled: boolean; base_url?: string; api_key?: string; rate_limit_rpm?: number },
+    payload: {
+      enabled: boolean;
+      base_url?: string;
+      api_key?: string;
+      rate_limit_rpm?: number;
+      default_language_iso?: string;
+    },
   ) =>
     request<MetadataProviderConfig>(`/api/v1/providers/${encodeURIComponent(id)}`, {
       method: 'PUT',
@@ -484,6 +579,7 @@ export const api = {
       monitor_specials?: boolean;
       monitor_omnibuses?: boolean;
       apply_to_existing?: boolean;
+      language_iso?: string;
     },
   ) =>
     request<SeriesDetail>(`/api/v1/series/${encodeURIComponent(id)}`, {
@@ -506,6 +602,16 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ monitored }),
     }),
+  refreshIssue: (id: string) =>
+    request<Issue>(`/api/v1/issues/${encodeURIComponent(id)}/refresh`, {
+      method: 'POST',
+    }),
+  previewIssueComicInfo: (id: string, includePages?: boolean) => {
+    const qs = includePages === undefined ? '' : `?include_pages=${includePages ? 'true' : 'false'}`;
+    return request<IssueComicInfoPreview>(
+      `/api/v1/issues/${encodeURIComponent(id)}/comicinfo${qs}`,
+    );
+  },
 
   // Phase 3: File Management, Tagging, Conversion & Reading Lists
   getFileSettings: () => request<FileManagementSettings>('/api/v1/settings/file-management'),

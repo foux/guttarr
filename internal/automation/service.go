@@ -541,23 +541,23 @@ func normalizeForMatch(s string) string {
 }
 
 func (s *Service) importSingleFile(ctx context.Context, settings *files.FileManagementSettings, seriesID, issueID, srcPath string) error {
-	var seriesTitle, publisher, synopsis, rfPath, folderName string
+	var seriesTitle, publisher, rfPath, folderName string
 	var startYear int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT s.title, s.publisher, s.synopsis, s.start_year, rf.path, s.folder_name
+		SELECT s.title, s.publisher, s.start_year, rf.path, s.folder_name
 		FROM series s
 		JOIN root_folders rf ON rf.id = s.root_folder_id
 		WHERE s.id = ?`, seriesID).
-		Scan(&seriesTitle, &publisher, &synopsis, &startYear, &rfPath, &folderName)
+		Scan(&seriesTitle, &publisher, &startYear, &rfPath, &folderName)
 	if err != nil {
 		return err
 	}
 	seriesPath := filepath.Join(rfPath, folderName)
 
-	var issNum, issTitle, relDate, writers, artists, isbn string
+	var issNum, issTitle, relDate, issueType string
 	err = s.db.QueryRowContext(ctx, `
-		SELECT number, title, release_date, writers, artists, isbn FROM issues WHERE id = ?`, issueID).
-		Scan(&issNum, &issTitle, &relDate, &writers, &artists, &isbn)
+		SELECT number, title, release_date, issue_type FROM issues WHERE id = ?`, issueID).
+		Scan(&issNum, &issTitle, &relDate, &issueType)
 	if err != nil {
 		return err
 	}
@@ -577,7 +577,7 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 	filename := files.FormatIssueFilename(
 		settings.FileNamingTemplate,
 		files.SeriesNamingInfo{Title: seriesTitle, StartYear: startYear, Publisher: publisher},
-		files.IssueNamingInfo{Number: issNum, Title: issTitle, ReleaseDate: relDate},
+		files.IssueNamingInfo{Number: issNum, Title: issTitle, ReleaseDate: relDate, IssueType: issueType},
 		targetExt,
 	)
 	dstPath := filepath.Join(seriesPath, filename)
@@ -595,27 +595,11 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 	}
 
 	var metaHash string
-	if settings.EmbedComicInfo && targetExt == "cbz" {
-		y, m, d := files.ParseYMD(relDate)
-		if y == 0 {
-			y = startYear
-		}
-		info := files.ComicInfo{
-			Title:     issTitle,
-			Series:    seriesTitle,
-			Number:    issNum,
-			Summary:   synopsis,
-			Year:      y,
-			Month:     m,
-			Day:       d,
-			Writer:    writers,
-			Penciller: artists,
-			Publisher: publisher,
-			GTIN:      isbn,
-			Notes:     "Tagged by Guttarr",
-		}
-		if err := files.EmbedComicInfoInCBZ(dstPath, info); err == nil {
-			metaHash = files.ComputeMetadataHash(info)
+	var pageCount int
+	if settings.EmbedComicInfo && targetExt == "cbz" && s.files != nil {
+		if h, pc, err := s.files.BuildAndEmbedIssueComicInfo(ctx, seriesID, issueID, dstPath); err == nil {
+			metaHash = h
+			pageCount = pc
 			isHardlink = false // EmbedComicInfoInCBZ breaks hardlinks safely on write
 		}
 	}
@@ -635,16 +619,17 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 		syncedAt = now
 	}
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO book_files (id, series_id, issue_id, relative_path, format, size_bytes, is_hardlinked, metadata_hash, comicinfo_synced_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO book_files (id, series_id, issue_id, relative_path, format, size_bytes, page_count, is_hardlinked, metadata_hash, comicinfo_synced_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(series_id, relative_path) DO UPDATE SET
 			issue_id = excluded.issue_id,
 			format = excluded.format,
 			size_bytes = excluded.size_bytes,
+			page_count = excluded.page_count,
 			is_hardlinked = excluded.is_hardlinked,
 			metadata_hash = excluded.metadata_hash,
 			comicinfo_synced_at = excluded.comicinfo_synced_at`,
-		uuid.NewString(), seriesID, issueID, filename, targetExt, st.Size(), hlInt, metaHash, syncedAt, now,
+		uuid.NewString(), seriesID, issueID, filename, targetExt, st.Size(), pageCount, hlInt, metaHash, syncedAt, now,
 	)
 	if err != nil {
 		return err
