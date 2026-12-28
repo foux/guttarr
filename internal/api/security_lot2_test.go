@@ -233,6 +233,112 @@ func TestSecurityLot2BrowseRootsConfinementMappingsAndManualImport(t *testing.T)
 	require.Len(t, insp.Files, 1)
 }
 
+func TestSecurityLot2DataDirDeniedWithoutBrowseRoots(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "datadir-deny.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	dataDir := filepath.Join(base, "config")
+	mediaDir := filepath.Join(base, "medias")
+	require.NoError(t, os.MkdirAll(dataDir, 0o755))
+	require.NoError(t, os.MkdirAll(mediaDir, 0o755))
+	leakCBZ := filepath.Join(dataDir, "leak.cbz")
+	writeMinimalCBZ(t, leakCBZ)
+
+	// BrowseRoots intentionally left empty.
+	srv := NewServer(Options{
+		DB:      db,
+		Version: "0.2.0-test",
+		DataDir: dataDir,
+	})
+
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/auth/setup",
+		bytes.NewBufferString(`{"username":"admin","password":"strong-password-123"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	cookie := rec.Result().Cookies()[0]
+
+	// POST /api/v1/root-folders inside dataDir -> 403.
+	req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/root-folders",
+		bytes.NewBufferString(`{"name":"Config","path":"`+dataDir+`","media_type":"bd"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/root-folders",
+		bytes.NewBufferString(`{"name":"ConfigSub","path":"`+filepath.Join(dataDir, "sub")+`","media_type":"bd"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// POST /api/v1/root-folders inside mediaDir -> 200.
+	req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/root-folders",
+		bytes.NewBufferString(`{"name":"Medias","path":"`+mediaDir+`","media_type":"bd"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var createdRF struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createdRF))
+
+	// PUT /api/v1/root-folders/{id} pointing to dataDir -> 403.
+	req = httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/v1/root-folders/"+createdRF.ID,
+		bytes.NewBufferString(`{"name":"Medias","path":"`+dataDir+`","media_type":"bd"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// POST /api/v1/automation/mappings local_path=dataDir -> 403.
+	req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/automation/mappings",
+		bytes.NewBufferString(`{"client_id":"c1","remote_path":"/downloads","local_path":"`+dataDir+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// GET /api/v1/filesystem/browse?path=dataDir -> 403.
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/filesystem/browse?path="+dataDir, nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// POST /api/v1/import/inspect with save_path=dataDir (client_id="" and client_id="c1") -> 403.
+	for _, cid := range []string{"", "c1"} {
+		req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/import/inspect",
+			bytes.NewBufferString(`{"client_id":"`+cid+`","title":"Leak","save_path":"`+dataDir+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "inspect with client_id=%q must forbid dataDir", cid)
+	}
+
+	// POST /api/v1/import/manual with path inside dataDir -> 403.
+	req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/import/manual",
+		bytes.NewBufferString(`{"items":[{"path":"`+leakCBZ+`","series_id":"ser-1","issue_id":"iss-1"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+}
+
 func writeMinimalCBZ(t *testing.T, dst string) {
 	t.Helper()
 	f, err := os.Create(dst)

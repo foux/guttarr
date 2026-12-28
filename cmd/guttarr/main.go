@@ -47,12 +47,18 @@ func main() {
 		os.Exit(1)
 	}
 
+	absDataDir := cfg.DataDir
+	if a, err := filepath.Abs(cfg.DataDir); err == nil {
+		absDataDir = a
+	}
+
 	srv := api.NewServer(api.Options{
 		DB:             db,
 		Version:        Version,
 		PublicURL:      cfg.PublicURL,
 		StaticFS:       staticFS,
 		BrowseRoots:    cfg.BrowseRoots,
+		DataDir:        absDataDir,
 		TrustedProxies: cfg.TrustedProxies,
 	})
 

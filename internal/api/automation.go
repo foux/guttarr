@@ -352,7 +352,7 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 				_, err := s.fsBrowser.ValidatePath(p)
 				return err == nil
 			}
-		} else if s.fsBrowser.HasAllowedRoots() {
+		} else if s.fsBrowser.HasPathRestrictions() {
 			resolvedLocal := s.automation.ResolveDownloadPath(ctx, clientID, savePath)
 			if resolvedLocal == "" {
 				return nil, huma.Error400BadRequest("invalid download save_path")
@@ -393,7 +393,7 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 		}
 		for i := range input.Body.Items {
 			rawPath := input.Body.Items[i].Path
-			if s.fsBrowser.HasAllowedRoots() {
+			if s.fsBrowser.HasPathRestrictions() {
 				validated, valErr := s.fsBrowser.ValidatePath(rawPath)
 				if valErr != nil {
 					switch {

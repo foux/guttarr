@@ -222,3 +222,52 @@ func TestBrowserValidateConfiguredPathAllowsFutureSubdirsButBlocksEscape(t *test
 	_, err = browser.ValidateConfiguredPath(allowed + "/BDs/../outside")
 	assert.ErrorIs(t, err, filesystem.ErrInvalidPath)
 }
+
+func TestBrowserDeniedRootsBlocksDataDirEvenWithoutAllowedRoots(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	dataDir := filepath.Join(base, "config")
+	mediaDir := filepath.Join(base, "medias")
+	require.NoError(t, os.MkdirAll(dataDir, 0o755))
+	require.NoError(t, os.MkdirAll(mediaDir, 0o755))
+	linkToData := filepath.Join(mediaDir, "sneaky")
+	require.NoError(t, os.Symlink(dataDir, linkToData))
+
+	browser := filesystem.NewBrowser(nil).WithDeniedRoots(dataDir)
+
+	_, err = browser.ValidateConfiguredPath(dataDir)
+	assert.ErrorIs(t, err, filesystem.ErrForbidden)
+
+	_, err = browser.ValidateConfiguredPath(filepath.Join(dataDir, "subdir"))
+	assert.ErrorIs(t, err, filesystem.ErrForbidden)
+
+	_, err = browser.ValidateConfiguredPath(linkToData)
+	assert.ErrorIs(t, err, filesystem.ErrForbidden)
+
+	p, err := browser.ValidateConfiguredPath(mediaDir)
+	require.NoError(t, err)
+	assert.Equal(t, mediaDir, p)
+
+	_, err = browser.ValidatePath(dataDir)
+	assert.ErrorIs(t, err, filesystem.ErrForbidden)
+
+	_, err = browser.ValidatePath(linkToData)
+	assert.ErrorIs(t, err, filesystem.ErrForbidden)
+
+	_, err = browser.Browse(dataDir, false)
+	assert.ErrorIs(t, err, filesystem.ErrForbidden)
+
+	res, err := browser.Browse(base, false)
+	require.NoError(t, err)
+	require.Len(t, res.Directories, 1)
+	assert.Equal(t, "medias", res.Directories[0].Name)
+
+	// deniedRoots takes precedence over allowedRoots even when dataDir sits inside an allowed root.
+	combined := filesystem.NewBrowser([]string{base}).WithDeniedRoots(dataDir)
+	_, err = combined.ValidateConfiguredPath(dataDir)
+	assert.ErrorIs(t, err, filesystem.ErrForbidden)
+	_, err = combined.ValidatePath(dataDir)
+	assert.ErrorIs(t, err, filesystem.ErrForbidden)
+	_, err = combined.Browse(dataDir, false)
+	assert.ErrorIs(t, err, filesystem.ErrForbidden)
+}
