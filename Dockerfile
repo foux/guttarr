@@ -19,7 +19,7 @@ COPY . .
 COPY --from=web-builder /src/web/dist ./web/dist
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o /out/guttarr ./cmd/guttarr
 
-FROM alpine:3.21
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata 7zip poppler-utils
 WORKDIR /app
 COPY --from=go-builder /out/guttarr /usr/local/bin/guttarr
