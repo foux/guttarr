@@ -128,7 +128,7 @@ export function FolderBrowserModal({
   return (
     <div
       className="fixed inset-0 z-[60] flex items-center justify-center overflow-hidden overscroll-contain bg-black/75 p-3 backdrop-blur-xs sm:p-4"
-      onClick={(e) => {
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
@@ -136,6 +136,7 @@ export function FolderBrowserModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="folder-browser-title"
+        onMouseDown={(e) => e.stopPropagation()}
         className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl"
       >
         {/* Header */}

@@ -277,10 +277,20 @@ func matchFileAgainstIssues(fileName string, issues []issueCandidateRow) (issueI
 
 // InspectDownload scans a completed download path, auto-matches every comic file to a series/issue,
 // and deduplicates multi-format duplicates using format preference (CBZ > CBR > PDF > EPUB).
-func (s *Service) InspectDownload(ctx context.Context, clientID, title, savePath string) (*ImportInspection, error) {
+// Optional pathFilter functions can restrict which discovered file paths are inspected (e.g. BrowseRoots confinement).
+func (s *Service) InspectDownload(ctx context.Context, clientID, title, savePath string, pathFilter ...func(string) bool) (*ImportInspection, error) {
 	mappings, _ := s.ListMappings(ctx)
 	localPath := ResolveLocalPath(mappings, clientID, savePath)
 	comicFiles := collectComicFiles(localPath)
+	if len(pathFilter) > 0 && pathFilter[0] != nil {
+		filtered := make([]string, 0, len(comicFiles))
+		for _, p := range comicFiles {
+			if pathFilter[0](p) {
+				filtered = append(filtered, p)
+			}
+		}
+		comicFiles = filtered
+	}
 
 	insp := &ImportInspection{
 		Title:     title,

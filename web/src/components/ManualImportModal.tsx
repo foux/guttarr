@@ -325,8 +325,9 @@ export function ManualImportModal({
             {onChangeFolder && (
               <button
                 type="button"
+                disabled={submitting}
                 onClick={onChangeFolder}
-                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs text-zinc-200 hover:bg-zinc-700"
+                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs text-zinc-200 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 📂 Change Folder
               </button>

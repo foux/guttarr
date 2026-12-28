@@ -208,6 +208,15 @@ func TestManualImportFromArbitraryFolderWithBrowseRoots(t *testing.T) {
 	stagedFile := filepath.Join(stagingDir, "Gaston.T23.FR.cbz")
 	createTestCBZFile(t, stagedFile)
 
+	// Escape symlink inside Staging pointing outside BrowseRoots must be ignored during inspection.
+	outsideFile := filepath.Join(outsideDir, "Secret.T01.cbz")
+	createTestCBZFile(t, outsideFile)
+	require.NoError(t, os.Symlink(outsideFile, filepath.Join(stagingDir, "Escaped.cbz")))
+
+	// Symlinked directory pointing inside BrowseRoots must still descend and find stagedFile.
+	aliasDir := filepath.Join(allowedRoot, "StagingAlias")
+	require.NoError(t, os.Symlink(stagingDir, aliasDir))
+
 	srv := api.NewServer(api.Options{
 		DB:          db,
 		BrowseRoots: []string{allowedRoot},
@@ -240,16 +249,17 @@ func TestManualImportFromArbitraryFolderWithBrowseRoots(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, r.StatusCode)
 	_ = r.Body.Close()
 
-	// 2. Folder inside BrowseRoots inspects cleanly without client_id and auto-matches Gaston #23.
+	// 2. Folder inside BrowseRoots inspects cleanly without client_id, auto-matches Gaston #23,
+	//    and excludes the child symlink pointing outside BrowseRoots.
 	r = doReq(http.MethodPost, "/api/v1/import/inspect", map[string]any{
-		"save_path": stagingDir,
+		"save_path": aliasDir,
 	})
 	require.Equal(t, http.StatusOK, r.StatusCode)
 	var insp automation.ImportInspection
 	require.NoError(t, json.NewDecoder(r.Body).Decode(&insp))
 	_ = r.Body.Close()
 	assert.Equal(t, "Staging", insp.Title)
-	require.Len(t, insp.Files, 1)
+	require.Len(t, insp.Files, 1, "escaped symlink outside BrowseRoots must not be returned")
 	assert.Equal(t, "ser-gaston", insp.Files[0].SeriesID)
 	assert.Equal(t, "iss-23", insp.Files[0].IssueID)
 	assert.True(t, insp.Files[0].DefaultSelected)

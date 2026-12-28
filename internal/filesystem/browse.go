@@ -70,26 +70,30 @@ func (b *Browser) ValidatePath(rawPath string) (string, error) {
 	}
 
 	cleanPath := filepath.Clean(trimmed)
+	targetPath := cleanPath
+	resolved, resolveErr := filepath.EvalSymlinks(cleanPath)
 	if len(b.allowedRoots) > 0 {
-		resolved, err := filepath.EvalSymlinks(cleanPath)
-		if err != nil {
+		if resolveErr != nil {
 			if !b.isAllowed(cleanPath) {
 				return "", fmt.Errorf("%w: path is outside allowed browse roots", ErrForbidden)
 			}
-			if errors.Is(err, os.ErrNotExist) {
+			if errors.Is(resolveErr, os.ErrNotExist) {
 				return "", fmt.Errorf("%w: %s", ErrNotFound, cleanPath)
 			}
-			if errors.Is(err, os.ErrPermission) {
+			if errors.Is(resolveErr, os.ErrPermission) {
 				return "", fmt.Errorf("%w: permission denied", ErrForbidden)
 			}
-			return "", fmt.Errorf("resolve path: %w", err)
+			return "", fmt.Errorf("resolve path: %w", resolveErr)
 		}
 		if !b.isAllowed(resolved) {
 			return "", fmt.Errorf("%w: path is outside allowed browse roots", ErrForbidden)
 		}
+		targetPath = resolved
+	} else if resolveErr == nil {
+		targetPath = resolved
 	}
 
-	if _, err := os.Stat(cleanPath); err != nil {
+	if _, err := os.Stat(targetPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("%w: %s", ErrNotFound, cleanPath)
 		}
@@ -98,7 +102,7 @@ func (b *Browser) ValidatePath(rawPath string) (string, error) {
 		}
 		return "", fmt.Errorf("stat path: %w", err)
 	}
-	return cleanPath, nil
+	return targetPath, nil
 }
 
 // Browse returns the subdirectories of rawPath (or the default root when empty).
