@@ -100,6 +100,9 @@ func (s *Server) registerJobRoutes() {
 		ch, unsub := s.jobs.Subscribe()
 		defer unsub()
 
+		queueCh, unsubQueue := s.automation.SubscribeQueue()
+		defer unsubQueue()
+
 		ticker := time.NewTicker(sseHeartbeatInterval)
 		defer ticker.Stop()
 
@@ -116,6 +119,14 @@ func (s *Server) registerJobRoutes() {
 				}
 				if payload, err := json.Marshal(job); err == nil {
 					_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+					flusher.Flush()
+				}
+			case snap, open := <-queueCh:
+				if !open {
+					return
+				}
+				if payload, err := json.Marshal(snap); err == nil {
+					_, _ = fmt.Fprintf(w, "event: queue\ndata: %s\n\n", payload)
 					flusher.Flush()
 				}
 			}

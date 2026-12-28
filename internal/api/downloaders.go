@@ -48,7 +48,8 @@ type GrabReleaseInput struct {
 
 type QueueOutput struct {
 	Body struct {
-		Items []automation.EnrichedQueueItem `json:"items"`
+		Items   []automation.EnrichedQueueItem `json:"items"`
+		Watcher automation.QueueWatcherStatus  `json:"watcher"`
 	}
 }
 
@@ -170,6 +171,7 @@ func (s *Server) registerDownloaderRoutes() {
 		if err != nil {
 			return nil, huma.Error502BadGateway(err.Error())
 		}
+		s.automation.NotifyGrab()
 		go func(title, target string) {
 			_ = s.notifier.Dispatch(context.Background(), notify.EventGrab, "Grabbed Release", title+" sent to "+target+".")
 		}(in.Body.Title, clientName)
@@ -189,12 +191,13 @@ func (s *Server) registerDownloaderRoutes() {
 		if _, err := requireAuth(ctx); err != nil {
 			return nil, err
 		}
-		items, err := s.automation.ListEnrichedQueue(ctx)
+		snap, err := s.automation.CheckQueueSnapshot(ctx)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to query download queue", err)
 		}
 		out := &QueueOutput{}
-		out.Body.Items = items
+		out.Body.Items = snap.Items
+		out.Body.Watcher = snap.Watcher
 		return out, nil
 	})
 }

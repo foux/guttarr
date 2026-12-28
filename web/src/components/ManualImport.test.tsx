@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActivityQueueView } from './ActivityQueueView';
 
@@ -223,5 +223,99 @@ describe('ActivityQueueView & ManualImportModal', () => {
         },
       ],
     });
+  });
+
+  it('displays stalled badge & watcher status pill and applies live SSE queue updates silently', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/queue') {
+        return jsonResponse({
+          items: [
+            {
+              id: 'q-stuck',
+              client_id: 'c1',
+              client_name: 'qBittorrent',
+              client_type: 'qbittorrent',
+              title: 'Young.Black.Jack.T01-T05',
+              status: 'stalled',
+              progress_pct: 0,
+              size_bytes: 424_000_000,
+              speed_bytes: 0,
+              category: 'guttarr',
+              import_state: 'stalled',
+              import_detail: 'Stalled (no peers / 0 B/s)',
+            },
+          ],
+          watcher: {
+            state: 'idle',
+            poll_interval_ms: 0,
+            active_count: 0,
+            stalled_count: 1,
+          },
+        });
+      }
+      if (url === '/api/v1/jobs') {
+        return jsonResponse({ jobs: [] });
+      }
+      return jsonResponse({});
+    });
+
+    render(<ActivityQueueView isAdmin />);
+
+    expect(await screen.findByText('Young.Black.Jack.T01-T05')).toBeInTheDocument();
+    expect(screen.getByText('⏸ Stalled')).toBeInTheDocument();
+    expect(screen.getByText('Idle · 1 stalled')).toBeInTheDocument();
+
+    // Live SSE snapshot arrives with an active download -> updates silently without loading spinner.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('guttarr:queue-update', {
+          detail: {
+            items: [
+              {
+                id: 'q-live',
+                client_id: 'c1',
+                client_name: 'qBittorrent',
+                client_type: 'qbittorrent',
+                title: 'Gaston.T23.cbz',
+                status: 'downloading',
+                progress_pct: 64,
+                size_bytes: 128_000_000,
+                speed_bytes: 5_200_000,
+                category: 'guttarr',
+                import_state: 'downloading',
+                import_detail: 'Downloading',
+              },
+              {
+                id: 'q-stuck',
+                client_id: 'c1',
+                client_name: 'qBittorrent',
+                client_type: 'qbittorrent',
+                title: 'Young.Black.Jack.T01-T05',
+                status: 'stalled',
+                progress_pct: 0,
+                size_bytes: 424_000_000,
+                speed_bytes: 0,
+                category: 'guttarr',
+                import_state: 'stalled',
+                import_detail: 'Stalled (no peers / 0 B/s)',
+              },
+            ],
+            watcher: {
+              state: 'active',
+              poll_interval_ms: 4000,
+              active_count: 1,
+              stalled_count: 1,
+            },
+          },
+        }),
+      );
+    });
+
+    expect(screen.getByText('Gaston.T23.cbz')).toBeInTheDocument();
+    expect(screen.getByText('Live (4s)')).toBeInTheDocument();
+    const rows = screen.getAllByRole('row');
+    expect(rows[1].textContent).toContain('Gaston.T23.cbz');
+    expect(rows[2].textContent).toContain('Young.Black.Jack.T01-T05');
   });
 });

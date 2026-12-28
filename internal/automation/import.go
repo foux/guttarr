@@ -23,7 +23,7 @@ import (
 type EnrichedQueueItem struct {
 	downloader.QueueItem
 	LocalPath    string `json:"local_path,omitempty"`
-	ImportState  string `json:"import_state"` // downloading | pending_import | partial | needs_manual_import | imported
+	ImportState  string `json:"import_state"` // downloading | stalled | pending_import | partial | needs_manual_import | imported
 	ImportDetail string `json:"import_detail"`
 	FileCount    int    `json:"file_count"`
 }
@@ -453,11 +453,26 @@ func (s *Service) ListEnrichedQueue(ctx context.Context) ([]EnrichedQueueItem, e
 		}
 
 		if item.Status != "completed" {
-			eq.ImportState = "downloading"
-			if item.Status != "" {
-				eq.ImportDetail = strings.ToUpper(item.Status[:1]) + item.Status[1:]
-			} else {
-				eq.ImportDetail = "Downloading"
+			switch item.Status {
+			case "stalled":
+				eq.ImportState = "stalled"
+				eq.ImportDetail = "Stalled (no peers / 0 B/s)"
+			case "paused":
+				eq.ImportState = "stalled"
+				eq.ImportDetail = "Paused in download client"
+			case "error":
+				eq.ImportState = "stalled"
+				eq.ImportDetail = "Download error"
+			case "queued":
+				eq.ImportState = "downloading"
+				eq.ImportDetail = "Queued"
+			default:
+				eq.ImportState = "downloading"
+				if item.Status != "" {
+					eq.ImportDetail = strings.ToUpper(item.Status[:1]) + item.Status[1:]
+				} else {
+					eq.ImportDetail = "Downloading"
+				}
 			}
 			out = append(out, eq)
 			continue
@@ -557,10 +572,12 @@ func importStatePriority(state string) int {
 		return 2
 	case "pending_import":
 		return 3
-	case "imported":
+	case "stalled":
 		return 4
-	default:
+	case "imported":
 		return 5
+	default:
+		return 6
 	}
 }
 

@@ -13,11 +13,17 @@ class MockEventSource {
   onopen: ((ev: Event) => void) | null = null;
   onmessage: ((ev: MessageEvent) => void) | null = null;
   onerror: ((ev: Event) => void) | null = null;
+  listeners: Record<string, Array<(ev: Event) => void>> = {};
   closed = false;
 
   constructor(url: string) {
     this.url = url;
     MockEventSource.instances.push(this);
+  }
+
+  addEventListener(type: string, cb: (ev: Event) => void) {
+    this.listeners[type] = this.listeners[type] || [];
+    this.listeners[type].push(cb);
   }
 
   close() {
@@ -32,6 +38,13 @@ class MockEventSource {
 
   emitMessage(data: unknown) {
     this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(data) }));
+  }
+
+  emitNamedEvent(type: string, data: unknown) {
+    const ev = new MessageEvent(type, { data: JSON.stringify(data) });
+    for (const cb of this.listeners[type] || []) {
+      cb(ev);
+    }
   }
 
   emitError() {
@@ -133,5 +146,28 @@ describe('JobProgressToast SSE reconnection', () => {
       window.dispatchEvent(new Event('online'));
     });
     expect(MockEventSource.instances).toHaveLength(2);
+  });
+
+  it('dispatches guttarr:queue-update when a named queue SSE frame arrives', () => {
+    render(<JobProgressToast />);
+    const received: unknown[] = [];
+    const onQueue = (ev: Event) => {
+      received.push((ev as CustomEvent).detail);
+    };
+    window.addEventListener('guttarr:queue-update', onQueue);
+
+    const first = MockEventSource.instances[0];
+    act(() => {
+      first.emitNamedEvent('queue', {
+        items: [],
+        watcher: { state: 'active', poll_interval_ms: 4000, active_count: 1, stalled_count: 0 },
+      });
+    });
+
+    window.removeEventListener('guttarr:queue-update', onQueue);
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      watcher: { state: 'active', poll_interval_ms: 4000, active_count: 1 },
+    });
   });
 });
