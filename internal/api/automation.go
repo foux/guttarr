@@ -43,6 +43,38 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 		return res, nil
 	})
 
+	// --- Wanted (Missing Monitored Issues) ---
+	huma.Register(s.api, huma.Operation{
+		OperationID: "list-wanted",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/wanted",
+		Summary:     "List monitored issues missing from disk",
+		Tags:        []string{"Automation"},
+	}, func(ctx context.Context, input *struct {
+		ReleaseFilter string `query:"release_filter" doc:"released | upcoming | all"`
+		RootFolderID  string `query:"root_folder_id"`
+		MediaType     string `query:"media_type"`
+		IssueType     string `query:"issue_type"`
+		Search        string `query:"search"`
+		Sort          string `query:"sort"`
+	}) (*struct{ Body automation.WantedListResult }, error) {
+		if _, err := requireAuth(ctx); err != nil {
+			return nil, err
+		}
+		res, err := s.automation.ListWanted(ctx, automation.WantedFilter{
+			ReleaseFilter: input.ReleaseFilter,
+			RootFolderID:  input.RootFolderID,
+			MediaType:     input.MediaType,
+			IssueType:     input.IssueType,
+			Search:        input.Search,
+			Sort:          input.Sort,
+		})
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		return &struct{ Body automation.WantedListResult }{Body: *res}, nil
+	})
+
 	// --- Scheduled Tasks ---
 	huma.Register(s.api, huma.Operation{
 		OperationID: "list-tasks",

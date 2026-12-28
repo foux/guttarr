@@ -1,5 +1,6 @@
 export type Section =
   | 'library'
+  | 'wanted'
   | 'series-detail'
   | 'add-series'
   | 'import-library'
@@ -22,6 +23,7 @@ export interface AppRoute {
 
 const SECTION_TO_PATH: Record<Exclude<Section, 'series-detail'>, string> = {
   library: '/series',
+  wanted: '/wanted',
   'add-series': '/add-series',
   'import-library': '/import',
   calendar: '/calendar',
@@ -40,6 +42,7 @@ const SECTION_TO_PATH: Record<Exclude<Section, 'series-detail'>, string> = {
 const PATH_TO_SECTION: Record<string, Exclude<Section, 'series-detail'>> = {
   '/': 'library',
   '/series': 'library',
+  '/wanted': 'wanted',
   '/add-series': 'add-series',
   '/import': 'import-library',
   '/calendar': 'calendar',
@@ -57,6 +60,7 @@ const PATH_TO_SECTION: Record<string, Exclude<Section, 'series-detail'>> = {
 
 const SECTION_TITLES: Record<Section, string> = {
   library: 'Library',
+  wanted: 'Wanted',
   'series-detail': 'Series',
   'add-series': 'Add Series',
   'import-library': 'Import Existing',
