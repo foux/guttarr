@@ -635,6 +635,14 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (*RunResponse, error)
 	}, nil
 }
 
+func (s *Service) releaseActiveJob(jobID string) {
+	s.mu.Lock()
+	if s.activeJobID == jobID {
+		s.activeJobID = ""
+	}
+	s.mu.Unlock()
+}
+
 func (s *Service) executeBulkJob(
 	ctx context.Context,
 	cancel context.CancelFunc,
@@ -646,12 +654,15 @@ func (s *Service) executeBulkJob(
 ) {
 	defer func() {
 		cancel()
-		s.mu.Lock()
-		if s.activeJobID == jobID {
-			s.activeJobID = ""
-		}
-		s.mu.Unlock()
+		s.releaseActiveJob(jobID)
 	}()
+
+	finish := func(status, message string, processed, skipped int, errs []string) {
+		// Release the single-job lock BEFORE broadcasting completion so callers reacting to SSE
+		// or polling tracker state can immediately start the next job without racing.
+		s.releaseActiveJob(jobID)
+		s.tracker.FinishWithStats(jobID, status, message, processed, skipped, errs)
+	}
 
 	processed := 0
 	skipped := initialSkipped
@@ -664,8 +675,7 @@ func (s *Service) executeBulkJob(
 
 	for idx, item := range queue {
 		if ctx.Err() != nil {
-			s.tracker.FinishWithStats(
-				jobID,
+			finish(
 				"cancelled",
 				fmt.Sprintf("Cancelled after %d/%d (%d processed, %d skipped)", idx, len(queue), processed, skipped),
 				processed,
@@ -715,8 +725,7 @@ func (s *Service) executeBulkJob(
 
 		if itemErr != nil {
 			if errors.Is(itemErr, context.Canceled) || ctx.Err() != nil {
-				s.tracker.FinishWithStats(
-					jobID,
+				finish(
 					"cancelled",
 					fmt.Sprintf("Cancelled after %d/%d (%d processed, %d skipped)", idx, len(queue), processed, skipped),
 					processed,
@@ -728,8 +737,7 @@ func (s *Service) executeBulkJob(
 			errs = append(errs, fmt.Sprintf("%s: %v", item.Label, itemErr))
 			if errors.Is(itemErr, metadata.ErrRateLimited) {
 				// Stop early on upstream rate limit instead of hammering the provider.
-				s.tracker.FinishWithStats(
-					jobID,
+				finish(
 					"failed",
 					fmt.Sprintf("Stopped: provider rate limited after %d processed (%v)", processed, itemErr),
 					processed,
@@ -755,7 +763,7 @@ func (s *Service) executeBulkJob(
 	if len(errs) > 0 {
 		summary += fmt.Sprintf(", %d error(s)", len(errs))
 	}
-	s.tracker.FinishWithStats(jobID, finalStatus, summary, processed, skipped, errs)
+	finish(finalStatus, summary, processed, skipped, errs)
 }
 
 func (s *Service) syncSeriesFilesQuietly(ctx context.Context, seriesID string) {
