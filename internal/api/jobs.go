@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/foux/guttarr/internal/jobs"
 )
+
+// sseHeartbeatInterval controls how often SSE keep-alive comments are flushed.
+var sseHeartbeatInterval = 25 * time.Second
 
 type JobsListOutput struct {
 	Body struct {
@@ -79,6 +83,10 @@ func (s *Server) registerJobRoutes() {
 		w.Header().Set("Connection", "keep-alive")
 		w.Header().Set("X-Accel-Buffering", "no")
 
+		// Flush an initial SSE comment immediately so reverse proxies (Traefik/Nginx)
+		// establish the stream without buffering even when no jobs are currently active.
+		_, _ = fmt.Fprint(w, ": connected\n\n")
+
 		// Send any currently running jobs immediately on connect.
 		for _, j := range s.jobs.List() {
 			if j.Status == "running" {
@@ -92,10 +100,16 @@ func (s *Server) registerJobRoutes() {
 		ch, unsub := s.jobs.Subscribe()
 		defer unsub()
 
+		ticker := time.NewTicker(sseHeartbeatInterval)
+		defer ticker.Stop()
+
 		for {
 			select {
 			case <-r.Context().Done():
 				return
+			case <-ticker.C:
+				_, _ = fmt.Fprint(w, ": ping\n\n")
+				flusher.Flush()
 			case job, open := <-ch:
 				if !open {
 					return

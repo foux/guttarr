@@ -8,30 +8,113 @@ export function JobProgressToast() {
   useEffect(() => {
     if (typeof EventSource === 'undefined') return;
 
-    const es = new EventSource('/api/v1/jobs/stream');
-    es.onmessage = (ev) => {
-      try {
-        const job = JSON.parse(ev.data) as BackgroundJob;
-        setJobs((prev) => ({ ...prev, [job.id]: job }));
-        window.dispatchEvent(new CustomEvent<BackgroundJob>('guttarr:job-update', { detail: job }));
+    const MIN_RETRY_MS = 2000;
+    const MAX_RETRY_MS = 15000;
+    let disposed = false;
+    let es: EventSource | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryDelayMs = MIN_RETRY_MS;
+    const dismissTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-        if (job.status !== 'running') {
-          setCancellingId((cur) => (cur === job.id ? null : cur));
-          setTimeout(() => {
-            setJobs((prev) => {
-              const next = { ...prev };
-              delete next[job.id];
-              return next;
-            });
-          }, 6000);
-        }
-      } catch {
-        // Ignore malformed SSE frames.
+    const clearRetryTimer = () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
       }
     };
 
+    const scheduleReconnect = () => {
+      if (disposed || retryTimer !== null) return;
+      const delay = retryDelayMs;
+      retryDelayMs = Math.min(MAX_RETRY_MS, retryDelayMs * 2);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        connect();
+      }, delay);
+    };
+
+    const connect = () => {
+      if (disposed) return;
+      if (es) {
+        es.close();
+        es = null;
+      }
+
+      const next = new EventSource('/api/v1/jobs/stream');
+      es = next;
+
+      next.onopen = () => {
+        retryDelayMs = MIN_RETRY_MS;
+      };
+
+      next.onmessage = (ev) => {
+        retryDelayMs = MIN_RETRY_MS;
+        try {
+          const job = JSON.parse(ev.data) as BackgroundJob;
+          setJobs((prev) => ({ ...prev, [job.id]: job }));
+          window.dispatchEvent(new CustomEvent<BackgroundJob>('guttarr:job-update', { detail: job }));
+
+          const prevTimer = dismissTimers.get(job.id);
+          if (prevTimer) {
+            clearTimeout(prevTimer);
+            dismissTimers.delete(job.id);
+          }
+
+          if (job.status !== 'running') {
+            setCancellingId((cur) => (cur === job.id ? null : cur));
+            const t = setTimeout(() => {
+              dismissTimers.delete(job.id);
+              setJobs((prev) => {
+                const updated = { ...prev };
+                delete updated[job.id];
+                return updated;
+              });
+            }, 6000);
+            dismissTimers.set(job.id, t);
+          }
+        } catch {
+          // Ignore malformed SSE frames.
+        }
+      };
+
+      next.onerror = () => {
+        // Browsers permanently close EventSource on 502/503 proxy errors during restarts;
+        // always close and schedule a clean reconnect with exponential backoff.
+        next.close();
+        if (es === next) {
+          es = null;
+        }
+        scheduleReconnect();
+      };
+    };
+
+    const reconnectIfDisconnected = () => {
+      if (disposed) return;
+      if (document.visibilityState === 'hidden') return;
+      if (!es || es.readyState === EventSource.CLOSED) {
+        clearRetryTimer();
+        retryDelayMs = MIN_RETRY_MS;
+        connect();
+      }
+    };
+
+    connect();
+    document.addEventListener('visibilitychange', reconnectIfDisconnected);
+    window.addEventListener('online', reconnectIfDisconnected);
+
     return () => {
-      es.close();
+      disposed = true;
+      clearRetryTimer();
+      for (const t of dismissTimers.values()) {
+        clearTimeout(t);
+      }
+      dismissTimers.clear();
+      document.removeEventListener('visibilitychange', reconnectIfDisconnected);
+      window.removeEventListener('online', reconnectIfDisconnected);
+      if (es) {
+        es.close();
+        es = null;
+      }
     };
   }, []);
 
