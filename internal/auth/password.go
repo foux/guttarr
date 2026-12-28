@@ -18,8 +18,11 @@ const (
 	argonSaltLen     = 16
 	argonKeyLen      = 32
 
-	// MaxPasswordBytes bounds plaintext password length to prevent CPU/memory DoS.
+	// MaxPasswordBytes bounds newly created or rotated plaintext passwords.
 	MaxPasswordBytes = 256
+	// MaxVerifyPasswordBytes bounds password verification input while still permitting pre-existing longer
+	// passwords (257..4096 bytes) to sign in and rotate down to MaxPasswordBytes.
+	MaxVerifyPasswordBytes = 4096
 )
 
 // ErrPasswordTooLong is returned when a password exceeds MaxPasswordBytes.
@@ -59,7 +62,7 @@ func HashPassword(password string) (string, error) {
 
 // VerifyPassword compares a plaintext password against a stored Argon2id hash.
 func VerifyPassword(password, encodedHash string) (bool, error) {
-	if len(password) > MaxPasswordBytes {
+	if len(password) > MaxVerifyPasswordBytes {
 		return false, ErrPasswordTooLong
 	}
 

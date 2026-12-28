@@ -43,13 +43,10 @@ func maxRequestBodyMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) authContextMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		scheme := "http"
-		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-			scheme = "https"
-		}
+		remoteIP, scheme := s.resolveRequestClientAndScheme(r)
 		meta := requestMeta{
 			UserAgent: r.UserAgent(),
-			RemoteIP:  r.RemoteAddr,
+			RemoteIP:  remoteIP,
 			Scheme:    scheme,
 			Host:      r.Host,
 		}
@@ -128,10 +125,7 @@ func (s *Server) redirectURIForRequest(r *http.Request) string {
 	if s.publicURL != "" {
 		return s.publicURL + "/api/v1/auth/oidc/callback"
 	}
-	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		scheme = "https"
-	}
+	_, scheme := s.resolveRequestClientAndScheme(r)
 	return scheme + "://" + r.Host + "/api/v1/auth/oidc/callback"
 }
 

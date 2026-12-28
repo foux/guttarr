@@ -167,8 +167,8 @@ export function App() {
     );
   }
 
-  if (status.needs_setup && !status.oidc_enabled) {
-    return <SetupScreen onAuthenticated={refreshStatus} />;
+  if (status.needs_setup && (!status.oidc_enabled || !status.oidc_auto_register)) {
+    return <SetupScreen oidcError={oidcError} onAuthenticated={refreshStatus} />;
   }
 
   if (!status.authenticated || !status.user) {

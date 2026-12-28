@@ -382,6 +382,12 @@ func (s *Service) findOrProvisionOIDCUser(
 }
 
 func (s *Service) allocateUniqueUsername(ctx context.Context, base, subject string) (string, error) {
+	if runes := []rune(base); len(runes) > 48 {
+		base = strings.TrimSpace(string(runes[:48]))
+	}
+	if base == "" {
+		base = "oidc-admin"
+	}
 	var count int
 	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE LOWER(username) = LOWER(?)", base).Scan(&count); err != nil {
 		return "", fmt.Errorf("check username collision: %w", err)

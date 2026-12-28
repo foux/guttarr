@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/foux/guttarr/internal/auth"
@@ -20,13 +19,14 @@ const (
 
 type AuthStatusOutput struct {
 	Body struct {
-		NeedsSetup      bool       `json:"needs_setup"`
-		Authenticated   bool       `json:"authenticated"`
-		User            *auth.User `json:"user,omitempty"`
-		CurrentSession  string     `json:"current_session_id,omitempty"`
-		OIDCEnabled     bool       `json:"oidc_enabled"`
-		OIDCDisplayName string     `json:"oidc_display_name"`
-		OIDCRedirectURI string     `json:"oidc_redirect_uri"`
+		NeedsSetup       bool       `json:"needs_setup"`
+		Authenticated    bool       `json:"authenticated"`
+		User             *auth.User `json:"user,omitempty"`
+		CurrentSession   string     `json:"current_session_id,omitempty"`
+		OIDCEnabled      bool       `json:"oidc_enabled"`
+		OIDCAutoRegister bool       `json:"oidc_auto_register"`
+		OIDCDisplayName  string     `json:"oidc_display_name"`
+		OIDCRedirectURI  string     `json:"oidc_redirect_uri"`
 	}
 }
 
@@ -39,15 +39,15 @@ type SetupInput struct {
 
 type LoginInput struct {
 	Body struct {
-		Username   string `json:"username" minLength:"1" maxLength:"128"`
-		Password   string `json:"password" minLength:"1" maxLength:"256"`
+		Username   string `json:"username" minLength:"1"`
+		Password   string `json:"password" minLength:"1" maxLength:"4096"`
 		RememberMe bool   `json:"remember_me,omitempty"`
 	}
 }
 
 type ChangePasswordInput struct {
 	Body struct {
-		CurrentPassword string `json:"current_password,omitempty" maxLength:"256"`
+		CurrentPassword string `json:"current_password,omitempty" maxLength:"4096"`
 		NewPassword     string `json:"new_password" minLength:"8" maxLength:"256"`
 	}
 }
@@ -108,13 +108,13 @@ type OIDCConfigOutput struct {
 type UpdateOIDCConfigInput struct {
 	Body struct {
 		Enabled      bool   `json:"enabled"`
-		DisplayName  string `json:"display_name"`
+		DisplayName  string `json:"display_name,omitempty"`
 		IssuerURL    string `json:"issuer_url"`
 		ClientID     string `json:"client_id"`
 		ClientSecret string `json:"client_secret,omitempty"`
-		Scopes       string `json:"scopes"`
-		AdminGroup   string `json:"admin_group"`
-		AutoRegister bool   `json:"auto_register"`
+		Scopes       string `json:"scopes,omitempty"`
+		AdminGroup   string `json:"admin_group,omitempty"`
+		AutoRegister bool   `json:"auto_register,omitempty"`
 	}
 }
 
@@ -156,6 +156,7 @@ func (s *Server) registerAuthRoutes() {
 			out.Body.CurrentSession = sess.ID
 		}
 		out.Body.OIDCEnabled = oidcCfg.Enabled && oidcCfg.IssuerURL != "" && oidcCfg.ClientID != ""
+		out.Body.OIDCAutoRegister = out.Body.OIDCEnabled && oidcCfg.AutoRegister
 		out.Body.OIDCDisplayName = oidcCfg.DisplayName
 		out.Body.OIDCRedirectURI = s.redirectURIForContext(ctx)
 		return out, nil
@@ -507,9 +508,16 @@ func clearEphemeralOIDCCookies(w http.ResponseWriter, secure bool) {
 
 func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	isLinkMode := r.URL.Query().Get("mode") == "link"
-	if isLinkMode && userFromContext(r.Context()) == nil {
-		http.Redirect(w, r, "/?oidc_error="+url.QueryEscape("sign in before linking an OIDC account"), http.StatusFound)
-		return
+	var linkUserID, linkSessionID string
+	if isLinkMode {
+		currUser := userFromContext(r.Context())
+		currSess := sessionFromContext(r.Context())
+		if currUser == nil || currSess == nil {
+			http.Redirect(w, r, "/?oidc_error="+url.QueryEscape("sign in before linking an OIDC account"), http.StatusFound)
+			return
+		}
+		linkUserID = currUser.ID
+		linkSessionID = currSess.ID
 	}
 
 	redirectURI := s.redirectURIForRequest(r)
@@ -523,7 +531,10 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	s.oidcFlows.Record(state, isLinkMode, linkUserID, linkSessionID)
+
+	meta := metaFromContext(r.Context())
+	secure := meta.Scheme == "https"
 	http.SetCookie(w, buildEphemeralOIDCCookie(oidcStateCookieName, state, secure, 300))
 	http.SetCookie(w, buildEphemeralOIDCCookie(oidcVerifierCookieName, verifier, secure, 300))
 	http.SetCookie(w, buildEphemeralOIDCCookie(oidcNonceCookieName, nonce, secure, 300))
@@ -537,12 +548,14 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
-	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
-	isLinkMode := false
-	if lc, err := r.Cookie(oidcLinkCookieName); err == nil && lc.Value == "1" {
-		isLinkMode = true
+	meta := metaFromContext(r.Context())
+	secure := meta.Scheme == "https"
+	cookieLinkMode := false
+	if lc, err := r.Cookie(oidcLinkCookieName); err == nil && lc.Value != "" {
+		cookieLinkMode = true
 	}
 
+	isLinkMode := cookieLinkMode
 	errRedirect := func(msg string) {
 		clearEphemeralOIDCCookies(w, secure)
 		if isLinkMode {
@@ -562,11 +575,18 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	flow, flowOK := s.oidcFlows.Consume(stateCookie.Value)
+	if flowOK && flow.isLink {
+		isLinkMode = true
+	}
+
 	var linkUserID string
 	if isLinkMode {
 		currentUser := userFromContext(r.Context())
-		if currentUser == nil {
-			errRedirect("session expired while linking OIDC account")
+		currentSess := sessionFromContext(r.Context())
+		if !flowOK || !flow.isLink || currentUser == nil || currentSess == nil ||
+			currentUser.ID != flow.userID || currentSess.ID != flow.sessionID {
+			errRedirect("session changed or expired while linking OIDC account")
 			return
 		}
 		linkUserID = currentUser.ID
@@ -590,8 +610,8 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		verifierCookie.Value,
 		nonceCookie.Value,
 		linkUserID,
-		r.UserAgent(),
-		r.RemoteAddr,
+		meta.UserAgent,
+		meta.RemoteIP,
 	)
 	if err != nil {
 		errRedirect(err.Error())

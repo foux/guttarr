@@ -126,7 +126,7 @@ func (s *Service) SetupAdmin(ctx context.Context, username, password string) (*U
 
 // LoginLocal validates local credentials in constant time and creates a new session.
 func (s *Service) LoginLocal(ctx context.Context, username, password, userAgent, ip string, rememberMe bool) (*User, string, error) {
-	if len(password) > MaxPasswordBytes {
+	if len(password) > MaxVerifyPasswordBytes {
 		return nil, "", ErrInvalidCredentials
 	}
 
@@ -160,7 +160,7 @@ func (s *Service) LoginLocal(ctx context.Context, username, password, userAgent,
 		duration = longSessionDuration
 	}
 
-	token, err := s.createSession(ctx, user.ID, "local", userAgent, ip, duration)
+	token, err := s.createLocalSessionMatchingHash(ctx, user.ID, passwordHash, userAgent, ip, duration)
 	if err != nil {
 		return nil, "", err
 	}
@@ -168,7 +168,7 @@ func (s *Service) LoginLocal(ctx context.Context, username, password, userAgent,
 	return &user, token, nil
 }
 
-// ChangePassword sets or rotates a user's local password and revokes all sessions other than keepSessionID.
+// ChangePassword sets or rotates a user's local password and atomically revokes all sessions other than keepSessionID.
 func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, newPassword, keepSessionID string) error {
 	var existingHash string
 	err := s.db.QueryRowContext(ctx, "SELECT password_hash FROM users WHERE id = ?", userID).Scan(&existingHash)
@@ -192,17 +192,34 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 	}
 
 	now := time.Now().UTC()
-	if _, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin password update tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx,
 		"UPDATE users SET password_hash = ?, role = 'admin', updated_at = ? WHERE id = ?",
 		newHash, now, userID,
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("update password: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
 	}
 
 	if keepSessionID != "" {
-		_, _ = s.db.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = ? AND id != ?", userID, keepSessionID)
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = ? AND id != ?", userID, keepSessionID); err != nil {
+			return fmt.Errorf("revoke secondary sessions: %w", err)
+		}
 	} else {
-		_, _ = s.db.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = ?", userID)
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = ?", userID); err != nil {
+			return fmt.Errorf("revoke sessions: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit password update: %w", err)
 	}
 	return nil
 }
@@ -211,6 +228,29 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 func (s *Service) PurgeExpiredSessions(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE expires_at <= ?", time.Now().UTC())
 	return err
+}
+
+func (s *Service) createLocalSessionMatchingHash(ctx context.Context, userID, verifiedHash, userAgent, ip string, duration time.Duration) (string, error) {
+	rawToken, err := randomHex(32)
+	if err != nil {
+		return "", err
+	}
+
+	now := time.Now().UTC()
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO sessions (id, token_hash, user_id, auth_method, user_agent, ip_address, expires_at, created_at)
+		SELECT ?, ?, id, 'local', ?, ?, ?, ?
+		FROM users
+		WHERE id = ? AND password_hash = ?`,
+		uuid.NewString(), sha256Hex(rawToken), userAgent, ip, now.Add(duration), now, userID, verifiedHash,
+	)
+	if err != nil {
+		return "", fmt.Errorf("insert session: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return "", ErrInvalidCredentials
+	}
+	return rawToken, nil
 }
 
 func (s *Service) createSession(ctx context.Context, userID, method, userAgent, ip string, duration time.Duration) (string, error) {

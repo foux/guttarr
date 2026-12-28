@@ -688,6 +688,25 @@ func TestDiscordWebhookURLMaskingAndErrorRedaction(t *testing.T) {
 	assert.Equal(t, "Discord Comics Renamed", updated.Name)
 	assert.Equal(t, srv.URL+"/api/webhooks/987654321/••••••••", updated.URL)
 
+	// Editing the masked URL while leaving the placeholder (e.g. changing host or query) must be rejected.
+	_, err = svc.UpdateChannel(ctx, created.ID, notify.Channel{
+		Name:     "Discord Comics Tampered",
+		Provider: "discord",
+		URL:      "https://evil.example.com/api/webhooks/987654321/••••••••",
+		OnGrab:   true,
+		Enabled:  true,
+	})
+	require.ErrorIs(t, err, notify.ErrValidation)
+
+	// Creating a new channel with a masked placeholder must also be rejected.
+	_, err = svc.CreateChannel(ctx, notify.Channel{
+		Name:     "Placeholder Create",
+		Provider: "webhook",
+		URL:      "https://hooks.example.com/notify?token=••••••••",
+		Enabled:  true,
+	})
+	require.ErrorIs(t, err, notify.ErrValidation)
+
 	// TestChannel still dispatches to the real unmasked Discord webhook path!
 	require.NoError(t, svc.TestChannel(ctx, created.ID))
 	assert.Equal(t, "/api/webhooks/987654321/SuperSecretDiscordWebhookToken_XYZ", hitPath)

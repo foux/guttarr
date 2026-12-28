@@ -28,6 +28,7 @@ export function NotificationsSettingsView({ isAdmin = true }: Props) {
   const [name, setName] = useState('');
   const [provider, setProvider] = useState<'discord' | 'gotify' | 'webhook'>('discord');
   const [url, setUrl] = useState('');
+  const [originalUrl, setOriginalUrl] = useState('');
   const [token, setToken] = useState('');
   const [hasExistingToken, setHasExistingToken] = useState(false);
   const [username, setUsername] = useState('');
@@ -61,6 +62,7 @@ export function NotificationsSettingsView({ isAdmin = true }: Props) {
     setName('');
     setProvider('discord');
     setUrl('');
+    setOriginalUrl('');
     setToken('');
     setHasExistingToken(false);
     setUsername('');
@@ -93,6 +95,7 @@ export function NotificationsSettingsView({ isAdmin = true }: Props) {
     setName(ch.name);
     setProvider(ch.provider);
     setUrl(ch.url);
+    setOriginalUrl(ch.url);
     setToken('');
     setHasExistingToken(ch.has_token);
     setUsername(ch.username || '');
@@ -123,6 +126,13 @@ export function NotificationsSettingsView({ isAdmin = true }: Props) {
       (trimmedUrl && !trimmedUrl.startsWith('http://') && !trimmedUrl.startsWith('https://'))
     ) {
       setError('Webhook / Server URL must start with http:// or https://.');
+      return;
+    }
+    if (
+      trimmedUrl.includes('••••••••') &&
+      (editingId === null || trimmedUrl !== originalUrl.trim())
+    ) {
+      setError('Enter the full webhook URL when modifying a masked URL.');
       return;
     }
     if (

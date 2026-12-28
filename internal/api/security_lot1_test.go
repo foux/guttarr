@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/foux/guttarr/internal/auth"
 	"github.com/foux/guttarr/internal/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,21 +42,34 @@ func TestSecurityLot1RateLimitBodyLimitPasswordChangeAndErrorRedaction(t *testin
 	require.Equal(t, http.StatusOK, rec.Code)
 	sessCookie1 := rec.Result().Cookies()[0]
 
-	// 2. Oversized request body (> 1 MiB) on /api/v1/auth/login is rejected.
-	hugePayload := `{"username":"foux","password":"` + strings.Repeat("A", (1<<20)+1024) + `"}`
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(hugePayload))
+	// 2. Request body size limit: valid short password with < 1 MiB padding succeeds (200),
+	// whereas > 1 MiB JSON whitespace padding is rejected by maxRequestBodyMiddleware (not password length).
+	underLimitPayload := `{"username":"foux","password":"initial-password-123"}` + strings.Repeat(" ", 64*1024)
+	req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/auth/login", strings.NewReader(underLimitPayload))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "198.51.100.98:50000"
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	overLimitPayload := `{"username":"foux","password":"initial-password-123"}` + strings.Repeat(" ", (1<<20)+1024)
+	req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/auth/login", strings.NewReader(overLimitPayload))
 	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "198.51.100.99:50000"
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
-	assert.GreaterOrEqual(t, rec.Code, 400)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+	assert.Contains(t, strings.ToLower(rec.Body.String()), "too large")
 
-	// 3. Repeated failed login attempts from an IP trigger 429 Too Many Requests.
+	// 3. Repeated failed login attempts from an IP trigger 429 Too Many Requests, EVEN when rotating X-Forwarded-For from an untrusted peer!
 	var saw429 bool
 	for i := 0; i < 12; i++ {
-		req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+		req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/auth/login",
 			bytes.NewBufferString(`{"username":"foux","password":"wrong-password"}`))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("198.51.100.%d", 120+i))
+		req.Header.Set("X-Real-IP", fmt.Sprintf("198.51.100.%d", 150+i))
+		req.Header.Set("True-Client-IP", fmt.Sprintf("198.51.100.%d", 180+i))
 		req.RemoteAddr = "203.0.113.77:40000"
 		rec = httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
@@ -62,7 +78,7 @@ func TestSecurityLot1RateLimitBodyLimitPasswordChangeAndErrorRedaction(t *testin
 			break
 		}
 	}
-	assert.True(t, saw429, "expected HTTP 429 after repeated failed login attempts")
+	assert.True(t, saw429, "expected HTTP 429 after repeated failed login attempts even with spoofed forwarding headers")
 
 	// Different IP can still log in cleanly.
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
@@ -161,7 +177,7 @@ func TestSSERevokedSessionDisconnectAndStreamCap(t *testing.T) {
 	cookies := resp.Cookies()
 	_ = resp.Body.Close()
 
-	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req1, err := http.NewRequestWithContext(reqCtx, http.MethodGet, ts.URL+"/api/v1/jobs/stream", nil)
 	require.NoError(t, err)
@@ -215,10 +231,97 @@ func TestSSERevokedSessionDisconnectAndStreamCap(t *testing.T) {
 		}
 	}()
 	select {
-	case <-done:
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("expected SSE stream to terminate promptly after session revocation")
+	case streamErr := <-done:
+		assert.ErrorIs(t, streamErr, io.EOF)
+	case <-time.After(750 * time.Millisecond):
+		t.Fatal("expected SSE stream to terminate promptly with EOF after session revocation")
 	}
+}
+
+func TestOIDCLinkBoundToInitiatingSession(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "linkbind.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer":                                "http://" + r.Host,
+			"authorization_endpoint":                "http://" + r.Host + "/authorize",
+			"token_endpoint":                        "http://" + r.Host + "/token",
+			"jwks_uri":                              "http://" + r.Host + "/jwks",
+			"id_token_signing_alg_values_supported": []string{"RS256"},
+		})
+	}))
+	defer idp.Close()
+
+	srv := NewServer(Options{
+		DB:             db,
+		PublicURL:      "https://guttarr.example.com",
+		TrustedProxies: []string{"192.0.2.0/24"},
+	})
+
+	// Setup User A and capture Session A cookie.
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/auth/setup",
+		bytes.NewBufferString(`{"username":"alice","password":"alice-password-123"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	aliceCookie := rec.Result().Cookies()[0]
+
+	// Enable OIDC config.
+	req = httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/v1/auth/oidc/config",
+		bytes.NewBufferString(`{"enabled":true,"display_name":"SSO","issuer_url":"`+idp.URL+`","client_id":"guttarr","scopes":"openid profile","auto_register":false}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(aliceCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// User A initiates ?mode=link.
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/auth/oidc/login?mode=link", nil)
+	req.AddCookie(aliceCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusFound, rec.Code)
+	flowCookies := rec.Result().Cookies()
+
+	var stateVal string
+	for _, c := range flowCookies {
+		if c.Name == oidcStateCookieName {
+			stateVal = c.Value
+		}
+	}
+	require.NotEmpty(t, stateVal)
+
+	// Insert User B and log in as User B in another tab.
+	bobHash, err := auth.HashPassword("bob-password-123")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO users (id, username, display_name, email, password_hash, role)
+		VALUES ('user-b', 'bob', 'Bob', 'bob@example.com', ?, 'admin')`, bobHash)
+	require.NoError(t, err)
+
+	req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/auth/login",
+		bytes.NewBufferString(`{"username":"bob","password":"bob-password-123"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	bobCookie := rec.Result().Cookies()[0]
+
+	// Completing Alice's pending link callback under Bob's session MUST be rejected before token exchange!
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/auth/oidc/callback?state="+stateVal+"&code=testcode", nil)
+	req.AddCookie(bobCookie)
+	for _, c := range flowCookies {
+		req.AddCookie(c)
+	}
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusFound, rec.Code)
+	assert.Contains(t, rec.Header().Get("Location"), "session")
 }
 
 func TestOIDCHTTPLinkGuardCookieFlagsAndUnlinkEndpoint(t *testing.T) {

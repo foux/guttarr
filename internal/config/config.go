@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,11 +10,12 @@ import (
 
 // Config holds the runtime configuration for Guttarr.
 type Config struct {
-	Addr        string
-	DataDir     string
-	LogLevel    string
-	PublicURL   string
-	BrowseRoots []string
+	Addr           string
+	DataDir        string
+	LogLevel       string
+	PublicURL      string
+	BrowseRoots    []string
+	TrustedProxies []string
 }
 
 // Load reads configuration from environment variables with sensible defaults.
@@ -45,6 +47,28 @@ func Load() (Config, error) {
 			roots = append(roots, filepath.Clean(trimmed))
 		}
 		cfg.BrowseRoots = roots
+	}
+
+	if rawProxies := strings.TrimSpace(os.Getenv("GUTTARR_TRUSTED_PROXIES")); rawProxies != "" {
+		parts := strings.Split(rawProxies, ",")
+		proxies := make([]string, 0, len(parts))
+		for _, p := range parts {
+			trimmed := strings.TrimSpace(p)
+			if trimmed == "" {
+				continue
+			}
+			if strings.Contains(trimmed, "/") {
+				if _, err := netip.ParsePrefix(trimmed); err != nil {
+					return Config{}, fmt.Errorf("invalid trusted proxy CIDR %q: %w", trimmed, err)
+				}
+			} else {
+				if _, err := netip.ParseAddr(trimmed); err != nil {
+					return Config{}, fmt.Errorf("invalid trusted proxy IP %q: %w", trimmed, err)
+				}
+			}
+			proxies = append(proxies, trimmed)
+		}
+		cfg.TrustedProxies = proxies
 	}
 
 	return cfg, nil

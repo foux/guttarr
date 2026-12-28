@@ -47,6 +47,9 @@ const DefaultDiscordAvatarURL = "https://raw.githubusercontent.com/foux/guttarr/
 
 const maxCoverDownloadBytes = 5 * 1024 * 1024 // 5 MiB
 
+// ErrValidation indicates an invalid notification channel configuration.
+var ErrValidation = errors.New("validation error")
+
 // Channel represents a configured notification target.
 type Channel struct {
 	ID         string    `json:"id"`
@@ -278,6 +281,9 @@ func (s *Service) ListChannels(ctx context.Context) ([]Channel, error) {
 
 // CreateChannel stores a new notification channel.
 func (s *Service) CreateChannel(ctx context.Context, in Channel) (*Channel, error) {
+	if strings.Contains(in.URL, redact.MaskedPlaceholder) {
+		return nil, fmt.Errorf("%w: webhook url contains masked secret placeholder; enter the full url", ErrValidation)
+	}
 	if err := validateAndNormalizeChannel(&in); err != nil {
 		return nil, err
 	}
@@ -315,8 +321,11 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, in Channel) (*Ch
 		return nil, err
 	}
 
-	if strings.TrimSpace(in.URL) == "" || redact.IsUnchangedMaskedURL(existingProvider, existingURL, in.URL) {
+	preserveURL := strings.TrimSpace(in.URL) == "" || redact.IsUnchangedMaskedURL(existingProvider, existingURL, in.URL)
+	if preserveURL {
 		in.URL = existingURL
+	} else if strings.Contains(in.URL, redact.MaskedPlaceholder) {
+		return nil, fmt.Errorf("%w: webhook url contains masked secret placeholder; enter the full url when modifying it", ErrValidation)
 	}
 
 	if err := validateAndNormalizeChannel(&in); err != nil {
@@ -325,12 +334,14 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, in Channel) (*Ch
 
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE notification_channels
-		SET name = ?, provider = ?, url = ?,
+		SET name = ?, provider = ?,
+		    url = CASE WHEN ? = 1 THEN url ELSE ? END,
 		    token = CASE WHEN ? = '' THEN token ELSE ? END,
 		    username = ?, avatar_url = ?, cover_style = ?,
 		    on_grab = ?, on_import = ?, on_new_issue = ?, on_error = ?, enabled = ?
 		WHERE id = ?`,
-		in.Name, in.Provider, in.URL,
+		in.Name, in.Provider,
+		boolToInt(preserveURL), in.URL,
 		in.Token, in.Token,
 		in.Username, in.AvatarURL, in.CoverStyle,
 		boolToInt(in.OnGrab), boolToInt(in.OnImport), boolToInt(in.OnNewIssue), boolToInt(in.OnError), boolToInt(in.Enabled),
@@ -343,16 +354,17 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, in Channel) (*Ch
 		return nil, sql.ErrNoRows
 	}
 
-	var storedToken string
+	var storedProvider, storedURL, storedToken string
 	var createdAt time.Time
 	if err := s.db.QueryRowContext(ctx,
-		"SELECT token, created_at FROM notification_channels WHERE id = ?", id,
-	).Scan(&storedToken, &createdAt); err != nil {
+		"SELECT provider, url, token, created_at FROM notification_channels WHERE id = ?", id,
+	).Scan(&storedProvider, &storedURL, &storedToken, &createdAt); err != nil {
 		return nil, err
 	}
 
-	maskedUpdatedURL, hasUpdatedURLSecret := redact.MaskWebhookURL(in.Provider, in.URL)
+	maskedUpdatedURL, hasUpdatedURLSecret := redact.MaskWebhookURL(storedProvider, storedURL)
 	in.ID = id
+	in.Provider = storedProvider
 	in.URL = maskedUpdatedURL
 	in.CreatedAt = createdAt
 	in.HasToken = storedToken != "" || hasUpdatedURLSecret

@@ -33,14 +33,21 @@ func TestHashPasswordUniqueSalts(t *testing.T) {
 }
 
 func TestPasswordMaxLengthAndConcurrencySemaphore(t *testing.T) {
-	oversized := strings.Repeat("a", auth.MaxPasswordBytes+1)
-	_, err := auth.HashPassword(oversized)
+	oversizedNew := strings.Repeat("a", auth.MaxPasswordBytes+1)
+	_, err := auth.HashPassword(oversizedNew)
 	require.ErrorIs(t, err, auth.ErrPasswordTooLong)
 
 	validHash, err := auth.HashPassword("valid-password-123")
 	require.NoError(t, err)
 
-	ok, err := auth.VerifyPassword(oversized, validHash)
+	// Legacy passwords between 257 and MaxVerifyPasswordBytes can still be verified for upgrade recovery,
+	// while inputs above MaxVerifyPasswordBytes are rejected.
+	ok, err := auth.VerifyPassword(oversizedNew, validHash)
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	oversizedVerify := strings.Repeat("a", auth.MaxVerifyPasswordBytes+1)
+	ok, err = auth.VerifyPassword(oversizedVerify, validHash)
 	require.ErrorIs(t, err, auth.ErrPasswordTooLong)
 	assert.False(t, ok)
 

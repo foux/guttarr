@@ -7,6 +7,7 @@ interface AuthSettingsViewProps {
 
 export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
 
   const [oidc, setOIDC] = useState<OIDCConfig | null>(null);
   const [clientSecret, setClientSecret] = useState('');
@@ -31,22 +32,38 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [currentSessionID, setCurrentSessionID] = useState<string | undefined>();
 
-  const loadAll = useCallback(async () => {
-    const [statusRes, sessRes, keysRes, oidcRes] = await Promise.all([
-      api.getAuthStatus().catch(() => null),
+  const refreshAccountAndSessions = useCallback(async () => {
+    const [statusResult, sessRes] = await Promise.allSettled([
+      api.getAuthStatus(),
       api.listSessions(),
+    ]);
+    if (statusResult.status === 'fulfilled' && statusResult.value.user) {
+      setCurrentUser(statusResult.value.user);
+      setStatusError(null);
+    } else {
+      setCurrentUser(null);
+      setStatusError(
+        statusResult.status === 'rejected' && statusResult.reason instanceof Error
+          ? statusResult.reason.message
+          : 'Failed to load current account status.',
+      );
+    }
+    if (sessRes.status === 'fulfilled') {
+      setSessions(sessRes.value.sessions);
+      setCurrentSessionID(sessRes.value.current_session_id);
+    }
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    const [, keysRes, oidcRes] = await Promise.all([
+      refreshAccountAndSessions(),
       api.listAPIKeys(),
       api.getOIDCConfig(),
     ]);
-    if (statusRes?.user) {
-      setCurrentUser(statusRes.user);
-    }
-    setSessions(sessRes.sessions);
-    setCurrentSessionID(sessRes.current_session_id);
     setKeys(keysRes.keys);
     setOIDC(oidcRes.config);
     setRedirectURI(oidcRes.redirect_uri);
-  }, []);
+  }, [refreshAccountAndSessions]);
 
   useEffect(() => {
     void loadAll();
@@ -94,7 +111,7 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
     try {
       await api.unlinkOIDC();
       setOIDCMessage('OIDC identity unlinked from your account.');
-      await loadAll();
+      await refreshAccountAndSessions();
     } catch (err) {
       setOIDCError(err instanceof Error ? err.message : 'Failed to unlink OIDC identity');
     }
@@ -118,7 +135,7 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
       setNewPassword('');
       setConfirmPassword('');
       setPwdMessage('Password updated. All other active sessions have been signed out.');
-      await loadAll();
+      await refreshAccountAndSessions();
     } catch (err) {
       setPwdError(err instanceof Error ? err.message : 'Failed to update password');
     }
@@ -158,6 +175,22 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
           active sessions.
         </p>
       </div>
+
+      {statusError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300"
+        >
+          <span>Account status unavailable: {statusError}</span>
+          <button
+            type="button"
+            onClick={() => void refreshAccountAndSessions()}
+            className="cursor-pointer rounded-lg border border-red-400/40 px-3 py-1 font-medium text-red-200 hover:bg-red-500/20"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {oidc && (
         <form
@@ -340,77 +373,79 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
       )}
 
       {/* Local Password */}
-      <form
-        onSubmit={handleChangePassword}
-        className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5"
-      >
-        <div>
-          <h2 className="text-sm font-semibold text-white">Local Password</h2>
-          <p className="text-xs text-zinc-400">
-            {hasPassword
-              ? 'Rotate your local password. Updating your password revokes all other active sessions.'
-              : 'Set a local fallback password for this OIDC-created account.'}
-          </p>
-        </div>
+      {currentUser && (
+        <form
+          onSubmit={handleChangePassword}
+          className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5"
+        >
+          <div>
+            <h2 className="text-sm font-semibold text-white">Local Password</h2>
+            <p className="text-xs text-zinc-400">
+              {hasPassword
+                ? 'Rotate your local password. Updating your password revokes all other active sessions.'
+                : 'Set a local fallback password for this OIDC-created account.'}
+            </p>
+          </div>
 
-        <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
-          {hasPassword && (
+          <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
+            {hasPassword && (
+              <label className="space-y-1 text-zinc-400">
+                <span className="font-medium">Current Password</span>
+                <input
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                />
+              </label>
+            )}
             <label className="space-y-1 text-zinc-400">
-              <span className="font-medium">Current Password</span>
+              <span className="font-medium">New Password</span>
               <input
                 type="password"
                 required
-                autoComplete="current-password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
+                minLength={8}
+                maxLength={256}
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
               />
             </label>
+            <label className="space-y-1 text-zinc-400">
+              <span className="font-medium">Confirm New Password</span>
+              <input
+                type="password"
+                required
+                minLength={8}
+                maxLength={256}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+              />
+            </label>
+          </div>
+
+          {pwdMessage && <p className="text-xs font-medium text-emerald-400">{pwdMessage}</p>}
+          {pwdError && (
+            <p role="alert" className="text-xs font-medium text-red-400">
+              {pwdError}
+            </p>
           )}
-          <label className="space-y-1 text-zinc-400">
-            <span className="font-medium">New Password</span>
-            <input
-              type="password"
-              required
-              minLength={8}
-              maxLength={256}
-              autoComplete="new-password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-            />
-          </label>
-          <label className="space-y-1 text-zinc-400">
-            <span className="font-medium">Confirm New Password</span>
-            <input
-              type="password"
-              required
-              minLength={8}
-              maxLength={256}
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-            />
-          </label>
-        </div>
 
-        {pwdMessage && <p className="text-xs font-medium text-emerald-400">{pwdMessage}</p>}
-        {pwdError && (
-          <p role="alert" className="text-xs font-medium text-red-400">
-            {pwdError}
-          </p>
-        )}
-
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            className="cursor-pointer rounded-lg bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-100 hover:bg-zinc-700"
-          >
-            Update Password
-          </button>
-        </div>
-      </form>
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              className="cursor-pointer rounded-lg bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-100 hover:bg-zinc-700"
+            >
+              Update Password
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* API Keys */}
       <div className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">

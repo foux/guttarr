@@ -52,6 +52,26 @@ func TestRedactStringAndError(t *testing.T) {
 			in:     `Post "http://nzbadmin:NZB_PASS_SECRET@nzbget:6789/jsonrpc": connection reset`,
 			secret: "NZB_PASS_SECRET",
 		},
+		{
+			name:   "userinfo password containing @ symbol",
+			in:     `Post "https://user:PREFIX@SECRET_AT_SUFFIX@hooks.example.com/notify": connection reset`,
+			secret: "SECRET_AT_SUFFIX",
+		},
+		{
+			name:   "percent-encoded query parameter name",
+			in:     `Post "https://hooks.example.com/notify?%74oken=ENC_NAME_SECRET_123": EOF`,
+			secret: "ENC_NAME_SECRET_123",
+		},
+		{
+			name:   "query value containing apostrophe",
+			in:     `Post "https://hooks.example.com/notify?token=prefix'APOS_SECRET_SUFFIX&c=1": EOF`,
+			secret: "APOS_SECRET_SUFFIX",
+		},
+		{
+			name:   "sabnzbd nested url-encoded downloadURL with inner apikey",
+			in:     `Get "http://sabnzbd:8080/api?mode=addurl&output=json&apikey=OUTER_SAB_KEY&name=` + url.QueryEscape("https://indexer.example.com/getnzb?id=42&apikey=INNER_NZB_SECRET") + `&cat=comics": dial tcp: connection refused`,
+			secret: "INNER_NZB_SECRET",
+		},
 	}
 
 	for _, tc := range cases {
@@ -84,4 +104,21 @@ func TestMaskWebhookURL(t *testing.T) {
 	assert.NotContains(t, maskedQuery, "MyQuerySecret123")
 	assert.Contains(t, maskedQuery, "channel=comics")
 	assert.True(t, redact.IsUnchangedMaskedURL("webhook", queryHook, maskedQuery))
+
+	// Percent-encoded secret param name, apostrophes in query value, and @ inside userinfo password.
+	encNameHook := "https://hooks.example.com/notify?%74oken=EncodedNameSecret"
+	maskedEnc, hasEnc := redact.MaskWebhookURL("webhook", encNameHook)
+	assert.True(t, hasEnc)
+	assert.NotContains(t, maskedEnc, "EncodedNameSecret")
+
+	aposHook := "https://hooks.example.com/notify?token=prefix'AposSuffixSecret"
+	maskedApos, hasApos := redact.MaskWebhookURL("webhook", aposHook)
+	assert.True(t, hasApos)
+	assert.NotContains(t, maskedApos, "AposSuffixSecret")
+
+	atPassHook := "https://user:part1@AtPassSuffix@hooks.example.com/notify"
+	maskedAtPass, hasAtPass := redact.MaskWebhookURL("webhook", atPassHook)
+	assert.True(t, hasAtPass)
+	assert.NotContains(t, maskedAtPass, "AtPassSuffix")
+	assert.Contains(t, maskedAtPass, "@hooks.example.com/notify")
 }

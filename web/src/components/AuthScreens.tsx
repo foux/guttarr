@@ -8,11 +8,14 @@ interface AuthScreenProps {
   onAuthenticated: () => Promise<void>;
 }
 
-export function SetupScreen({ onAuthenticated }: Pick<AuthScreenProps, 'onAuthenticated'>) {
+export function SetupScreen({
+  oidcError,
+  onAuthenticated,
+}: Pick<AuthScreenProps, 'oidcError' | 'onAuthenticated'>) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(oidcError ?? null);
   const [submitting, setSubmitting] = useState(false);
 
   async function handleSubmit(e: FormEvent) {

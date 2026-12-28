@@ -29,6 +29,28 @@ describe('App Phase 1 & 2', () => {
     });
   });
 
+  it('keeps first-run admin setup reachable when OIDC is enabled with auto_register=false', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          needs_setup: true,
+          authenticated: false,
+          oidc_enabled: true,
+          oidc_auto_register: false,
+          oidc_display_name: 'Authentik',
+          oidc_redirect_uri: 'https://guttarr.example.com/api/v1/auth/oidc/callback',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Create Admin Account' })).toBeInTheDocument();
+    });
+  });
+
   it('renders login screen with OIDC button when OIDC is enabled', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(

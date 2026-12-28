@@ -15,6 +15,7 @@ export interface AuthStatus {
   user?: User;
   current_session_id?: string;
   oidc_enabled: boolean;
+  oidc_auto_register?: boolean;
   oidc_display_name: string;
   oidc_redirect_uri: string;
 }
