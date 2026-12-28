@@ -25,3 +25,7 @@ coverage.txt
 .idea/
 .vscode/
 *.swp
+
+# Local-only agent rules (private environment / workflow details)
+GEMINI.md
+.agents/
