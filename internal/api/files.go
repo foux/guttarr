@@ -76,6 +76,9 @@ func (s *Server) registerFileRoutes() {
 			AutoSyncComicInfo:    in.Body.AutoSyncComicInfo,
 			EmbedComicInfoPages:  in.Body.EmbedComicInfoPages,
 		})
+		if errors.Is(err, files.ErrValidation) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to update file settings", err)
 		}

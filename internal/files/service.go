@@ -13,7 +13,10 @@ import (
 	"github.com/foux/guttarr/internal/jobs"
 )
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound   = errors.New("not found")
+	ErrValidation = errors.New("validation error")
+)
 
 // FileManagementSettings holds global naming, hardlink, conversion, and tagging preferences.
 type FileManagementSettings struct {
@@ -98,6 +101,12 @@ func (s *Service) UpdateSettings(ctx context.Context, cfg FileManagementSettings
 	}
 	if strings.TrimSpace(cfg.FileNamingTemplate) == "" {
 		cfg.FileNamingTemplate = "{Series Title} - T{Issue:00} - {Issue Title} ({Year}).{Ext}"
+	}
+	if err := ValidateFolderTemplate(cfg.SeriesFolderTemplate); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	if err := ValidateFileTemplate(cfg.FileNamingTemplate); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 	switch cfg.AutoConvertMode {
 	case "none", "cbr_to_cbz", "cbr_pdf_to_cbz":
@@ -318,6 +327,20 @@ func (s *Service) ApplyRename(ctx context.Context, seriesID string) (*BatchOpRes
 		}
 		oldAbs := filepath.Join(seriesDir, filepath.FromSlash(p.CurrentPath))
 		newAbs := filepath.Join(seriesDir, filepath.FromSlash(p.NewPath))
+		if !IsPathWithinDir(seriesDir, oldAbs) || !IsPathWithinDir(seriesDir, newAbs) {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: target path escapes series directory", p.CurrentPath))
+			continue
+		}
+		if filepath.Clean(oldAbs) != filepath.Clean(newAbs) {
+			if _, statErr := os.Lstat(newAbs); statErr == nil {
+				res.Errors = append(res.Errors, fmt.Sprintf("%s: target file already exists (%s)", p.CurrentPath, p.NewPath))
+				continue
+			}
+		}
+		if err := os.MkdirAll(filepath.Dir(newAbs), 0o750); err != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", p.CurrentPath, err))
+			continue
+		}
 		if err := os.Rename(oldAbs, newAbs); err != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", p.CurrentPath, err))
 			continue
@@ -671,6 +694,9 @@ func (s *Service) RenameSeriesFolder(ctx context.Context, seriesID string) (bool
 	}
 	oldAbs := filepath.Join(sc.rootFolderPath, prev.CurrentFolder)
 	newAbs := filepath.Join(sc.rootFolderPath, prev.TargetFolder)
+	if !IsPathWithinDir(sc.rootFolderPath, oldAbs) || !IsPathWithinDir(sc.rootFolderPath, newAbs) {
+		return false, fmt.Errorf("%w: target series folder escapes root folder", ErrValidation)
+	}
 
 	if _, statErr := os.Stat(oldAbs); statErr == nil {
 		if err := os.Rename(oldAbs, newAbs); err != nil {

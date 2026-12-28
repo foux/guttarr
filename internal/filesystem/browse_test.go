@@ -193,3 +193,26 @@ func TestBrowserValidatePathEnforcesAllowedRoots(t *testing.T) {
 	_, err = browser.ValidatePath("relative/path")
 	assert.ErrorIs(t, err, filesystem.ErrInvalidPath)
 }
+
+func TestBrowserValidateConfiguredPathAllowsFutureSubdirsButBlocksEscape(t *testing.T) {
+	allowed, outside := setupTestTree(t)
+	browser := filesystem.NewBrowser([]string{allowed})
+
+	// Non-existent subdirectory inside allowed root is permitted for root folder / mapping configuration.
+	futureDir := filepath.Join(allowed, "NewLibrary", "Sub")
+	p, err := browser.ValidateConfiguredPath(futureDir)
+	require.NoError(t, err)
+	assert.Equal(t, futureDir, p)
+
+	// Non-existent path outside allowed root is forbidden.
+	_, err = browser.ValidateConfiguredPath(filepath.Join(outside, "Future"))
+	assert.ErrorIs(t, err, filesystem.ErrForbidden)
+
+	// Path traversing through a symlink ancestor pointing outside allowed root is forbidden.
+	_, err = browser.ValidateConfiguredPath(filepath.Join(allowed, "LinkOutside", "Future"))
+	assert.ErrorIs(t, err, filesystem.ErrForbidden)
+
+	// Traversal segments are invalid.
+	_, err = browser.ValidateConfiguredPath(allowed + "/BDs/../outside")
+	assert.ErrorIs(t, err, filesystem.ErrInvalidPath)
+}

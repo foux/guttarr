@@ -1,11 +1,63 @@
 package files
 
 import (
+	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 )
+
+// ValidateFolderTemplate rejects path traversal, null bytes, absolute paths, and path separators
+// in a series_folder_template so rendered folder names remain a single child directory inside a root folder.
+func ValidateFolderTemplate(tpl string) error {
+	trimmed := strings.TrimSpace(tpl)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return errors.New("series folder template must not contain null bytes")
+	}
+	if strings.ContainsAny(trimmed, `/\`) {
+		return errors.New("series folder template must not contain path separators")
+	}
+	if trimmed == "." || trimmed == ".." || strings.Contains(trimmed, "..") {
+		return errors.New("series folder template must not contain path traversal segments")
+	}
+	return nil
+}
+
+// ValidateFileTemplate rejects path traversal, null bytes, and absolute paths in a file naming template.
+func ValidateFileTemplate(tpl string) error {
+	trimmed := strings.TrimSpace(tpl)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return errors.New("file naming template must not contain null bytes")
+	}
+	if filepath.IsAbs(trimmed) || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, `\`) {
+		return errors.New("file naming template must be a relative path")
+	}
+	for _, seg := range strings.FieldsFunc(trimmed, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return errors.New("file naming template must not contain '..' traversal segments")
+		}
+	}
+	return nil
+}
+
+// IsPathWithinDir reports whether targetPath resolves lexically inside baseDir (strictly below baseDir).
+func IsPathWithinDir(baseDir, targetPath string) bool {
+	cleanBase := filepath.Clean(baseDir)
+	cleanTarget := filepath.Clean(targetPath)
+	rel, err := filepath.Rel(cleanBase, cleanTarget)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
 
 // SeriesNamingInfo holds metadata tokens used in folder and file templates.
 type SeriesNamingInfo struct {

@@ -414,23 +414,50 @@ func (s *Service) DeleteMapping(ctx context.Context, id string) error {
 	return nil
 }
 
-// ResolveLocalPath translates a download client's reported path using the longest matching prefix.
+// ResolveDownloadPath resolves a download client's reported save_path into a local path using stored mappings.
+func (s *Service) ResolveDownloadPath(ctx context.Context, clientID, remotePath string) string {
+	mappings, _ := s.ListMappings(ctx)
+	return ResolveLocalPath(mappings, clientID, remotePath)
+}
+
+// ResolveLocalPath translates a download client's reported path using the longest matching prefix,
+// normalizing traversal segments and ensuring mapped paths stay confined under the mapping's LocalPath.
 func ResolveLocalPath(mappings []RemotePathMapping, clientID, remotePath string) string {
+	normalizedRemote := filepath.Clean(strings.ReplaceAll(strings.TrimSpace(remotePath), "\\", "/"))
+	if normalizedRemote == "" || normalizedRemote == "." {
+		return ""
+	}
 	bestLen := 0
-	bestLocal := remotePath
+	matched := false
+	bestLocal := normalizedRemote
 	for _, m := range mappings {
 		if m.ClientID != clientID {
 			continue
 		}
-		prefix := strings.TrimRight(m.RemotePath, "/")
-		if prefix == "" {
+		prefix := filepath.Clean(strings.ReplaceAll(strings.TrimSpace(m.RemotePath), "\\", "/"))
+		localBase := filepath.Clean(strings.TrimSpace(m.LocalPath))
+		if prefix == "" || prefix == "." || localBase == "" || localBase == "." {
 			continue
 		}
-		if remotePath == prefix || strings.HasPrefix(remotePath, prefix+"/") {
+		if normalizedRemote == prefix || strings.HasPrefix(normalizedRemote, prefix+"/") {
 			if len(prefix) > bestLen {
 				bestLen = len(prefix)
-				rel := strings.TrimPrefix(remotePath, prefix)
-				bestLocal = strings.TrimRight(m.LocalPath, "/") + rel
+				rel := strings.TrimPrefix(normalizedRemote, prefix)
+				cand := filepath.Join(localBase, filepath.FromSlash(rel))
+				relCheck, err := filepath.Rel(localBase, cand)
+				if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+					return ""
+				}
+				bestLocal = cand
+				matched = true
+			}
+		}
+	}
+	if !matched {
+		// Reject raw unmapped traversal attempts that escape via explicit ".." segments.
+		for _, seg := range strings.FieldsFunc(remotePath, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if seg == ".." {
+				return ""
 			}
 		}
 	}
@@ -522,6 +549,9 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 		targetExt,
 	)
 	dstPath := filepath.Join(seriesPath, filename)
+	if !files.IsPathWithinDir(seriesPath, dstPath) {
+		return fmt.Errorf("rendered destination path escapes series directory")
+	}
 
 	var isHardlink bool
 	if needConvert {
@@ -735,19 +765,22 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 }
 
 func collectComicFiles(root string) []string {
-	st, err := os.Stat(root)
-	if err != nil {
+	if strings.TrimSpace(root) == "" {
+		return nil
+	}
+	st, err := os.Lstat(root)
+	if err != nil || st.Mode()&os.ModeSymlink != 0 {
 		return nil
 	}
 	if !st.IsDir() {
-		if isComicExt(root) {
+		if st.Mode().IsRegular() && isComicExt(root) {
 			return []string{root}
 		}
 		return nil
 	}
 	var out []string
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || !d.Type().IsRegular() {
 			return nil
 		}
 		if isComicExt(path) {

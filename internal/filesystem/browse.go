@@ -58,6 +58,68 @@ func NewBrowser(allowedRoots []string) *Browser {
 	return &Browser{allowedRoots: normalized}
 }
 
+// HasAllowedRoots reports whether browse-root confinement is active.
+func (b *Browser) HasAllowedRoots() bool {
+	return len(b.allowedRoots) > 0
+}
+
+// ValidateConfiguredPath validates a configured directory path (e.g. root folder or remote path mapping local_path).
+// Unlike ValidatePath, the leaf directory does not need to exist yet; however, the deepest existing ancestor
+// is resolved through symlinks and must remain strictly inside configured allowedRoots (when set).
+func (b *Browser) ValidateConfiguredPath(rawPath string) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: path is required", ErrInvalidPath)
+	}
+	if err := validateRawPath(trimmed); err != nil {
+		return "", err
+	}
+
+	cleanPath := filepath.Clean(trimmed)
+	if len(b.allowedRoots) == 0 {
+		return cleanPath, nil
+	}
+
+	resolved, err := resolveWithExistingAncestor(cleanPath)
+	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return "", fmt.Errorf("%w: permission denied", ErrForbidden)
+		}
+		return "", fmt.Errorf("resolve path: %w", err)
+	}
+	if !b.isAllowed(resolved) {
+		return "", fmt.Errorf("%w: path is outside allowed browse roots", ErrForbidden)
+	}
+	return resolved, nil
+}
+
+func resolveWithExistingAncestor(cleanPath string) (string, error) {
+	if resolved, err := filepath.EvalSymlinks(cleanPath); err == nil {
+		return resolved, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	var missingParts []string
+	curr := cleanPath
+	for {
+		parent := filepath.Dir(curr)
+		missingParts = append([]string{filepath.Base(curr)}, missingParts...)
+		if parent == curr {
+			return cleanPath, nil
+		}
+		resolved, err := filepath.EvalSymlinks(parent)
+		if err == nil {
+			parts := append([]string{resolved}, missingParts...)
+			return filepath.Join(parts...), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		curr = parent
+	}
+}
+
 // ValidatePath validates that rawPath is a clean existing path inside configured allowedRoots (if any).
 // Unlike Browse, ValidatePath allows both directories and regular files.
 func (b *Browser) ValidatePath(rawPath string) (string, error) {

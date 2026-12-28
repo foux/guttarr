@@ -274,7 +274,14 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
-		m, err := s.automation.CreateMapping(ctx, input.Body.ClientID, input.Body.RemotePath, input.Body.LocalPath)
+		validatedLocal, valErr := s.fsBrowser.ValidateConfiguredPath(input.Body.LocalPath)
+		if valErr != nil {
+			if errors.Is(valErr, filesystem.ErrForbidden) {
+				return nil, huma.Error403Forbidden(valErr.Error())
+			}
+			return nil, huma.Error400BadRequest(valErr.Error())
+		}
+		m, err := s.automation.CreateMapping(ctx, input.Body.ClientID, input.Body.RemotePath, validatedLocal)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
@@ -344,6 +351,25 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 				_, err := s.fsBrowser.ValidatePath(p)
 				return err == nil
 			}
+		} else if s.fsBrowser.HasAllowedRoots() {
+			resolvedLocal := s.automation.ResolveDownloadPath(ctx, clientID, savePath)
+			if resolvedLocal == "" {
+				return nil, huma.Error400BadRequest("invalid download save_path")
+			}
+			if _, valErr := s.fsBrowser.ValidatePath(resolvedLocal); valErr != nil {
+				switch {
+				case errors.Is(valErr, filesystem.ErrForbidden):
+					return nil, huma.Error403Forbidden(valErr.Error())
+				case errors.Is(valErr, filesystem.ErrNotFound):
+					return nil, huma.Error404NotFound(valErr.Error())
+				default:
+					return nil, huma.Error400BadRequest(valErr.Error())
+				}
+			}
+			pathFilter = func(p string) bool {
+				_, err := s.fsBrowser.ValidatePath(p)
+				return err == nil
+			}
 		}
 		insp, err := s.automation.InspectDownload(ctx, clientID, title, savePath, pathFilter)
 		if err != nil {
@@ -363,6 +389,22 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 	}) (*struct{ Body automation.ManualImportResult }, error) {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
+		}
+		if s.fsBrowser.HasAllowedRoots() {
+			for i := range input.Body.Items {
+				validated, valErr := s.fsBrowser.ValidatePath(input.Body.Items[i].Path)
+				if valErr != nil {
+					switch {
+					case errors.Is(valErr, filesystem.ErrForbidden):
+						return nil, huma.Error403Forbidden(valErr.Error())
+					case errors.Is(valErr, filesystem.ErrNotFound):
+						return nil, huma.Error404NotFound(valErr.Error())
+					default:
+						return nil, huma.Error400BadRequest(valErr.Error())
+					}
+				}
+				input.Body.Items[i].Path = validated
+			}
 		}
 		res, err := s.automation.ExecuteManualImport(ctx, input.Body)
 		if err != nil {

@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/foux/guttarr/internal/files"
 	"github.com/google/uuid"
 )
 
@@ -208,6 +209,9 @@ func normalizeInput(in CreateInput) (RootFolder, error) {
 	template := strings.TrimSpace(in.DefaultNamingTemplate)
 	if template == "" {
 		template = "{Series Title} - T{Issue:00} - {Issue Title}.{Ext}"
+	}
+	if err := files.ValidateFileTemplate(template); err != nil {
+		return RootFolder{}, fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 
 	policy := strings.ToLower(strings.TrimSpace(in.DefaultMonitorPolicy))

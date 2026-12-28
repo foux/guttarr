@@ -642,17 +642,27 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 		}
 		seenTargets[targetKey] = true
 
-		fi, statErr := os.Stat(cleanPath)
-		if statErr != nil || fi.IsDir() {
-			res.Errors = append(res.Errors, fmt.Sprintf("%s: file not found on disk", filepath.Base(cleanPath)))
+		fi, statErr := os.Lstat(cleanPath)
+		if statErr != nil || !fi.Mode().IsRegular() {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: regular file not found on disk", filepath.Base(cleanPath)))
+			continue
+		}
+
+		// Verify (series_id, issue_id) ownership before replacing or importing any file.
+		var ownsIssue int
+		if err := s.db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM issues WHERE id = ? AND series_id = ?",
+			item.IssueID, item.SeriesID,
+		).Scan(&ownsIssue); err != nil || ownsIssue == 0 {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: target issue does not belong to selected series", filepath.Base(cleanPath)))
 			continue
 		}
 
 		// Check whether target issue already has a file in library.
 		var existingFileID, existingRelPath string
 		_ = s.db.QueryRowContext(ctx,
-			"SELECT id, relative_path FROM book_files WHERE issue_id = ? LIMIT 1",
-			item.IssueID,
+			"SELECT id, relative_path FROM book_files WHERE issue_id = ? AND series_id = ? LIMIT 1",
+			item.IssueID, item.SeriesID,
 		).Scan(&existingFileID, &existingRelPath)
 
 		if existingFileID != "" {
@@ -660,7 +670,7 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 				res.Skipped++
 				continue
 			}
-			// Remove existing DB row and old file if we're replacing it.
+			// Remove existing DB row and old file (confined to series directory) if we're replacing it.
 			var rfPath, folderName string
 			_ = s.db.QueryRowContext(ctx, `
 				SELECT rf.path, s.folder_name
@@ -668,9 +678,13 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 				WHERE s.id = ?`, item.SeriesID,
 			).Scan(&rfPath, &folderName)
 			if rfPath != "" && existingRelPath != "" {
-				_ = os.Remove(filepath.Join(rfPath, folderName, filepath.FromSlash(existingRelPath)))
+				seriesDir := filepath.Join(rfPath, folderName)
+				existingAbs := filepath.Join(seriesDir, filepath.FromSlash(existingRelPath))
+				if files.IsPathWithinDir(seriesDir, existingAbs) {
+					_ = os.Remove(existingAbs)
+				}
 			}
-			_, _ = s.db.ExecContext(ctx, "DELETE FROM book_files WHERE id = ?", existingFileID)
+			_, _ = s.db.ExecContext(ctx, "DELETE FROM book_files WHERE id = ? AND series_id = ?", existingFileID, item.SeriesID)
 		}
 
 		srcExt := detectedSourceFormat(cleanPath)
