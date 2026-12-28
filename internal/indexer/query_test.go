@@ -1,0 +1,188 @@
+package indexer_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/foux/guttarr/internal/database"
+	"github.com/foux/guttarr/internal/indexer"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestNormalizeSearchTitle(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"World's End Harem", "Worlds End Harem"},
+		{"World’s End Harem", "Worlds End Harem"},
+		{"Gaston (2018)", "Gaston"},
+		{"Batman (2016)", "Batman"},
+		{"Adèle Blanc-Sec (Les Aventures Extraordinaires d')", "Adèle Blanc-Sec"},
+		{"L'Incal", "Incal"},
+		{"L'Iris blanc", "Iris blanc"},
+		{"Young Black Jack", "Young Black Jack"},
+	}
+
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, indexer.NormalizeSearchTitle(tc.in), "input=%q", tc.in)
+	}
+}
+
+func TestBuildSearchQueries(t *testing.T) {
+	t.Run("apostrophe series with generic issue title", func(t *testing.T) {
+		qs := indexer.BuildSearchQueries("World's End Harem", "13", "Tome 13")
+		require.Len(t, qs, 2)
+		assert.Equal(t, "Worlds End Harem 13", qs[0].Query)
+		assert.Equal(t, "Worlds End Harem", qs[1].Query)
+	})
+
+	t.Run("disambiguation year series with real album title", func(t *testing.T) {
+		qs := indexer.BuildSearchQueries("Gaston (2018)", "23", "Le Retour de Lagaffe")
+		require.Len(t, qs, 3)
+		assert.Equal(t, "Gaston 23", qs[0].Query)
+		assert.Equal(t, "Gaston Le Retour de Lagaffe", qs[1].Query)
+		assert.Equal(t, "Gaston", qs[2].Query)
+	})
+
+	t.Run("series search without issue number", func(t *testing.T) {
+		qs := indexer.BuildSearchQueries("Gaston (2018)", "", "")
+		require.Len(t, qs, 1)
+		assert.Equal(t, "Gaston", qs[0].Query)
+	})
+}
+
+func TestParseReleasePackRanges(t *testing.T) {
+	p1 := indexer.ParseReleaseTitle("Young.Black.Jack.Pack.T01-T05.FRENCH.CBZ")
+	assert.True(t, p1.IsPack)
+	assert.Equal(t, 1, p1.PackStart)
+	assert.Equal(t, 5, p1.PackEnd)
+	assert.Equal(t, "T01–T05", p1.PackLabel)
+	assert.True(t, p1.CoversIssue("3"))
+	assert.True(t, p1.CoversIssue("05"))
+	assert.False(t, p1.CoversIssue("6"))
+
+	p2 := indexer.ParseReleaseTitle("Worlds.End.Harem.Tomes.1.a.16.CBZ")
+	assert.True(t, p2.IsPack)
+	assert.Equal(t, 1, p2.PackStart)
+	assert.Equal(t, 16, p2.PackEnd)
+	assert.True(t, p2.CoversIssue("13"))
+
+	p3 := indexer.ParseReleaseTitle("Gaston.Lagaffe.T23.Le.Retour.de.Lagaffe.2023.FRENCH.CBZ")
+	assert.False(t, p3.IsPack)
+	assert.Equal(t, "23", p3.IssueNumber)
+	assert.Equal(t, 2023, p3.Year)
+}
+
+func TestSearchSmartMultiQueryDeduplicationAndRanking(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "smart_search.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, default_naming_template, created_at, updated_at)
+		VALUES ('rf-1', 'BDs', ?, 'bd', 'bedetheque', '{Series Title} - T{Issue:00}.{Ext}', ?, ?)`, tmp, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
+		VALUES ('ser-gaston', 'rf-1', 'Gaston', 'Gaston (2018)', 'gaston (2018)', 'bd', 'bedetheque', 'continuing', 'Dupuis', 2018, 1, ?, ?)`, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-23', 'ser-gaston', '23', 23, 'volume', 'Le Retour de Lagaffe', '2023-11-22', 1, 'wanted', ?, ?)`, now, now)
+	require.NoError(t, err)
+
+	var mu sync.Mutex
+	seenQueries := make([]string, 0)
+	prowlarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		mu.Lock()
+		seenQueries = append(seenQueries, q)
+		mu.Unlock()
+
+		var resp []map[string]any
+		switch q {
+		case "Gaston 23":
+			resp = []map[string]any{
+				{
+					"guid": "g-exact", "title": "Gaston.Lagaffe.T23.FRENCH.CBZ",
+					"indexer": "YGG", "protocol": "torrent", "downloadUrl": "http://dl/exact", "seeders": 12, "size": 5000,
+				},
+			}
+		case "Gaston Le Retour de Lagaffe":
+			resp = []map[string]any{
+				// Duplicate of g-exact to verify deduplication.
+				{
+					"guid": "g-exact", "title": "Gaston.Lagaffe.T23.FRENCH.CBZ",
+					"indexer": "YGG", "protocol": "torrent", "downloadUrl": "http://dl/exact", "seeders": 12, "size": 5000,
+				},
+				// Title-only match (no T23 in title!).
+				{
+					"guid": "g-title", "title": "Gaston - Le Retour de Lagaffe (2023) [FR][CBZ]",
+					"indexer": "Sharewood", "protocol": "torrent", "downloadUrl": "http://dl/title", "seeders": 9, "size": 5200,
+				},
+			}
+		case "Gaston":
+			resp = []map[string]any{
+				// Pack covering T01-T23.
+				{
+					"guid": "g-pack", "title": "Gaston.Integrale.T01-T23.FRENCH.CBZ",
+					"indexer": "YGG", "protocol": "torrent", "downloadUrl": "http://dl/pack", "seeders": 40, "size": 90000,
+				},
+				// Unrelated issue T22.
+				{
+					"guid": "g-other", "title": "Gaston.T22.FRENCH.CBZ",
+					"indexer": "YGG", "protocol": "torrent", "downloadUrl": "http://dl/other", "seeders": 5, "size": 4000,
+				},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer prowlarr.Close()
+
+	svc := indexer.NewService(db, prowlarr.Client())
+	_, err = svc.UpdateProwlarrConfig(ctx, true, prowlarr.URL, "api-key", "7030")
+	require.NoError(t, err)
+
+	res, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID:    "ser-gaston",
+		IssueID:     "iss-23",
+		IssueNumber: "23",
+		Smart:       true,
+	})
+	require.NoError(t, err)
+
+	// Executed all 3 smart queries without "(2018)".
+	require.Len(t, res.Queries, 3)
+	assert.Len(t, seenQueries, 3)
+
+	// Deduplicated to 4 unique releases, ranked: exact > title > pack > other.
+	require.Len(t, res.Releases, 4)
+	assert.Equal(t, "g-exact", res.Releases[0].GUID)
+	assert.Equal(t, "exact", res.Releases[0].MatchKind)
+	assert.True(t, res.Releases[0].MatchesTarget)
+
+	assert.Equal(t, "g-title", res.Releases[1].GUID)
+	assert.Equal(t, "title", res.Releases[1].MatchKind)
+	assert.True(t, res.Releases[1].MatchesTarget)
+
+	assert.Equal(t, "g-pack", res.Releases[2].GUID)
+	assert.Equal(t, "pack", res.Releases[2].MatchKind)
+	assert.True(t, res.Releases[2].MatchesTarget)
+	assert.True(t, res.Releases[2].Parsed.IsPack)
+	assert.Equal(t, "T01–T23", res.Releases[2].Parsed.PackLabel)
+
+	assert.Equal(t, "g-other", res.Releases[3].GUID)
+	assert.Equal(t, "", res.Releases[3].MatchKind)
+	assert.False(t, res.Releases[3].MatchesTarget)
+}
