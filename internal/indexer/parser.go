@@ -35,12 +35,13 @@ var (
 	reRelMULTI = regexp.MustCompile(`(?i)\bMULTI\b`)
 
 	// Full / 3-letter language tags (safe case-insensitively).
+	// Note: RAW is restricted to explicit bracketed/parenthesized tag forms so a series named "Raw" isn't tagged JA.
 	reLangFRWord = regexp.MustCompile(`(?i)\b(?:FRE|FRENCH|VF|VFF|VFI|VOF)\b`)
 	reLangENWord = regexp.MustCompile(`(?i)\b(?:ENG|ENGLISH)\b`)
 	reLangDEWord = regexp.MustCompile(`(?i)\b(?:GER|DEU|GERMAN|DEUTSCH)\b`)
 	reLangESWord = regexp.MustCompile(`(?i)\b(?:ESP|SPA|SPANISH|CASTELLANO)\b`)
 	reLangITWord = regexp.MustCompile(`(?i)\b(?:ITA|ITALIAN|ITALIANO)\b`)
-	reLangJAWord = regexp.MustCompile(`(?i)\b(?:JPN|JAP|JAPANESE|RAW)\b`)
+	reLangJAWord = regexp.MustCompile(`(?i)(?:\b(?:JPN|JAP|JAPANESE)\b|[\[(]RAW[\])])`)
 	reLangPTWord = regexp.MustCompile(`(?i)\b(?:POR|PORTUGUESE|PT-?BR)\b`)
 	reLangNLWord = regexp.MustCompile(`(?i)\b(?:NLD|DUTCH|NEDERLANDS)\b`)
 	reLangKOWord = regexp.MustCompile(`(?i)\b(?:KOR|KOREAN)\b`)
@@ -48,20 +49,21 @@ var (
 	reLangPLWord = regexp.MustCompile(`(?i)\b(?:POL|POLISH)\b`)
 	reLangRUWord = regexp.MustCompile(`(?i)\b(?:RUS|RUSSIAN)\b`)
 
-	// Strict UPPERCASE 2-letter ISO tags bounded by non-letters so normal title words
-	// like "de", "en", "It", or "Des" never false-match.
-	reLangFRCode = regexp.MustCompile(`(?:^|[^A-Za-z])FR(?:[^A-Za-z]|$)`)
-	reLangENCode = regexp.MustCompile(`(?:^|[^A-Za-z])EN(?:[^A-Za-z]|$)`)
-	reLangDECode = regexp.MustCompile(`(?:^|[^A-Za-z])DE(?:[^A-Za-z]|$)`)
-	reLangESCode = regexp.MustCompile(`(?:^|[^A-Za-z])ES(?:[^A-Za-z]|$)`)
-	reLangITCode = regexp.MustCompile(`(?:^|[^A-Za-z])IT(?:[^A-Za-z]|$)`)
-	reLangJACode = regexp.MustCompile(`(?:^|[^A-Za-z])(?:JP|JA)(?:[^A-Za-z]|$)`)
-	reLangPTCode = regexp.MustCompile(`(?:^|[^A-Za-z])PT(?:[^A-Za-z]|$)`)
-	reLangNLCode = regexp.MustCompile(`(?:^|[^A-Za-z])NL(?:[^A-Za-z]|$)`)
-	reLangKOCode = regexp.MustCompile(`(?:^|[^A-Za-z])(?:KO|KR)(?:[^A-Za-z]|$)`)
-	reLangZHCode = regexp.MustCompile(`(?:^|[^A-Za-z])(?:ZH|CN)(?:[^A-Za-z]|$)`)
-	reLangPLCode = regexp.MustCompile(`(?:^|[^A-Za-z])PL(?:[^A-Za-z]|$)`)
-	reLangRUCode = regexp.MustCompile(`(?:^|[^A-Za-z])RU(?:[^A-Za-z]|$)`)
+	// 2-letter ISO tags: match either strictly UPPERCASE bounded by non-letters OR
+	// case-insensitively inside explicit brackets/parentheses (e.g. "[en]", "(de)")
+	// so ordinary title words like "de", "en", "It", or "Des" never false-match.
+	reLangFRCode = regexp.MustCompile(`(?:(?:^|[^A-Za-z])FR(?:[^A-Za-z]|$)|(?i:[\[(]fr[\])]))`)
+	reLangENCode = regexp.MustCompile(`(?:(?:^|[^A-Za-z])EN(?:[^A-Za-z]|$)|(?i:[\[(]en[\])]))`)
+	reLangDECode = regexp.MustCompile(`(?:(?:^|[^A-Za-z])DE(?:[^A-Za-z]|$)|(?i:[\[(]de[\])]))`)
+	reLangESCode = regexp.MustCompile(`(?:(?:^|[^A-Za-z])ES(?:[^A-Za-z]|$)|(?i:[\[(]es[\])]))`)
+	reLangITCode = regexp.MustCompile(`(?:(?:^|[^A-Za-z])IT(?:[^A-Za-z]|$)|(?i:[\[(]it[\])]))`)
+	reLangJACode = regexp.MustCompile(`(?:(?:^|[^A-Za-z])(?:JP|JA)(?:[^A-Za-z]|$)|(?i:[\[(](?:jp|ja)[\])]))`)
+	reLangPTCode = regexp.MustCompile(`(?:(?:^|[^A-Za-z])PT(?:[^A-Za-z]|$)|(?i:[\[(]pt[\])]))`)
+	reLangNLCode = regexp.MustCompile(`(?:(?:^|[^A-Za-z])NL(?:[^A-Za-z]|$)|(?i:[\[(]nl[\])]))`)
+	reLangKOCode = regexp.MustCompile(`(?:(?:^|[^A-Za-z])(?:KO|KR)(?:[^A-Za-z]|$)|(?i:[\[(](?:ko|kr)[\])]))`)
+	reLangZHCode = regexp.MustCompile(`(?:(?:^|[^A-Za-z])(?:ZH|CN)(?:[^A-Za-z]|$)|(?i:[\[(](?:zh|cn)[\])]))`)
+	reLangPLCode = regexp.MustCompile(`(?:(?:^|[^A-Za-z])PL(?:[^A-Za-z]|$)|(?i:[\[(]pl[\])]))`)
+	reLangRUCode = regexp.MustCompile(`(?:(?:^|[^A-Za-z])RU(?:[^A-Za-z]|$)|(?i:[\[(]ru[\])]))`)
 )
 
 func detectReleaseLanguage(title string) string {

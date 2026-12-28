@@ -42,6 +42,8 @@ func TestParseReleaseTitle(t *testing.T) {
 	assert.Equal(t, "DE", indexer.ParseReleaseTitle("One Piece 114 [German] (CBZ)").Language)
 	assert.Equal(t, "JA", indexer.ParseReleaseTitle("One.Piece.v114.(2026).[JP].cbz").Language)
 	assert.Equal(t, "JA", indexer.ParseReleaseTitle("One.Piece.v114.[RAW].cbz").Language)
+	assert.Equal(t, "EN", indexer.ParseReleaseTitle("Raw.T01.EN.CBZ").Language)
+	assert.Equal(t, "EN", indexer.ParseReleaseTitle("Gaston.T23.[en].CBZ").Language)
 	assert.Equal(t, "EN", indexer.ParseReleaseTitle("Batman #150 (2026) (ENG) (CBZ)").Language)
 	assert.Equal(t, "", indexer.ParseReleaseTitle("Les.Aventures.de.Tintin.T01.CBZ").Language)
 	assert.Equal(t, "", indexer.ParseReleaseTitle("It's.Lonely.at.the.Center.of.the.Earth.2024.CBZ").Language)

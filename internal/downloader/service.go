@@ -23,6 +23,7 @@ var (
 type GrabInput struct {
 	SeriesID    string
 	IssueID     string
+	IssueIDs    []string // Optional additional covered issue IDs (e.g. for multi-volume packs)
 	GUID        string
 	Title       string
 	Indexer     string
@@ -266,14 +267,25 @@ func (s *Service) GrabRelease(ctx context.Context, in GrabInput) (clientName str
 		issueArg = in.IssueID
 	}
 
+	now := time.Now().UTC()
 	_, _ = s.db.ExecContext(ctx, `
 		INSERT INTO download_history (id, series_id, issue_id, guid, release_title, indexer_name, protocol, client_id, status, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'grabbed', ?)`,
-		uuid.NewString(), seriesArg, issueArg, strings.TrimSpace(in.GUID), in.Title, in.Indexer, in.Protocol, selected.ID, time.Now().UTC(),
+		uuid.NewString(), seriesArg, issueArg, strings.TrimSpace(in.GUID), in.Title, in.Indexer, in.Protocol, selected.ID, now,
 	)
 
-	if in.IssueID != "" {
-		_, _ = s.db.ExecContext(ctx, "UPDATE issues SET status = 'downloading', updated_at = ? WHERE id = ?", time.Now().UTC(), in.IssueID)
+	seenIssues := make(map[string]bool)
+	markDownloading := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seenIssues[id] {
+			return
+		}
+		seenIssues[id] = true
+		_, _ = s.db.ExecContext(ctx, "UPDATE issues SET status = 'downloading', updated_at = ? WHERE id = ?", now, id)
+	}
+	markDownloading(in.IssueID)
+	for _, id := range in.IssueIDs {
+		markDownloading(id)
 	}
 
 	return selected.Name, nil

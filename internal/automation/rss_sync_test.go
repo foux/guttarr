@@ -47,7 +47,8 @@ func TestRSSSyncLanguageFilterPackPoliciesDeduplicationAndIntervalFloor(t *testi
 		now, now)
 	require.NoError(t, err)
 
-	// Series 2: One Piece (comicvine, overridden to language_iso='fr'), issues #114 wanted (and #1-#5 for pack tests: #3,#4,#5 wanted; #1,#2 owned).
+	// Series 2: One Piece (comicvine -> issue_type='issue', overridden to language_iso='fr'),
+	// issues #114 wanted (and #1-#5 for pack tests: #3,#4,#5 wanted; #1,#2 downloaded).
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, language_iso, status, publisher, start_year, monitored, created_at, updated_at)
 		VALUES ('ser-op', 'rf-1', 'One Piece', 'One Piece', 'one piece', 'manga', 'comicvine', 'fr', 'continuing', 'Glénat', 1997, 1, ?, ?)`,
@@ -66,7 +67,7 @@ func TestRSSSyncLanguageFilterPackPoliciesDeduplicationAndIntervalFloor(t *testi
 	} {
 		_, err = db.ExecContext(ctx, `
 			INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, status, monitored, created_at, updated_at)
-			VALUES (?, 'ser-op', ?, 1, 'volume', '', ?, 1, ?, ?)`,
+			VALUES (?, 'ser-op', ?, 1, 'issue', '', ?, 1, ?, ?)`,
 			n.id, n.num, n.status, now, now)
 		require.NoError(t, err)
 		if n.hasFile {
@@ -242,9 +243,82 @@ func TestRSSSyncLanguageFilterPackPoliciesDeduplicationAndIntervalFloor(t *testi
 	assert.Len(t, grabbedURLs, 3)
 	assert.Equal(t, automation.WatcherStateActive, autoSvc.WatcherStatus().State, "RSS grab must wake QueueWatcher")
 
+	// Verify grabbing the pack marked ALL covered wanted issues (#3, #4, #5) as 'downloading'.
+	for _, id := range []string{"iss-op3", "iss-op4", "iss-op5"} {
+		var st string
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT status FROM issues WHERE id = ?", id).Scan(&st))
+		assert.Equal(t, "downloading", st, "expected pack grab to mark %s as downloading", id)
+	}
+
 	// Second run: zero duplicate grabs!
 	taskRes2, err := autoSvc.RunTaskNow(ctx, "rss_sync")
 	require.NoError(t, err)
 	assert.Contains(t, taskRes2.LastMessage, "0 grabbed")
 	assert.Len(t, grabbedURLs, 3)
+}
+
+func TestRSSSyncTypeGuardSeriesTitleGuardAndNonOverlappingPack(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmpDir, "rss-guards.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, default_naming_template, created_at, updated_at)
+		VALUES ('rf-1', 'Comics', ?, 'comic', 'comicvine', '{Series Title} - #{Issue Number}.{ext}', ?, ?)`,
+		tmpDir, now, now)
+	require.NoError(t, err)
+
+	// Series A: only a wanted SPECIAL numbered "1" (no volume #1) + Issue #1 titled "Saga" (repeating series title).
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
+		VALUES ('ser-sp', 'rf-1', 'Blacksad', 'Blacksad', 'blacksad', 'bd', 'bedetheque', 'continuing', 'Dargaud', 2000, 1, ?, ?),
+		       ('ser-saga', 'rf-1', 'Saga', 'Saga', 'saga', 'comic', 'comicvine', 'continuing', 'Image', 2012, 1, ?, ?),
+		       ('ser-ov', 'rf-1', 'Overlap', 'Overlap', 'overlap', 'comic', 'comicvine', 'continuing', 'Image', 2020, 1, ?, ?)`,
+		now, now, now, now, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, status, monitored, created_at, updated_at)
+		VALUES ('iss-sp1', 'ser-sp', '1', 1, 'special', 'Hors Serie 1', 'wanted', 1, ?, ?),
+		       ('iss-saga1', 'ser-saga', '1', 1, 'issue', 'Saga', 'wanted', 1, ?, ?),
+		       ('iss-ov1', 'ser-ov', '1', 1, 'issue', '', 'wanted', 1, ?, ?),
+		       ('iss-ov2', 'ser-ov', '2', 2, 'issue', '', 'wanted', 1, ?, ?)`,
+		now, now, now, now, now, now, now, now)
+	require.NoError(t, err)
+
+	pSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			// Must NOT match special #1!
+			{"guid": "bs-v1", "title": "Blacksad.T01.FR.CBZ", "indexer": "C411", "protocol": "torrent", "downloadUrl": "magnet:?xt=urn:btih:1", "seeders": 5},
+			// Must NOT match issue #1 whose title merely repeats series title "Saga"!
+			{"guid": "saga-67", "title": "Saga 067 (2026) (CBZ)", "indexer": "GC", "protocol": "torrent", "downloadUrl": "magnet:?xt=urn:btih:2", "seeders": 5},
+			// Overlapping single #1 + pack T01-T02 -> only single #1 grabbed, overlapping pack skipped!
+			{"guid": "ov-single", "title": "Overlap #01 (2026) (CBZ)", "indexer": "GC", "protocol": "torrent", "downloadUrl": "magnet:?xt=urn:btih:3", "seeders": 5},
+			{"guid": "ov-pack", "title": "Overlap T01-T02 (2026) (CBZ)", "indexer": "GC", "protocol": "torrent", "downloadUrl": "magnet:?xt=urn:btih:4", "seeders": 5},
+		})
+	}))
+	defer pSrv.Close()
+
+	idxSvc := indexer.NewService(db, pSrv.Client())
+	_, err = idxSvc.UpdateProwlarrConfig(ctx, true, pSrv.URL, "secret", "7030")
+	require.NoError(t, err)
+
+	autoSvc := automation.NewService(db, library.NewService(db, nil), files.NewService(db, nil), idxSvc, downloader.NewService(db, nil), notify.NewService(db, nil))
+
+	res, err := autoSvc.PreviewRSSSync(ctx, &automation.RSSSyncSettings{
+		PackPolicy: automation.RSSPackPolicyAnyWanted,
+		MinSeeders: 0,
+	})
+	require.NoError(t, err)
+
+	byGUID := make(map[string]automation.RSSSyncItemDecision, len(res.Items))
+	for _, it := range res.Items {
+		byGUID[it.GUID] = it
+	}
+	assert.Equal(t, "unmatched", byGUID["bs-v1"].Decision, "volume T01 must not grab special #1")
+	assert.Equal(t, "unmatched", byGUID["saga-67"].Decision, "issue title repeating series title must not match unrelated issue")
+	assert.Equal(t, "grab", byGUID["ov-single"].Decision)
+	assert.Equal(t, "skip", byGUID["ov-pack"].Decision, "overlapping pack must be skipped when single issue is selected")
 }

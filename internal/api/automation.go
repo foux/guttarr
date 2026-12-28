@@ -183,7 +183,10 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 		}
 		cfg, err := s.automation.UpdateRSSSettings(ctx, input.Body.PackPolicy, input.Body.MinSeeders)
 		if err != nil {
-			return nil, huma.Error400BadRequest(err.Error())
+			if errors.Is(err, automation.ErrValidation) {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
+			return nil, huma.Error500InternalServerError(err.Error())
 		}
 		return &struct{ Body automation.RSSSyncSettings }{Body: *cfg}, nil
 	})
@@ -215,7 +218,10 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 		}
 		res, err := s.automation.PreviewRSSSync(ctx, override)
 		if err != nil {
-			return nil, huma.Error400BadRequest(err.Error())
+			if errors.Is(err, automation.ErrValidation) {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
+			return nil, huma.Error502BadGateway(err.Error())
 		}
 		return &struct{ Body automation.RSSSyncResult }{Body: *res}, nil
 	})

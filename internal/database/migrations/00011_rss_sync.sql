@@ -32,4 +32,3 @@ DROP TABLE IF EXISTS rss_sync_settings;
 DROP INDEX IF EXISTS idx_download_history_guid;
 ALTER TABLE download_history DROP COLUMN guid;
 DELETE FROM scheduled_tasks WHERE id = 'rss_sync';
-UPDATE scheduled_tasks SET enabled = 1 WHERE id = 'search_wanted';

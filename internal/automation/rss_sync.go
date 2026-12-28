@@ -2,6 +2,7 @@ package automation
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
@@ -13,6 +14,9 @@ import (
 	"github.com/foux/guttarr/internal/indexer"
 	"github.com/foux/guttarr/internal/notify"
 )
+
+// ErrValidation indicates invalid caller-supplied input parameters.
+var ErrValidation = errors.New("validation error")
 
 const (
 	RSSPackPolicySkip      = "skip"
@@ -66,6 +70,9 @@ func (s *Service) GetRSSSettings(ctx context.Context) (*RSSSyncSettings, error) 
 		SELECT pack_policy, min_seeders, updated_at FROM rss_sync_settings WHERE id = 1`,
 	).Scan(&cfg.PackPolicy, &cfg.MinSeeders, &cfg.UpdatedAt)
 	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("load RSS settings: %w", err)
+		}
 		return &RSSSyncSettings{
 			PackPolicy: RSSPackPolicySkip,
 			MinSeeders: 0,
@@ -85,10 +92,10 @@ func (s *Service) GetRSSSettings(ctx context.Context) (*RSSSyncSettings, error) 
 func (s *Service) UpdateRSSSettings(ctx context.Context, packPolicy string, minSeeders int) (*RSSSyncSettings, error) {
 	packPolicy = strings.TrimSpace(packPolicy)
 	if !isValidRSSPackPolicy(packPolicy) {
-		return nil, errors.New("pack_policy must be skip, majority, or any_wanted")
+		return nil, fmt.Errorf("%w: pack_policy must be skip, majority, or any_wanted", ErrValidation)
 	}
 	if minSeeders < 0 {
-		return nil, errors.New("min_seeders must be at least 0")
+		return nil, fmt.Errorf("%w: min_seeders must be at least 0", ErrValidation)
 	}
 	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, `
@@ -117,7 +124,7 @@ func (s *Service) PreviewRSSSync(ctx context.Context, override *RSSSyncSettings)
 	if override != nil {
 		if override.PackPolicy != "" {
 			if !isValidRSSPackPolicy(override.PackPolicy) {
-				return nil, errors.New("pack_policy must be skip, majority, or any_wanted")
+				return nil, fmt.Errorf("%w: pack_policy must be skip, majority, or any_wanted", ErrValidation)
 			}
 			cfg.PackPolicy = override.PackPolicy
 		}
@@ -249,40 +256,53 @@ func (s *Service) loadRSSMatchingContext(ctx context.Context) (
 	return seriesCandidates, seriesByID, issuesBySeries, grabbedGUIDs, grabbedTitles, nil
 }
 
-func matchRSSSingleIssue(rel indexer.Release, issues []rssIssueRow) *rssIssueRow {
+func isRegularIssueType(issueType string) bool {
+	return issueType == "" || issueType == "volume" || issueType == "issue" || issueType == "oneshot"
+}
+
+func issueTypeMatchesRelease(issueType, releaseType string) bool {
+	switch releaseType {
+	case "special":
+		return issueType == "special"
+	case "omnibus":
+		return issueType == "omnibus"
+	case "volume":
+		return isRegularIssueType(issueType)
+	default:
+		return true
+	}
+}
+
+func matchRSSSingleIssue(rel indexer.Release, seriesTitle string, issues []rssIssueRow) *rssIssueRow {
 	parsedNum := normalizeIssueKey(rel.Parsed.IssueNumber)
 	if parsedNum != "" {
-		// Exact issue number match (preferring matching issue_type if duplicates exist).
-		var fallback *rssIssueRow
+		// Exact issue number match respecting issue type so a volume release (T01)
+		// never accidentally grabs a Special (HS) or Omnibus with the same number.
 		for i := range issues {
-			if issues[i].normNum == parsedNum {
-				if issues[i].issueType == rel.Parsed.IssueType || rel.Parsed.IssueType == "" {
-					return &issues[i]
-				}
-				if fallback == nil {
-					fallback = &issues[i]
-				}
+			if issues[i].normNum == parsedNum && issueTypeMatchesRelease(issues[i].issueType, rel.Parsed.IssueType) {
+				return &issues[i]
 			}
 		}
-		if fallback != nil {
-			return fallback
-		}
+		return nil
 	}
 
-	// Fallback: non-generic album title contained in release title (only when no conflicting issue number).
+	// Fallback: non-generic album title contained as a whole phrase in release title,
+	// excluding issue titles that merely repeat the series title itself (e.g. Issue #1 titled "Saga").
+	seriesFoldRaw := indexer.FoldForTitleMatch(seriesTitle)
+	seriesFoldClean := indexer.FoldForTitleMatch(indexer.NormalizeSearchTitle(seriesTitle))
 	foldedRel := indexer.FoldForTitleMatch(rel.Title)
 	if foldedRel != "" {
 		bestLen := 0
 		var best *rssIssueRow
 		for i := range issues {
 			iss := &issues[i]
-			if iss.foldedName == "" {
+			if iss.foldedName == "" || !issueTypeMatchesRelease(iss.issueType, rel.Parsed.IssueType) {
 				continue
 			}
-			if parsedNum != "" && iss.normNum != "" && parsedNum != iss.normNum {
+			if iss.foldedName == seriesFoldRaw || iss.foldedName == seriesFoldClean {
 				continue
 			}
-			if len(iss.foldedName) > bestLen && strings.Contains(foldedRel, iss.foldedName) {
+			if len(iss.foldedName) > bestLen && containsWholePhrase(foldedRel, iss.foldedName) {
 				bestLen = len(iss.foldedName)
 				best = iss
 			}
@@ -402,7 +422,7 @@ func (s *Service) executeRSSSync(ctx context.Context, cfg RSSSyncSettings, dryRu
 			downloadingCount := 0
 			ownedCount := 0
 			for _, iss := range issues {
-				if iss.issueType != "volume" {
+				if !isRegularIssueType(iss.issueType) {
 					continue
 				}
 				if !rel.Parsed.CoversIssue(iss.number) {
@@ -484,7 +504,7 @@ func (s *Service) executeRSSSync(ctx context.Context, cfg RSSSyncSettings, dryRu
 		}
 
 		// Single issue match.
-		matched := matchRSSSingleIssue(rel, issues)
+		matched := matchRSSSingleIssue(rel, sm.title, issues)
 		if matched == nil {
 			d.Decision = "unmatched"
 			d.Reason = "Series matched, but no matching issue number/title"
@@ -566,7 +586,9 @@ func (s *Service) executeRSSSync(ctx context.Context, cfg RSSSyncSettings, dryRu
 		}
 	}
 
-	// Third pass: evaluate eligible packs (prefer packs with more uncovered wanted issues, then quality & seeders).
+	// Third pass: evaluate eligible packs (prefer packs with more wanted issues, then quality & seeders).
+	// Reject any pack that overlaps an issue already selected in this run to avoid duplicate downloads.
+	packWantedByIdx := make(map[int][]string, len(packCandidates))
 	sort.SliceStable(packCandidates, func(a, b int) bool {
 		if len(packCandidates[a].wantedIssueIDs) != len(packCandidates[b].wantedIssueIDs) {
 			return len(packCandidates[a].wantedIssueIDs) > len(packCandidates[b].wantedIssueIDs)
@@ -577,19 +599,21 @@ func (s *Service) executeRSSSync(ctx context.Context, cfg RSSSyncSettings, dryRu
 		return packCandidates[a].seeders > packCandidates[b].seeders
 	})
 	for _, pc := range packCandidates {
-		uncovered := 0
+		overlaps := false
 		for _, iid := range pc.wantedIssueIDs {
-			if !coveredIssues[iid] {
-				uncovered++
+			if coveredIssues[iid] {
+				overlaps = true
+				break
 			}
 		}
-		if uncovered == 0 {
+		if overlaps {
 			decisions[pc.idx].Decision = "skip"
-			decisions[pc.idx].Reason = "Already covered by another release in this feed"
+			decisions[pc.idx].Reason = "Overlaps with another selected release in this feed"
 			continue
 		}
 		decisions[pc.idx].Decision = "grab"
-		decisions[pc.idx].Reason = fmt.Sprintf("Would grab pack (%d wanted)", uncovered)
+		decisions[pc.idx].Reason = fmt.Sprintf("Would grab pack (%d wanted)", len(pc.wantedIssueIDs))
+		packWantedByIdx[pc.idx] = pc.wantedIssueIDs
 		for _, iid := range pc.wantedIssueIDs {
 			coveredIssues[iid] = true
 		}
@@ -603,6 +627,7 @@ func (s *Service) executeRSSSync(ctx context.Context, cfg RSSSyncSettings, dryRu
 			clientName, grabErr := s.downloaders.GrabRelease(ctx, downloader.GrabInput{
 				SeriesID:    d.SeriesID,
 				IssueID:     d.IssueID,
+				IssueIDs:    packWantedByIdx[idx],
 				GUID:        d.GUID,
 				Title:       d.Title,
 				Indexer:     d.Indexer,
