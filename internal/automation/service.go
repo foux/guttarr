@@ -317,7 +317,7 @@ func (s *Service) RunTaskNow(ctx context.Context, id string) (*ScheduledTask, er
 		runCtx := s.watcher.context()
 		if runCtx.Err() == nil {
 			go func() {
-				_, _ = s.pollQueue(runCtx, false)
+				_, _ = s.pollQueue(runCtx, false, false)
 			}()
 		}
 	}

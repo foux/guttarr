@@ -112,7 +112,7 @@ func TestQueueWatcherStalledIdleAndInstantAutoImport(t *testing.T) {
 	autoSvc.SetWatcherConfig(automation.WatcherConfig{
 		ActiveInterval:  25 * time.Millisecond,
 		CooldownBackoff: []time.Duration{25 * time.Millisecond, 30 * time.Millisecond},
-		GraceWindow:     60 * time.Millisecond,
+		GraceWindow:     10 * time.Second, // Deliberately long: must end early once download finishes!
 		StallTimeout:    80 * time.Millisecond,
 	})
 	go autoSvc.StartQueueWatcher(ctx)
@@ -166,10 +166,20 @@ func TestQueueWatcherStalledIdleAndInstantAutoImport(t *testing.T) {
 		return count == 1
 	}, 3*time.Second, 25*time.Millisecond, "expected instant auto-import when Gaston completed")
 
-	// 4. With only the stalled torrent remaining, watcher backs off and returns to IDLE.
+	// 4. With only the stalled torrent remaining, watcher must exit the long grace window immediately,
+	// step through COOLDOWN, and settle back to IDLE well before the 10s GraceWindow expires.
+	var sawCooldown bool
 	require.Eventually(t, func() bool {
+		select {
+		case s := <-subCh:
+			if s.Watcher.State == automation.WatcherStateCooldown {
+				sawCooldown = true
+			}
+		default:
+		}
 		return autoSvc.WatcherStatus().State == automation.WatcherStateIdle
-	}, 2*time.Second, 25*time.Millisecond, "expected watcher to cool down and return to idle when only stalled item remains")
+	}, 2*time.Second, 15*time.Millisecond, "expected watcher to cool down and return to idle immediately after completion")
+	assert.True(t, sawCooldown, "expected watcher to transition through cooldown state before idle")
 }
 
 func TestQueueWatcherSilentStallDetectionAndDisabledAutoImport(t *testing.T) {

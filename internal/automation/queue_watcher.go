@@ -61,9 +61,10 @@ type queueWatcher struct {
 	mu           sync.Mutex
 	cfg          WatcherConfig
 	status       QueueWatcherStatus
-	itemsState   map[string]*itemProgressState
-	graceUntil   time.Time
-	cooldownStep int
+	itemsState          map[string]*itemProgressState
+	graceUntil          time.Time
+	seenActiveSinceGrab bool
+	cooldownStep        int
 	lastSig      string
 	lastSnap     *QueueSnapshot
 
@@ -166,6 +167,7 @@ func (s *Service) NotifyGrab() {
 	if grace.After(w.graceUntil) {
 		w.graceUntil = grace
 	}
+	w.seenActiveSinceGrab = false
 	w.cooldownStep = 0
 	if w.status.State != WatcherStateActive {
 		w.status.State = WatcherStateActive
@@ -198,7 +200,7 @@ func (s *Service) StartQueueWatcher(ctx context.Context) {
 
 	// One quiet initial check on boot so in-progress downloads are resumed immediately,
 	// while idle/stalled queues stay asleep.
-	_, _ = s.pollQueue(ctx, false)
+	_, _ = s.pollQueue(ctx, false, false)
 
 	var timer *time.Timer
 	var timerCh <-chan time.Time
@@ -237,10 +239,10 @@ func (s *Service) StartQueueWatcher(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-s.watcher.wakeCh:
-			_, _ = s.pollQueue(ctx, false)
+			_, _ = s.pollQueue(ctx, false, false)
 			resetTimer(nextDelay())
 		case <-timerCh:
-			_, _ = s.pollQueue(ctx, false)
+			_, _ = s.pollQueue(ctx, false, true)
 			resetTimer(nextDelay())
 		}
 	}
@@ -249,10 +251,10 @@ func (s *Service) StartQueueWatcher(ctx context.Context) {
 // CheckQueueSnapshot refreshes the enriched queue immediately, updates the adaptive watcher state,
 // wakes the watcher if an active download is progressing, and returns the current snapshot.
 func (s *Service) CheckQueueSnapshot(ctx context.Context) (*QueueSnapshot, error) {
-	return s.pollQueue(ctx, true)
+	return s.pollQueue(ctx, true, false)
 }
 
-func (s *Service) pollQueue(ctx context.Context, fromManualCheck bool) (*QueueSnapshot, error) {
+func (s *Service) pollQueue(ctx context.Context, fromManualCheck, advanceCooldown bool) (*QueueSnapshot, error) {
 	items, err := s.ListEnrichedQueue(ctx)
 	if err != nil {
 		return nil, err
@@ -352,7 +354,18 @@ func (s *Service) pollQueue(ctx context.Context, fromManualCheck bool) (*QueueSn
 		return strings.ToLower(items[i].Title) < strings.ToLower(items[j].Title)
 	})
 
+	if activeCount > 0 {
+		w.seenActiveSinceGrab = true
+	} else if w.seenActiveSinceGrab || newlyCompleted {
+		// The grabbed download already appeared and finished (or completed directly),
+		// so end the post-grab grace window early and transition straight into cooldown.
+		w.graceUntil = time.Time{}
+		w.seenActiveSinceGrab = false
+		inGrace = false
+	}
+
 	prevState := w.status.State
+	prevPollMs := w.status.PollIntervalMs
 	var nextState QueueWatcherState
 	var nextInterval time.Duration
 
@@ -360,10 +373,29 @@ func (s *Service) pollQueue(ctx context.Context, fromManualCheck bool) (*QueueSn
 		nextState = WatcherStateActive
 		nextInterval = cfg.ActiveInterval
 		w.cooldownStep = 0
-	} else if !fromManualCheck && (prevState == WatcherStateActive || prevState == WatcherStateCooldown) && w.cooldownStep < len(cfg.CooldownBackoff) {
-		nextState = WatcherStateCooldown
-		nextInterval = cfg.CooldownBackoff[w.cooldownStep]
-		w.cooldownStep++
+	} else if prevState == WatcherStateActive || prevState == WatcherStateCooldown {
+		if !advanceCooldown {
+			if prevState == WatcherStateCooldown && prevPollMs > 0 {
+				nextState = WatcherStateCooldown
+				nextInterval = time.Duration(prevPollMs) * time.Millisecond
+			} else if len(cfg.CooldownBackoff) > 0 {
+				nextState = WatcherStateCooldown
+				nextInterval = cfg.CooldownBackoff[0]
+				w.cooldownStep = 1
+			} else {
+				nextState = WatcherStateIdle
+				nextInterval = 0
+				w.cooldownStep = 0
+			}
+		} else if w.cooldownStep < len(cfg.CooldownBackoff) {
+			nextState = WatcherStateCooldown
+			nextInterval = cfg.CooldownBackoff[w.cooldownStep]
+			w.cooldownStep++
+		} else {
+			nextState = WatcherStateIdle
+			nextInterval = 0
+			w.cooldownStep = 0
+		}
 	} else {
 		nextState = WatcherStateIdle
 		nextInterval = 0
