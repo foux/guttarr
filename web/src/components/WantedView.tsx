@@ -65,6 +65,7 @@ function renderIssueTypeBadge(issueType: string) {
 export function WantedView({ isAdmin, onOpenSeries, onCountChange }: WantedViewProps) {
   const [items, setItems] = useState<WantedIssue[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [tab, setTab] = useState<ReleaseTab>('released');
@@ -82,20 +83,25 @@ export function WantedView({ isAdmin, onOpenSeries, onCountChange }: WantedViewP
   const [toast, setToast] = useState<{ message: string; undoIds?: string[] } | null>(null);
   const [searchTarget, setSearchTarget] = useState<WantedIssue | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await api.listWanted({ release_filter: 'all' });
-      const list = res.items ?? [];
-      setItems(list);
-      onCountChange?.(res.counts?.released ?? list.filter((x) => !x.upcoming).length);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load wanted issues');
-    } finally {
-      setLoading(false);
-    }
-  }, [onCountChange]);
+  const loadData = useCallback(
+    async (silent = false) => {
+      if (silent) setRefreshing(true);
+      else setLoading(true);
+      setError(null);
+      try {
+        const res = await api.listWanted({ release_filter: 'all' });
+        const list = res.items ?? [];
+        setItems(list);
+        onCountChange?.(res.counts?.released ?? list.filter((x) => !x.upcoming).length);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load wanted issues');
+      } finally {
+        if (silent) setRefreshing(false);
+        else setLoading(false);
+      }
+    },
+    [onCountChange],
+  );
 
   useEffect(() => {
     void loadData();
@@ -296,7 +302,7 @@ export function WantedView({ isAdmin, onOpenSeries, onCountChange }: WantedViewP
     try {
       await api.bulkMonitorIssues(ids, true);
       setToast(null);
-      await loadData();
+      await loadData(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to restore monitored state');
     } finally {
@@ -357,10 +363,11 @@ export function WantedView({ isAdmin, onOpenSeries, onCountChange }: WantedViewP
           </div>
           <button
             type="button"
-            onClick={() => void loadData()}
-            className="cursor-pointer rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+            disabled={refreshing}
+            onClick={() => void loadData(true)}
+            className="cursor-pointer rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
           >
-            Refresh
+            {refreshing ? 'Refreshing…' : 'Refresh'}
           </button>
         </div>
       </div>
@@ -746,10 +753,14 @@ export function WantedView({ isAdmin, onOpenSeries, onCountChange }: WantedViewP
           issueNumber={searchTarget.issue_number}
           onClose={() => setSearchTarget(null)}
           onGrabbed={() => {
+            const grabbedId = searchTarget.issue_id;
+            setItems((prev) =>
+              prev.map((x) => (x.issue_id === grabbedId ? { ...x, status: 'downloading' } : x)),
+            );
             setToast({
               message: `Sent ${searchTarget.series_title} #${searchTarget.issue_number} to download client.`,
             });
-            void loadData();
+            void loadData(true);
           }}
         />
       )}
