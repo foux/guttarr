@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type MouseEvent } from 'react';
 import { api, type AuthStatus } from './lib/api';
+import { parseRoute, routeTitle, routeToPath, type AppRoute, type Section } from './lib/router';
 import { LoginScreen, SetupScreen } from './components/AuthScreens';
 import { RootFoldersView } from './components/RootFoldersView';
 import { AuthSettingsView } from './components/AuthSettingsView';
@@ -19,30 +20,22 @@ import { NotificationsSettingsView } from './components/NotificationsSettingsVie
 import { JobProgressToast } from './components/JobProgressToast';
 import { GuttarrIcon } from './components/GuttarrIcon';
 
-type Section =
-  | 'library'
-  | 'series-detail'
-  | 'add-series'
-  | 'import-library'
-  | 'calendar'
-  | 'reading-lists'
-  | 'activity'
-  | 'root-folders'
-  | 'providers'
-  | 'file-management'
-  | 'indexers'
-  | 'download-clients'
-  | 'automation'
-  | 'notifications'
-  | 'auth-settings';
+function currentBrowserRoute(): AppRoute {
+  if (typeof window === 'undefined') {
+    return { section: 'library' };
+  }
+  return parseRoute(window.location.pathname);
+}
 
 export function App() {
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [section, setSection] = useState<Section>('library');
-  const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
+  const [route, setRoute] = useState<AppRoute>(currentBrowserRoute);
   const [rfCount, setRfCount] = useState<number | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const section = route.section;
+  const selectedSeriesId = route.seriesId ?? null;
 
   const oidcError =
     typeof window !== 'undefined'
@@ -63,21 +56,86 @@ export function App() {
     void refreshStatus();
   }, [refreshStatus]);
 
+  // Sync browser Back / Forward navigation with React route state.
+  useEffect(() => {
+    const onPopState = () => {
+      setRoute(currentBrowserRoute());
+      setMobileMenuOpen(false);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Keep document title in sync with active route.
+  useEffect(() => {
+    document.title = routeTitle(route);
+  }, [route]);
+
+  const navigate = useCallback((next: AppRoute, opts?: { replace?: boolean }) => {
+    const targetPath = routeToPath(next);
+    if (typeof window !== 'undefined') {
+      const currentPath = window.location.pathname;
+      const sameLogicalRoute =
+        currentPath === targetPath ||
+        (currentPath === '/' && targetPath === '/series');
+      if (opts?.replace || sameLogicalRoute) {
+        if (currentPath !== targetPath) {
+          window.history.replaceState(null, '', targetPath);
+        }
+      } else {
+        window.history.pushState(null, '', targetPath);
+      }
+      if (typeof window.scrollTo === 'function' && !/jsdom/i.test(navigator.userAgent)) {
+        window.scrollTo(0, 0);
+      }
+    }
+    setRoute(next);
+    setMobileMenuOpen(false);
+  }, []);
+
+  const selectSection = useCallback(
+    (next: Exclude<Section, 'series-detail'>) => {
+      navigate({ section: next });
+    },
+    [navigate],
+  );
+
+  const openSeries = useCallback(
+    (id: string) => {
+      navigate({ section: 'series-detail', seriesId: id });
+    },
+    [navigate],
+  );
+
+  // Guard admin-only deep links when signed in as a non-admin user.
+  const isAuthenticatedAdmin = status?.authenticated && status.user?.role === 'admin';
+  const isAuthenticatedUser = Boolean(status?.authenticated && status.user);
+  useEffect(() => {
+    if (
+      isAuthenticatedUser &&
+      !isAuthenticatedAdmin &&
+      (section === 'add-series' || section === 'import-library')
+    ) {
+      navigate({ section: 'library' }, { replace: true });
+    }
+  }, [isAuthenticatedUser, isAuthenticatedAdmin, section, navigate]);
+
   async function handleLogout() {
     setMobileMenuOpen(false);
     await api.logout();
     await refreshStatus();
   }
 
-  function selectSection(next: Section) {
-    setSection(next);
-    setMobileMenuOpen(false);
-  }
-
-  function openSeries(id: string) {
-    setSelectedSeriesId(id);
-    setSection('series-detail');
-    setMobileMenuOpen(false);
+  function handleNavClick(
+    e: MouseEvent<HTMLAnchorElement>,
+    target: Exclude<Section, 'series-detail'>,
+  ) {
+    // Let Ctrl/Cmd/Shift/Alt/middle-click open in a new tab natively.
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    e.preventDefault();
+    selectSection(target);
   }
 
   if (error) {
@@ -109,7 +167,7 @@ export function App() {
   const currentUser = status.user;
   const isAdmin = currentUser.role === 'admin';
 
-  const navBtnClass = (active: boolean) =>
+  const navLinkClass = (active: boolean) =>
     `flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-left transition ${
       active ? 'bg-zinc-800 font-medium text-white' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'
     }`;
@@ -118,10 +176,14 @@ export function App() {
     <>
       <div className="space-y-6">
         <div className="flex items-center justify-between px-2">
-          <div className="flex items-center gap-2.5">
+          <a
+            href={routeToPath({ section: 'library' })}
+            onClick={(e) => handleNavClick(e, 'library')}
+            className="flex items-center gap-2.5"
+          >
             <GuttarrIcon className="h-8 w-8 shrink-0" />
             <span className="text-base font-bold tracking-tight text-white">Guttarr</span>
-          </div>
+          </a>
           {showClose && (
             <button
               type="button"
@@ -140,62 +202,62 @@ export function App() {
           </div>
           <ul className="space-y-1 text-sm">
             <li>
-              <button
-                type="button"
-                onClick={() => selectSection('library')}
-                className={navBtnClass(section === 'library' || section === 'series-detail')}
+              <a
+                href={routeToPath({ section: 'library' })}
+                onClick={(e) => handleNavClick(e, 'library')}
+                className={navLinkClass(section === 'library' || section === 'series-detail')}
               >
                 <span>Series</span>
-              </button>
+              </a>
             </li>
             {isAdmin && (
               <>
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => selectSection('add-series')}
-                    className={navBtnClass(section === 'add-series')}
+                  <a
+                    href={routeToPath({ section: 'add-series' })}
+                    onClick={(e) => handleNavClick(e, 'add-series')}
+                    className={navLinkClass(section === 'add-series')}
                   >
                     <span>Add Series</span>
-                  </button>
+                  </a>
                 </li>
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => selectSection('import-library')}
-                    className={navBtnClass(section === 'import-library')}
+                  <a
+                    href={routeToPath({ section: 'import-library' })}
+                    onClick={(e) => handleNavClick(e, 'import-library')}
+                    className={navLinkClass(section === 'import-library')}
                   >
                     <span>Import Existing</span>
-                  </button>
+                  </a>
                 </li>
               </>
             )}
             <li>
-              <button
-                type="button"
-                onClick={() => selectSection('calendar')}
-                className={navBtnClass(section === 'calendar')}
+              <a
+                href={routeToPath({ section: 'calendar' })}
+                onClick={(e) => handleNavClick(e, 'calendar')}
+                className={navLinkClass(section === 'calendar')}
               >
                 <span>Calendar</span>
-              </button>
+              </a>
             </li>
             <li>
-              <button
-                type="button"
-                onClick={() => selectSection('reading-lists')}
-                className={navBtnClass(section === 'reading-lists')}
+              <a
+                href={routeToPath({ section: 'reading-lists' })}
+                onClick={(e) => handleNavClick(e, 'reading-lists')}
+                className={navLinkClass(section === 'reading-lists')}
               >
                 <span>Reading Lists</span>
-              </button>
+              </a>
             </li>
             <li>
-              <button
-                type="button"
-                onClick={() => selectSection('activity')}
-                className={navBtnClass(section === 'activity')}
+              <a
+                href={routeToPath({ section: 'activity' })}
+                onClick={(e) => handleNavClick(e, 'activity')}
+                className={navLinkClass(section === 'activity')}
               >
                 <span>Activity &amp; Queue</span>
-              </button>
+              </a>
             </li>
           </ul>
         </div>
@@ -206,10 +268,10 @@ export function App() {
           </div>
           <ul className="space-y-1 text-sm">
             <li>
-              <button
-                type="button"
-                onClick={() => selectSection('root-folders')}
-                className={navBtnClass(section === 'root-folders')}
+              <a
+                href={routeToPath({ section: 'root-folders' })}
+                onClick={(e) => handleNavClick(e, 'root-folders')}
+                className={navLinkClass(section === 'root-folders')}
               >
                 <span>Root Folders</span>
                 {rfCount !== null && (
@@ -217,71 +279,71 @@ export function App() {
                     {rfCount}
                   </span>
                 )}
-              </button>
+              </a>
             </li>
             <li>
-              <button
-                type="button"
-                onClick={() => selectSection('providers')}
-                className={navBtnClass(section === 'providers')}
+              <a
+                href={routeToPath({ section: 'providers' })}
+                onClick={(e) => handleNavClick(e, 'providers')}
+                className={navLinkClass(section === 'providers')}
               >
                 <span>Metadata Providers</span>
-              </button>
+              </a>
             </li>
             <li>
-              <button
-                type="button"
-                onClick={() => selectSection('file-management')}
-                className={navBtnClass(section === 'file-management')}
+              <a
+                href={routeToPath({ section: 'file-management' })}
+                onClick={(e) => handleNavClick(e, 'file-management')}
+                className={navLinkClass(section === 'file-management')}
               >
                 <span>File Management</span>
-              </button>
+              </a>
             </li>
             <li>
-              <button
-                type="button"
-                onClick={() => selectSection('indexers')}
-                className={navBtnClass(section === 'indexers')}
+              <a
+                href={routeToPath({ section: 'indexers' })}
+                onClick={(e) => handleNavClick(e, 'indexers')}
+                className={navLinkClass(section === 'indexers')}
               >
                 <span>Indexers &amp; Prowlarr</span>
-              </button>
+              </a>
             </li>
             <li>
-              <button
-                type="button"
-                onClick={() => selectSection('download-clients')}
-                className={navBtnClass(section === 'download-clients')}
+              <a
+                href={routeToPath({ section: 'download-clients' })}
+                onClick={(e) => handleNavClick(e, 'download-clients')}
+                className={navLinkClass(section === 'download-clients')}
               >
                 <span>Download Clients</span>
-              </button>
+              </a>
             </li>
             <li>
-              <button
-                type="button"
-                onClick={() => selectSection('automation')}
-                className={navBtnClass(section === 'automation')}
+              <a
+                href={routeToPath({ section: 'automation' })}
+                onClick={(e) => handleNavClick(e, 'automation')}
+                className={navLinkClass(section === 'automation')}
               >
                 <span>Automation &amp; Tasks</span>
-              </button>
+              </a>
             </li>
             <li>
-              <button
-                type="button"
-                onClick={() => selectSection('notifications')}
-                className={navBtnClass(section === 'notifications')}
+              <a
+                href={routeToPath({ section: 'notifications' })}
+                onClick={(e) => handleNavClick(e, 'notifications')}
+                className={navLinkClass(section === 'notifications')}
               >
                 <span>Notifications</span>
-              </button>
+              </a>
             </li>
             <li>
-              <button
-                type="button"
-                onClick={() => selectSection('auth-settings')}
-                className={navBtnClass(section === 'auth-settings')}
+              <a
+                href={routeToPath({ section: 'auth-settings' })}
+                onClick={(e) => handleNavClick(e, 'auth-settings')}
+                className={navLinkClass(section === 'auth-settings')}
               >
                 <span>Auth &amp; OIDC</span>
                 {status.oidc_enabled && <span className="h-2 w-2 rounded-full bg-emerald-400" />}
-              </button>
+              </a>
             </li>
           </ul>
         </div>
@@ -320,10 +382,14 @@ export function App() {
               <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
             </svg>
           </button>
-          <div className="flex items-center gap-2">
+          <a
+            href={routeToPath({ section: 'library' })}
+            onClick={(e) => handleNavClick(e, 'library')}
+            className="flex items-center gap-2"
+          >
             <GuttarrIcon className="h-7 w-7 shrink-0" />
             <span className="text-sm font-bold tracking-tight text-white">Guttarr</span>
-          </div>
+          </a>
         </div>
         <button
           type="button"

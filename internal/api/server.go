@@ -152,9 +152,12 @@ func (s *Server) mountSPA(staticFS fs.FS) {
 		}
 
 		if f, err := staticFS.Open(cleanPath); err == nil {
+			st, statErr := f.Stat()
 			_ = f.Close()
-			fileServer.ServeHTTP(w, r)
-			return
+			if statErr == nil && !st.IsDir() {
+				fileServer.ServeHTTP(w, r)
+				return
+			}
 		}
 
 		// SPA fallback to index.html for client-side routes.
