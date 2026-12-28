@@ -1,0 +1,171 @@
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/foux/guttarr/internal/api"
+	"github.com/foux/guttarr/internal/automation"
+	"github.com/foux/guttarr/internal/database"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestEnrichedQueueAndManualImportAPI(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "import_api.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	libDir := filepath.Join(tmp, "library")
+	dlDir := filepath.Join(tmp, "downloads")
+	require.NoError(t, os.MkdirAll(filepath.Join(libDir, "Gaston (2018)"), 0o755))
+	require.NoError(t, os.MkdirAll(dlDir, 0o755))
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, default_naming_template, created_at, updated_at)
+		VALUES ('rf-1', 'BDs', ?, 'bd', 'bedetheque', '{Series Title} - T{Issue:00} - {Issue Title}.{Ext}', ?, ?)`,
+		libDir, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, status, monitored, start_year, publisher, primary_metadata_provider, created_at, updated_at)
+		VALUES ('ser-gaston', 'rf-1', 'Gaston (2018)', 'Gaston (2018)', 'gaston', 'bd', 'continuing', 1, 2018, 'Dupuis', 'bedetheque', ?, ?)`,
+		now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, title, issue_type, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-23', 'ser-gaston', '23', 23, 'Des boum et des paf', 'volume', '2026-10-21', 1, 'wanted', ?, ?)`,
+		now, now)
+	require.NoError(t, err)
+
+	mysteryFile := filepath.Join(dlDir, "Album_Sans_Numero.cbz")
+	createTestCBZFile(t, mysteryFile)
+
+	// Mock qBittorrent returning one completed unmatched torrent.
+	qbitMux := http.NewServeMux()
+	qbitMux.HandleFunc("/api/v2/auth/login", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("Ok."))
+	})
+	qbitMux.HandleFunc("/api/v2/torrents/info", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{
+				"hash":         "h1",
+				"name":         "Album_Sans_Numero.cbz",
+				"state":        "uploading",
+				"progress":     1.0,
+				"size":         4096,
+				"content_path": mysteryFile,
+				"category":     "guttarr",
+			},
+		})
+	})
+	qbitSrv := httptest.NewServer(qbitMux)
+	defer qbitSrv.Close()
+
+	srv := api.NewServer(api.Options{DB: db})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Setup admin user.
+	resp, err := http.Post(ts.URL+"/api/v1/auth/setup", "application/json", bytes.NewBufferString(`{"username":"admin","password":"strong-password-123"}`))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	cookies := resp.Cookies()
+	_ = resp.Body.Close()
+
+	doReq := func(method, path string, body any) *http.Response {
+		var r *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = bytes.NewReader(b)
+		} else {
+			r = bytes.NewReader(nil)
+		}
+		req, reqErr := http.NewRequestWithContext(ctx, method, ts.URL+path, r)
+		require.NoError(t, reqErr)
+		req.Header.Set("Content-Type", "application/json")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		res, doErr := http.DefaultClient.Do(req)
+		require.NoError(t, doErr)
+		return res
+	}
+
+	// Register mock qBittorrent download client.
+	r := doReq(http.MethodPost, "/api/v1/download-clients", map[string]any{
+		"name":        "qBittorrent",
+		"client_type": "qbittorrent",
+		"url":         qbitSrv.URL,
+		"category":    "guttarr",
+		"priority":    1,
+		"enabled":     true,
+	})
+	require.Equal(t, http.StatusOK, r.StatusCode)
+	var client struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&client))
+	_ = r.Body.Close()
+
+	// 1. GET /api/v1/queue returns enriched import_state = "needs_manual_import".
+	r = doReq(http.MethodGet, "/api/v1/queue", nil)
+	require.Equal(t, http.StatusOK, r.StatusCode)
+	var qPayload struct {
+		Items []automation.EnrichedQueueItem `json:"items"`
+	}
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&qPayload))
+	_ = r.Body.Close()
+	require.Len(t, qPayload.Items, 1)
+	assert.Equal(t, "needs_manual_import", qPayload.Items[0].ImportState)
+	assert.Equal(t, 1, qPayload.Items[0].FileCount)
+
+	// 2. POST /api/v1/import/inspect discovers the file as unmatched.
+	r = doReq(http.MethodPost, "/api/v1/import/inspect", map[string]any{
+		"client_id": client.ID,
+		"title":     "Album_Sans_Numero.cbz",
+		"save_path": mysteryFile,
+	})
+	require.Equal(t, http.StatusOK, r.StatusCode)
+	var insp automation.ImportInspection
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&insp))
+	_ = r.Body.Close()
+	require.Len(t, insp.Files, 1)
+	assert.Equal(t, mysteryFile, insp.Files[0].Path)
+	assert.Empty(t, insp.Files[0].SeriesID)
+
+	// 3. POST /api/v1/import/manual imports with explicit Series + Issue override.
+	r = doReq(http.MethodPost, "/api/v1/import/manual", map[string]any{
+		"release_title": "Album_Sans_Numero.cbz",
+		"items": []map[string]any{
+			{
+				"path":      mysteryFile,
+				"series_id": "ser-gaston",
+				"issue_id":  "iss-23",
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, r.StatusCode)
+	var manualRes automation.ManualImportResult
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&manualRes))
+	_ = r.Body.Close()
+	assert.Equal(t, 1, manualRes.Imported)
+	assert.Empty(t, manualRes.Errors)
+
+	// 4. GET /api/v1/queue now reports "imported" via download_history!
+	r = doReq(http.MethodGet, "/api/v1/queue", nil)
+	require.Equal(t, http.StatusOK, r.StatusCode)
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&qPayload))
+	_ = r.Body.Close()
+	require.Len(t, qPayload.Items, 1)
+	assert.Equal(t, "imported", qPayload.Items[0].ImportState)
+}

@@ -189,6 +189,49 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 		return nil, nil
 	})
 
+	// --- Interactive Manual Import ---
+	huma.Register(s.api, huma.Operation{
+		OperationID: "inspect-download-import",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/import/inspect",
+		Summary:     "Inspect a completed download path and return auto-matched comic files (admin)",
+		Tags:        []string{"Automation"},
+	}, func(ctx context.Context, input *struct {
+		Body struct {
+			ClientID string `json:"client_id,omitempty" required:"false"`
+			Title    string `json:"title,omitempty" required:"false"`
+			SavePath string `json:"save_path" minLength:"1"`
+		}
+	}) (*struct{ Body automation.ImportInspection }, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		insp, err := s.automation.InspectDownload(ctx, input.Body.ClientID, input.Body.Title, input.Body.SavePath)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return &struct{ Body automation.ImportInspection }{Body: *insp}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "execute-manual-import",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/import/manual",
+		Summary:     "Import selected comic files with optional series/issue overrides (admin)",
+		Tags:        []string{"Automation"},
+	}, func(ctx context.Context, input *struct {
+		Body automation.ManualImportRequest
+	}) (*struct{ Body automation.ManualImportResult }, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		res, err := s.automation.ExecuteManualImport(ctx, input.Body)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return &struct{ Body automation.ManualImportResult }{Body: *res}, nil
+	})
+
 	// --- Notifications ---
 	huma.Register(s.api, huma.Operation{
 		OperationID: "list-notifications",

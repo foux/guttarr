@@ -384,140 +384,7 @@ func ResolveLocalPath(mappings []RemotePathMapping, clientID, remotePath string)
 // --- Task Implementations ---
 
 func (s *Service) runImportCompleted(ctx context.Context) (string, error) {
-	if s.downloaders == nil || s.files == nil {
-		return "0 imported (services unavailable)", nil
-	}
-	queue, err := s.downloaders.ListQueue(ctx)
-	if err != nil {
-		return "", err
-	}
-	mappings, _ := s.ListMappings(ctx)
-	settings, err := s.files.GetSettings(ctx)
-	if err != nil {
-		return "", err
-	}
-
-	imported := 0
-	failed := 0
-	var lastErr string
-	for _, item := range queue {
-		if item.Status != "completed" || strings.TrimSpace(item.SavePath) == "" {
-			continue
-		}
-
-		// Skip if already imported in download_history.
-		var already int
-		_ = s.db.QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM download_history WHERE release_title = ? AND status = 'imported'`,
-			item.Title,
-		).Scan(&already)
-		if already > 0 {
-			continue
-		}
-
-		localPath := ResolveLocalPath(mappings, item.ClientID, item.SavePath)
-		comicFiles := collectComicFiles(localPath)
-		if len(comicFiles) == 0 {
-			continue
-		}
-
-		seriesID, issueID := s.matchDownloadTarget(ctx, item.Title)
-		if seriesID == "" || issueID == "" {
-			continue
-		}
-
-		// Skip if this issue already has a file in the library.
-		var hasFile int
-		_ = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM book_files WHERE issue_id = ?", issueID).Scan(&hasFile)
-		if hasFile > 0 {
-			continue
-		}
-
-		if err := s.importSingleFile(ctx, settings, seriesID, issueID, comicFiles[0]); err != nil {
-			slog.Warn("auto-import failed", "title", item.Title, "error", err)
-			failed++
-			lastErr = err.Error()
-			continue
-		}
-
-		_, _ = s.db.ExecContext(ctx, `
-			UPDATE download_history SET status = 'imported'
-			WHERE (issue_id = ? OR release_title = ?) AND status = 'grabbed'`,
-			issueID, item.Title,
-		)
-		imported++
-
-		if s.notifier != nil {
-			_ = s.notifier.Dispatch(ctx, notify.EventImport, "Imported Release", fmt.Sprintf("%s imported into library.", item.Title))
-		}
-	}
-
-	if failed > 0 {
-		return fmt.Sprintf("%d imported, %d failed (%s)", imported, failed, lastErr), nil
-	}
-	return fmt.Sprintf("%d imported", imported), nil
-}
-
-func (s *Service) matchDownloadTarget(ctx context.Context, releaseTitle string) (seriesID, issueID string) {
-	normTitle := normalizeForMatch(releaseTitle)
-
-	// 1. Match in download_history for grabbed releases (exact or normalized prefix/contains,
-	// since torrent names often omit the indexer's release-group suffix like "-SHARIF").
-	// Always close rows before issuing any subsequent query because SQLite uses MaxOpenConns(1).
-	type histEntry struct{ seriesID, issueID, title string }
-	var history []histEntry
-	if hRows, err := s.db.QueryContext(ctx, `
-		SELECT series_id, issue_id, release_title FROM download_history
-		WHERE status = 'grabbed' AND series_id IS NOT NULL AND issue_id IS NOT NULL
-		ORDER BY created_at DESC LIMIT 50`); err == nil {
-		for hRows.Next() {
-			var e histEntry
-			if err := hRows.Scan(&e.seriesID, &e.issueID, &e.title); err == nil {
-				history = append(history, e)
-			}
-		}
-		_ = hRows.Close()
-	}
-	for _, e := range history {
-		normHist := normalizeForMatch(e.title)
-		if normHist != "" && normTitle != "" &&
-			(normHist == normTitle || strings.Contains(normHist, normTitle) || strings.Contains(normTitle, normHist)) {
-			return e.seriesID, e.issueID
-		}
-	}
-
-	// 2. Fallback: parse issue number and match against normalized series title (handles dots, underscores, accents).
-	parsed := indexer.ParseReleaseTitle(releaseTitle)
-	if parsed.IssueNumber == "" {
-		return "", ""
-	}
-	type seriesRow struct{ id, title string }
-	var seriesList []seriesRow
-	rows, err := s.db.QueryContext(ctx, "SELECT id, title FROM series")
-	if err != nil {
-		return "", ""
-	}
-	for rows.Next() {
-		var sr seriesRow
-		if err := rows.Scan(&sr.id, &sr.title); err == nil {
-			seriesList = append(seriesList, sr)
-		}
-	}
-	_ = rows.Close()
-
-	for _, sr := range seriesList {
-		normSeries := normalizeForMatch(sr.title)
-		if normSeries != "" && strings.Contains(normTitle, normSeries) {
-			var matchedIssue string
-			if err := s.db.QueryRowContext(ctx, `
-				SELECT id FROM issues WHERE series_id = ? AND number = ? LIMIT 1`,
-				sr.id, parsed.IssueNumber,
-			).Scan(&matchedIssue); err == nil && matchedIssue != "" {
-				return sr.id, matchedIssue
-			}
-		}
-	}
-	return "", ""
+	return s.runImportCompletedV2(ctx)
 }
 
 func normalizeForMatch(s string) string {
@@ -555,14 +422,14 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 		}
 	}
 
-	var seriesTitle, publisher, rfPath, folderName string
+	var seriesTitle, publisher, rfPath, folderName, rfNamingTemplate string
 	var startYear int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT s.title, s.publisher, s.start_year, rf.path, s.folder_name
+		SELECT s.title, s.publisher, s.start_year, rf.path, s.folder_name, rf.default_naming_template
 		FROM series s
 		JOIN root_folders rf ON rf.id = s.root_folder_id
 		WHERE s.id = ?`, seriesID).
-		Scan(&seriesTitle, &publisher, &startYear, &rfPath, &folderName)
+		Scan(&seriesTitle, &publisher, &startYear, &rfPath, &folderName, &rfNamingTemplate)
 	if err != nil {
 		return err
 	}
@@ -588,8 +455,12 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 		targetExt = "cbz"
 	}
 
+	namingTpl := strings.TrimSpace(rfNamingTemplate)
+	if namingTpl == "" {
+		namingTpl = settings.FileNamingTemplate
+	}
 	filename := files.FormatIssueFilename(
-		settings.FileNamingTemplate,
+		namingTpl,
 		files.SeriesNamingInfo{Title: seriesTitle, StartYear: startYear, Publisher: publisher},
 		files.IssueNamingInfo{Number: issNum, Title: issTitle, ReleaseDate: relDate, IssueType: issueType},
 		targetExt,

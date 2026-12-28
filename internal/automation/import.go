@@ -1,0 +1,793 @@
+package automation
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/foux/guttarr/internal/downloader"
+	"github.com/foux/guttarr/internal/indexer"
+	"github.com/foux/guttarr/internal/notify"
+	"github.com/google/uuid"
+)
+
+// EnrichedQueueItem extends a download client's queue item with Guttarr import state.
+type EnrichedQueueItem struct {
+	downloader.QueueItem
+	LocalPath    string `json:"local_path,omitempty"`
+	ImportState  string `json:"import_state"` // downloading | pending_import | partial | needs_manual_import | imported
+	ImportDetail string `json:"import_detail"`
+	FileCount    int    `json:"file_count"`
+}
+
+// ImportFileCandidate represents one comic archive discovered inside a completed download.
+type ImportFileCandidate struct {
+	Path             string `json:"path"`
+	RelativeName     string `json:"relative_name"`
+	Format           string `json:"format"`
+	SizeBytes        int64  `json:"size_bytes"`
+	SeriesID         string `json:"series_id,omitempty"`
+	IssueID          string `json:"issue_id,omitempty"`
+	AlreadyOnDisk    bool   `json:"already_on_disk"`
+	AltFormatSkipped bool   `json:"alt_format_skipped"`
+	DefaultSelected  bool   `json:"default_selected"`
+	Note             string `json:"note,omitempty"`
+}
+
+// ImportInspection describes all comic files discovered for a completed download and their auto-matches.
+type ImportInspection struct {
+	Title     string                `json:"title"`
+	LocalPath string                `json:"local_path"`
+	Files     []ImportFileCandidate `json:"files"`
+}
+
+// ManualImportItem specifies one user-confirmed file → (series, issue) mapping.
+type ManualImportItem struct {
+	Path            string `json:"path"`
+	SeriesID        string `json:"series_id"`
+	IssueID         string `json:"issue_id"`
+	ReplaceExisting bool   `json:"replace_existing,omitempty"`
+}
+
+// ManualImportRequest executes a manual interactive import.
+type ManualImportRequest struct {
+	ReleaseTitle string             `json:"release_title,omitempty"`
+	Items        []ManualImportItem `json:"items"`
+}
+
+// ManualImportResult summarizes a manual import execution.
+type ManualImportResult struct {
+	Imported int      `json:"imported"`
+	Skipped  int      `json:"skipped"`
+	Errors   []string `json:"errors,omitempty"`
+}
+
+var (
+	reStandaloneNum = regexp.MustCompile(`(?i)(?:^|[\s._\-#(])0*(\d{1,3}(?:\.\d{1,2})?)(?:[\s._\-)]|$)`)
+	reTrailingExt   = regexp.MustCompile(`(?i)\.(?:cbz|cbr|pdf|epub)$`)
+)
+
+func formatPreferenceRank(ext string) int {
+	switch strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ext), ".")) {
+	case "cbz":
+		return 4
+	case "cbr":
+		return 3
+	case "pdf":
+		return 2
+	case "epub":
+		return 1
+	default:
+		return 0
+	}
+}
+
+// titlesOverlap compares an indexer release title with a torrent/download name,
+// handling punctuation differences, trailing extensions, and reordered words (e.g. C411 swaps).
+func titlesOverlap(a, b string) bool {
+	na := normalizeForMatch(reTrailingExt.ReplaceAllString(strings.TrimSpace(a), ""))
+	nb := normalizeForMatch(reTrailingExt.ReplaceAllString(strings.TrimSpace(b), ""))
+	if na == "" || nb == "" {
+		return false
+	}
+	if na == nb || strings.Contains(na, nb) || strings.Contains(nb, na) {
+		return true
+	}
+
+	toksA := strings.Fields(na)
+	toksB := strings.Fields(nb)
+	setA := make(map[string]bool, len(toksA))
+	for _, t := range toksA {
+		setA[t] = true
+	}
+	setB := make(map[string]bool, len(toksB))
+	for _, t := range toksB {
+		setB[t] = true
+	}
+	minLen := min(len(setA), len(setB))
+	if minLen < 3 {
+		return false
+	}
+
+	common := 0
+	for t := range setA {
+		if setB[t] {
+			common++
+		}
+	}
+	return float64(common)/float64(minLen) >= 0.70
+}
+
+type seriesCandidateRow struct {
+	id        string
+	title     string
+	normRaw   string
+	normClean string
+}
+
+func (s *Service) loadAllSeriesForMatch(ctx context.Context) []seriesCandidateRow {
+	rows, err := s.db.QueryContext(ctx, "SELECT id, title FROM series")
+	if err != nil {
+		return nil
+	}
+	var out []seriesCandidateRow
+	for rows.Next() {
+		var sr seriesCandidateRow
+		if err := rows.Scan(&sr.id, &sr.title); err == nil {
+			sr.normRaw = normalizeForMatch(sr.title)
+			sr.normClean = normalizeForMatch(indexer.NormalizeSearchTitle(sr.title))
+			out = append(out, sr)
+		}
+	}
+	_ = rows.Close()
+
+	// Longest normalized series title first so more specific series win over prefixes.
+	sort.SliceStable(out, func(i, j int) bool {
+		return len(out[i].normClean) > len(out[j].normClean)
+	})
+	return out
+}
+
+func matchSeriesInText(seriesList []seriesCandidateRow, text string) string {
+	normText := normalizeForMatch(text)
+	normCleanText := normalizeForMatch(indexer.NormalizeSearchTitle(text))
+	if normText == "" {
+		return ""
+	}
+	for _, sr := range seriesList {
+		if sr.normRaw != "" && containsWholePhrase(normText, sr.normRaw) {
+			return sr.id
+		}
+		if sr.normClean != "" && (containsWholePhrase(normText, sr.normClean) || containsWholePhrase(normCleanText, sr.normClean)) {
+			return sr.id
+		}
+	}
+	return ""
+}
+
+func containsWholePhrase(haystack, needle string) bool {
+	if needle == "" || haystack == "" {
+		return false
+	}
+	return strings.Contains(" "+haystack+" ", " "+needle+" ")
+}
+
+type issueCandidateRow struct {
+	id         string
+	number     string
+	normNum    string
+	title      string
+	foldedName string
+	hasFile    bool
+}
+
+func (s *Service) loadSeriesIssuesForMatch(ctx context.Context, seriesID string) []issueCandidateRow {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT i.id, i.number, i.title,
+		       EXISTS(SELECT 1 FROM book_files bf WHERE bf.issue_id = i.id) AS has_file
+		FROM issues i
+		WHERE i.series_id = ?
+		ORDER BY i.sort_order ASC`, seriesID)
+	if err != nil {
+		return nil
+	}
+	var out []issueCandidateRow
+	for rows.Next() {
+		var r issueCandidateRow
+		var hf int
+		if err := rows.Scan(&r.id, &r.number, &r.title, &hf); err == nil {
+			r.normNum = normalizeIssueKey(r.number)
+			r.hasFile = hf == 1
+			if !indexer.IsGenericIssueTitle(r.title, r.number) {
+				r.foldedName = indexer.FoldForTitleMatch(r.title)
+			}
+			out = append(out, r)
+		}
+	}
+	_ = rows.Close()
+	return out
+}
+
+func normalizeIssueKey(num string) string {
+	cleaned := strings.ToLower(strings.TrimLeft(strings.TrimSpace(num), "#0"))
+	if cleaned == "" && strings.TrimSpace(num) != "" {
+		return "0"
+	}
+	return cleaned
+}
+
+func matchFileAgainstIssues(fileName string, issues []issueCandidateRow) (issueID string, alreadyOnDisk bool) {
+	baseNoExt := strings.TrimSuffix(filepath.Base(fileName), filepath.Ext(fileName))
+	parsed := indexer.ParseReleaseTitle(baseNoExt)
+
+	// 1. Primary: explicit parsed issue number (T03, #3, Vol.3, HS1, INT1) when not a pack.
+	if !parsed.IsPack && parsed.IssueNumber != "" {
+		want := normalizeIssueKey(parsed.IssueNumber)
+		for _, iss := range issues {
+			if iss.normNum == want {
+				return iss.id, iss.hasFile
+			}
+		}
+	}
+
+	// 2. Fallback: standalone number token in filename (e.g. "Young Black Jack 03.cbz"), excluding 4-digit years.
+	strippedYear := regexp.MustCompile(`\b(?:19|20)\d{2}\b`).ReplaceAllString(baseNoExt, " ")
+	matches := reStandaloneNum.FindAllStringSubmatch(strippedYear, -1)
+	if len(matches) > 0 {
+		// Take the last numeric token before year/tags (often the volume number after series name).
+		for i := len(matches) - 1; i >= 0; i-- {
+			tok := matches[i][1]
+			if n, err := strconv.Atoi(strings.Split(tok, ".")[0]); err == nil && n >= 0 && n <= 999 {
+				want := normalizeIssueKey(tok)
+				for _, iss := range issues {
+					if iss.normNum == want {
+						return iss.id, iss.hasFile
+					}
+				}
+			}
+		}
+	}
+
+	// 3. Fallback: non-generic album title contained in filename (e.g. "Le Retour de Lagaffe (2023).cbz").
+	foldedFile := indexer.FoldForTitleMatch(baseNoExt)
+	if foldedFile != "" {
+		bestLen := 0
+		var best issueCandidateRow
+		for _, iss := range issues {
+			if iss.foldedName != "" && len(iss.foldedName) > bestLen && strings.Contains(foldedFile, iss.foldedName) {
+				bestLen = len(iss.foldedName)
+				best = iss
+			}
+		}
+		if bestLen > 0 {
+			return best.id, best.hasFile
+		}
+	}
+
+	return "", false
+}
+
+// InspectDownload scans a completed download path, auto-matches every comic file to a series/issue,
+// and deduplicates multi-format duplicates using format preference (CBZ > CBR > PDF > EPUB).
+func (s *Service) InspectDownload(ctx context.Context, clientID, title, savePath string) (*ImportInspection, error) {
+	mappings, _ := s.ListMappings(ctx)
+	localPath := ResolveLocalPath(mappings, clientID, savePath)
+	comicFiles := collectComicFiles(localPath)
+
+	insp := &ImportInspection{
+		Title:     title,
+		LocalPath: localPath,
+		Files:     make([]ImportFileCandidate, 0, len(comicFiles)),
+	}
+	if len(comicFiles) == 0 {
+		return insp, nil
+	}
+
+	// Sort files deterministically (natural path order).
+	sort.Strings(comicFiles)
+
+	// Detect whether all files share a single filename stem (e.g. single file or multi-format CBZ+CBR+PDF of one album).
+	distinctStems := make(map[string]bool)
+	for _, fPath := range comicFiles {
+		base := strings.ToLower(filepath.Base(fPath))
+		stem := strings.TrimSuffix(base, strings.ToLower(filepath.Ext(base)))
+		distinctStems[stem] = true
+	}
+	singleStem := len(distinctStems) <= 1
+
+	// Try download_history first for series/issue hint.
+	histSeriesID, histIssueID := s.matchDownloadHistory(ctx, title)
+	seriesList := s.loadAllSeriesForMatch(ctx)
+	if histSeriesID == "" {
+		histSeriesID = matchSeriesInText(seriesList, title)
+	}
+
+	// Cache loaded issues per series ID to avoid repeated queries.
+	issuesBySeries := make(map[string][]issueCandidateRow)
+	getIssues := func(sid string) []issueCandidateRow {
+		if sid == "" {
+			return nil
+		}
+		if list, ok := issuesBySeries[sid]; ok {
+			return list
+		}
+		list := s.loadSeriesIssuesForMatch(ctx, sid)
+		issuesBySeries[sid] = list
+		return list
+	}
+
+	for _, fPath := range comicFiles {
+		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(fPath)), ".")
+		var size int64
+		if fi, err := os.Stat(fPath); err == nil {
+			size = fi.Size()
+		}
+		relName := filepath.Base(fPath)
+		if localPath != "" && localPath != fPath {
+			if rel, err := filepath.Rel(localPath, fPath); err == nil && !strings.HasPrefix(rel, "..") {
+				relName = filepath.ToSlash(rel)
+			}
+		}
+
+		sid := histSeriesID
+		if sid == "" {
+			sid = matchSeriesInText(seriesList, relName)
+		}
+
+		var issID string
+		var alreadyOnDisk bool
+		issues := getIssues(sid)
+		if len(issues) > 0 {
+			issID, alreadyOnDisk = matchFileAgainstIssues(relName, issues)
+			// If single-file (or multi-format single album), also try matching against the torrent/folder title,
+			// then trust download_history's exact issue_id if still unmatched.
+			if issID == "" && singleStem {
+				issID, alreadyOnDisk = matchFileAgainstIssues(title, issues)
+			}
+			if issID == "" && singleStem && histIssueID != "" && sid == histSeriesID {
+				for _, iss := range issues {
+					if iss.id == histIssueID {
+						issID = iss.id
+						alreadyOnDisk = iss.hasFile
+						break
+					}
+				}
+			}
+		}
+
+		insp.Files = append(insp.Files, ImportFileCandidate{
+			Path:          fPath,
+			RelativeName:  relName,
+			Format:        ext,
+			SizeBytes:     size,
+			SeriesID:      sid,
+			IssueID:       issID,
+			AlreadyOnDisk: alreadyOnDisk,
+		})
+	}
+
+	// Deduplicate multi-format files targeting the exact same (series_id, issue_id):
+	// prefer CBZ > CBR > PDF > EPUB so e.g. [CBZ].[CBR].[PDF] automatically picks CBZ.
+	bestIdxByTarget := make(map[string]int)
+	for i := range insp.Files {
+		f := &insp.Files[i]
+		if f.SeriesID == "" || f.IssueID == "" {
+			continue
+		}
+		key := f.SeriesID + "|" + f.IssueID
+		if prevIdx, exists := bestIdxByTarget[key]; !exists {
+			bestIdxByTarget[key] = i
+		} else {
+			prevRank := formatPreferenceRank(insp.Files[prevIdx].Format)
+			curRank := formatPreferenceRank(f.Format)
+			if curRank > prevRank {
+				insp.Files[prevIdx].AltFormatSkipped = true
+				insp.Files[prevIdx].Note = fmt.Sprintf("Alt format (%s preferred)", strings.ToUpper(f.Format))
+				bestIdxByTarget[key] = i
+			} else {
+				f.AltFormatSkipped = true
+				f.Note = fmt.Sprintf("Alt format (%s preferred)", strings.ToUpper(insp.Files[prevIdx].Format))
+			}
+		}
+	}
+
+	// Set DefaultSelected: pre-select matched, non-duplicate-format files that are not yet on disk.
+	// For unmatched files, pre-select only if there are no ready-to-import matched files (so stray extras in a pack
+	// don't block importing the matched volumes).
+	readyMatched := 0
+	for i := range insp.Files {
+		f := &insp.Files[i]
+		if !f.AltFormatSkipped && f.SeriesID != "" && f.IssueID != "" && !f.AlreadyOnDisk {
+			readyMatched++
+		}
+	}
+	for i := range insp.Files {
+		f := &insp.Files[i]
+		switch {
+		case f.AltFormatSkipped:
+			f.DefaultSelected = false
+		case f.SeriesID == "" || f.IssueID == "":
+			f.DefaultSelected = readyMatched == 0
+			f.Note = "Select series & issue"
+		case f.AlreadyOnDisk:
+			f.DefaultSelected = false
+			f.Note = "Already on disk"
+		default:
+			f.DefaultSelected = true
+			f.Note = "Ready to import"
+		}
+	}
+
+	return insp, nil
+}
+
+// ListEnrichedQueue returns the unified download queue annotated with Guttarr import state
+// and sorted by actionable priority (downloading → needs_manual_import → partial → pending_import → imported).
+func (s *Service) ListEnrichedQueue(ctx context.Context) ([]EnrichedQueueItem, error) {
+	if s.downloaders == nil {
+		return []EnrichedQueueItem{}, nil
+	}
+	rawItems, err := s.downloaders.ListQueue(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mappings, _ := s.ListMappings(ctx)
+
+	// Load imported history titles once (close rows immediately for MaxOpenConns(1)).
+	importedTitles := s.loadImportedHistoryTitles(ctx)
+
+	out := make([]EnrichedQueueItem, 0, len(rawItems))
+	for _, item := range rawItems {
+		localPath := ResolveLocalPath(mappings, item.ClientID, item.SavePath)
+		eq := EnrichedQueueItem{
+			QueueItem: item,
+			LocalPath: localPath,
+		}
+
+		if item.Status != "completed" {
+			eq.ImportState = "downloading"
+			if item.Status != "" {
+				eq.ImportDetail = strings.ToUpper(item.Status[:1]) + item.Status[1:]
+			} else {
+				eq.ImportDetail = "Downloading"
+			}
+			out = append(out, eq)
+			continue
+		}
+
+		insp, err := s.InspectDownload(ctx, item.ClientID, item.Title, item.SavePath)
+		if err != nil || len(insp.Files) == 0 {
+			if hasImportedHistoryMatch(importedTitles, item.Title) {
+				eq.ImportState = "imported"
+				eq.ImportDetail = "Imported into library"
+			} else {
+				eq.ImportState = "needs_manual_import"
+				eq.ImportDetail = "No comic files found at mapped path"
+			}
+			out = append(out, eq)
+			continue
+		}
+
+		eq.FileCount = len(insp.Files)
+		readyNew := 0
+		alreadyOwned := 0
+		unmatched := 0
+		for _, f := range insp.Files {
+			if f.AltFormatSkipped {
+				continue
+			}
+			if f.SeriesID == "" || f.IssueID == "" {
+				unmatched++
+			} else if f.AlreadyOnDisk {
+				alreadyOwned++
+			} else {
+				readyNew++
+			}
+		}
+
+		switch {
+		case readyNew == 0 && unmatched == 0 && (alreadyOwned > 0 || hasImportedHistoryMatch(importedTitles, item.Title)):
+			eq.ImportState = "imported"
+			if alreadyOwned == 1 {
+				eq.ImportDetail = "Imported (1 file in library)"
+			} else {
+				eq.ImportDetail = fmt.Sprintf("Imported (%d files in library)", alreadyOwned)
+			}
+		case unmatched > 0 && alreadyOwned == 0 && readyNew == 0:
+			eq.ImportState = "needs_manual_import"
+			eq.ImportDetail = fmt.Sprintf("%d unmatched file(s) — select series & issue", unmatched)
+		case unmatched > 0 || (readyNew > 0 && alreadyOwned > 0):
+			eq.ImportState = "partial"
+			parts := make([]string, 0, 3)
+			if readyNew > 0 {
+				parts = append(parts, fmt.Sprintf("%d new to import", readyNew))
+			}
+			if alreadyOwned > 0 {
+				parts = append(parts, fmt.Sprintf("%d on disk", alreadyOwned))
+			}
+			if unmatched > 0 {
+				parts = append(parts, fmt.Sprintf("%d unmatched", unmatched))
+			}
+			eq.ImportDetail = strings.Join(parts, " · ")
+		case readyNew > 0:
+			eq.ImportState = "pending_import"
+			eq.ImportDetail = fmt.Sprintf("Ready: %d file(s) awaiting auto-import", readyNew)
+		default:
+			eq.ImportState = "needs_manual_import"
+			eq.ImportDetail = "Review files to import"
+		}
+
+		out = append(out, eq)
+	}
+
+	sort.SliceStable(out, func(i, j int) bool {
+		ri := importStatePriority(out[i].ImportState)
+		rj := importStatePriority(out[j].ImportState)
+		if ri != rj {
+			return ri < rj
+		}
+		return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title)
+	})
+
+	return out, nil
+}
+
+func importStatePriority(state string) int {
+	switch state {
+	case "downloading":
+		return 0
+	case "needs_manual_import":
+		return 1
+	case "partial":
+		return 2
+	case "pending_import":
+		return 3
+	case "imported":
+		return 4
+	default:
+		return 5
+	}
+}
+
+// ExecuteManualImport imports the user-selected file → (series, issue) mappings using the full pipeline
+// (hardlink/convert, rename, auto-enrichment, and ComicInfo.xml embedding).
+func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportRequest) (*ManualImportResult, error) {
+	if s.files == nil {
+		return nil, errors.New("file service unavailable")
+	}
+	if len(req.Items) == 0 {
+		return nil, errors.New("at least one file must be selected for import")
+	}
+
+	settings, err := s.files.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	res := &ManualImportResult{}
+	seenTargets := make(map[string]bool)
+
+	for _, item := range req.Items {
+		cleanPath := filepath.Clean(strings.TrimSpace(item.Path))
+		if cleanPath == "" || !isComicExt(cleanPath) {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: unsupported comic file", item.Path))
+			continue
+		}
+		if strings.TrimSpace(item.SeriesID) == "" || strings.TrimSpace(item.IssueID) == "" {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: series and issue are required", filepath.Base(cleanPath)))
+			continue
+		}
+		targetKey := item.SeriesID + "|" + item.IssueID
+		if seenTargets[targetKey] {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: duplicate target issue selected", filepath.Base(cleanPath)))
+			continue
+		}
+		seenTargets[targetKey] = true
+
+		fi, statErr := os.Stat(cleanPath)
+		if statErr != nil || fi.IsDir() {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: file not found on disk", filepath.Base(cleanPath)))
+			continue
+		}
+
+		// Check whether target issue already has a file in library.
+		var existingFileID, existingRelPath string
+		_ = s.db.QueryRowContext(ctx,
+			"SELECT id, relative_path FROM book_files WHERE issue_id = ? LIMIT 1",
+			item.IssueID,
+		).Scan(&existingFileID, &existingRelPath)
+
+		if existingFileID != "" {
+			if !item.ReplaceExisting {
+				res.Skipped++
+				continue
+			}
+			// Remove existing DB row and old file if we're replacing it.
+			var rfPath, folderName string
+			_ = s.db.QueryRowContext(ctx, `
+				SELECT rf.path, s.folder_name
+				FROM series s JOIN root_folders rf ON rf.id = s.root_folder_id
+				WHERE s.id = ?`, item.SeriesID,
+			).Scan(&rfPath, &folderName)
+			if rfPath != "" && existingRelPath != "" {
+				_ = os.Remove(filepath.Join(rfPath, folderName, filepath.FromSlash(existingRelPath)))
+			}
+			_, _ = s.db.ExecContext(ctx, "DELETE FROM book_files WHERE id = ?", existingFileID)
+		}
+
+		if err := s.importSingleFile(ctx, settings, item.SeriesID, item.IssueID, cleanPath); err != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", filepath.Base(cleanPath), err))
+			continue
+		}
+
+		s.markHistoryImported(ctx, item.SeriesID, item.IssueID, req.ReleaseTitle)
+		res.Imported++
+
+		if s.notifier != nil {
+			_ = s.notifier.Dispatch(ctx, notify.EventImport, "Manually Imported Release",
+				fmt.Sprintf("%s imported into library.", filepath.Base(cleanPath)))
+		}
+	}
+
+	return res, nil
+}
+
+func (s *Service) matchDownloadHistory(ctx context.Context, releaseTitle string) (seriesID, issueID string) {
+	type histEntry struct{ seriesID, issueID, title string }
+	var history []histEntry
+	if hRows, err := s.db.QueryContext(ctx, `
+		SELECT COALESCE(series_id, ''), COALESCE(issue_id, ''), release_title
+		FROM download_history
+		WHERE status IN ('grabbed', 'imported') AND series_id IS NOT NULL AND series_id != ''
+		ORDER BY created_at DESC LIMIT 80`); err == nil {
+		for hRows.Next() {
+			var e histEntry
+			if err := hRows.Scan(&e.seriesID, &e.issueID, &e.title); err == nil {
+				history = append(history, e)
+			}
+		}
+		_ = hRows.Close()
+	}
+	for _, e := range history {
+		if titlesOverlap(e.title, releaseTitle) {
+			return e.seriesID, e.issueID
+		}
+	}
+	return "", ""
+}
+
+func (s *Service) loadImportedHistoryTitles(ctx context.Context) []string {
+	var titles []string
+	rows, err := s.db.QueryContext(ctx, "SELECT release_title FROM download_history WHERE status = 'imported' ORDER BY created_at DESC LIMIT 200")
+	if err != nil {
+		return nil
+	}
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err == nil && t != "" {
+			titles = append(titles, t)
+		}
+	}
+	_ = rows.Close()
+	return titles
+}
+
+func hasImportedHistoryMatch(importedTitles []string, torrentTitle string) bool {
+	for _, t := range importedTitles {
+		if titlesOverlap(t, torrentTitle) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, torrentTitle string) {
+	// Update any matching grabbed history entries (by issue_id or token-overlap title).
+	type hRow struct{ id, title string }
+	var grabbed []hRow
+	if rows, err := s.db.QueryContext(ctx,
+		"SELECT id, release_title FROM download_history WHERE status = 'grabbed' ORDER BY created_at DESC LIMIT 80",
+	); err == nil {
+		for rows.Next() {
+			var r hRow
+			if err := rows.Scan(&r.id, &r.title); err == nil {
+				grabbed = append(grabbed, r)
+			}
+		}
+		_ = rows.Close()
+	}
+
+	updated := false
+	for _, g := range grabbed {
+		if torrentTitle != "" && titlesOverlap(g.title, torrentTitle) {
+			_, _ = s.db.ExecContext(ctx, "UPDATE download_history SET status = 'imported' WHERE id = ?", g.id)
+			updated = true
+		}
+	}
+	if issueID != "" {
+		res, err := s.db.ExecContext(ctx, "UPDATE download_history SET status = 'imported' WHERE issue_id = ? AND status = 'grabbed'", issueID)
+		if err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				updated = true
+			}
+		}
+	}
+	if !updated && torrentTitle != "" {
+		_, _ = s.db.ExecContext(ctx, `
+			INSERT INTO download_history (id, series_id, issue_id, release_title, indexer_name, protocol, status, created_at)
+			VALUES (?, ?, ?, ?, 'manual', 'torrent', 'imported', ?)`,
+			uuid.NewString(), seriesID, issueID, torrentTitle, time.Now().UTC(),
+		)
+	}
+}
+
+func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
+	if s.downloaders == nil || s.files == nil {
+		return "0 imported (services unavailable)", nil
+	}
+	queue, err := s.downloaders.ListQueue(ctx)
+	if err != nil {
+		return "", err
+	}
+	settings, err := s.files.GetSettings(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	imported := 0
+	skipped := 0
+	failed := 0
+	var lastErr string
+
+	for _, item := range queue {
+		if item.Status != "completed" || strings.TrimSpace(item.SavePath) == "" {
+			continue
+		}
+
+		insp, err := s.InspectDownload(ctx, item.ClientID, item.Title, item.SavePath)
+		if err != nil || len(insp.Files) == 0 {
+			continue
+		}
+
+		itemImported := 0
+		for _, cand := range insp.Files {
+			if cand.AltFormatSkipped {
+				continue
+			}
+			if cand.SeriesID == "" || cand.IssueID == "" {
+				continue
+			}
+			if cand.AlreadyOnDisk {
+				skipped++
+				continue
+			}
+			if err := s.importSingleFile(ctx, settings, cand.SeriesID, cand.IssueID, cand.Path); err != nil {
+				slog.Warn("auto-import failed", "title", item.Title, "file", cand.RelativeName, "error", err)
+				failed++
+				lastErr = err.Error()
+				continue
+			}
+			s.markHistoryImported(ctx, cand.SeriesID, cand.IssueID, item.Title)
+			imported++
+			itemImported++
+		}
+
+		if itemImported > 0 && s.notifier != nil {
+			msg := fmt.Sprintf("%s imported into library (%d file(s)).", item.Title, itemImported)
+			_ = s.notifier.Dispatch(ctx, notify.EventImport, "Imported Release", msg)
+		}
+	}
+
+	if failed > 0 {
+		return fmt.Sprintf("%d imported, %d failed (%s)", imported, failed, lastErr), nil
+	}
+	return fmt.Sprintf("%d imported", imported), nil
+}

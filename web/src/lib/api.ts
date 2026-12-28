@@ -406,6 +406,42 @@ export interface QueueItem {
   speed_bytes: number;
   save_path?: string;
   category: string;
+  local_path?: string;
+  import_state?: 'downloading' | 'pending_import' | 'partial' | 'needs_manual_import' | 'imported';
+  import_detail?: string;
+  file_count?: number;
+}
+
+export interface ImportFileCandidate {
+  path: string;
+  relative_name: string;
+  format: string;
+  size_bytes: number;
+  series_id?: string;
+  issue_id?: string;
+  already_on_disk: boolean;
+  alt_format_skipped: boolean;
+  default_selected: boolean;
+  note?: string;
+}
+
+export interface ImportInspection {
+  title: string;
+  local_path: string;
+  files: ImportFileCandidate[];
+}
+
+export interface ManualImportItem {
+  path: string;
+  series_id: string;
+  issue_id: string;
+  replace_existing?: boolean;
+}
+
+export interface ManualImportResult {
+  imported: number;
+  skipped: number;
+  errors?: string[];
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -775,6 +811,16 @@ export const api = {
       { method: 'POST' },
     ),
   listQueue: () => request<{ items: QueueItem[] }>('/api/v1/queue'),
+  inspectDownload: (payload: { client_id?: string; title?: string; save_path: string }) =>
+    request<ImportInspection>('/api/v1/import/inspect', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  executeManualImport: (payload: { release_title?: string; items: ManualImportItem[] }) =>
+    request<ManualImportResult>('/api/v1/import/manual', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   // Phase 5: Calendar, Automation & Notifications
   listCalendar: (start: string, end: string) =>
