@@ -25,6 +25,8 @@ var (
 	bedethequeAlbumIDRe  = regexp.MustCompile(`(?:bt-album-|album-|-)(\d+)(?:\.html)?$`)
 	bedethequeISBNRe     = regexp.MustCompile(`\b(97[89][0-9\-]{10,15}|[0-9]{10})\b`)
 	bedethequeYearRe     = regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
+	bedethequeNoteRe     = regexp.MustCompile(`(?i)note\s*:\s*([0-9]+(?:[.,][0-9]+)?)\s*/\s*([0-9]+)`)
+	bedethequeCurrentRe  = regexp.MustCompile(`(?i)currently\s+([0-9]+(?:[.,][0-9]+)?)\s*/\s*10`)
 )
 
 type cachedLetterIndex struct {
@@ -235,10 +237,27 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 					}
 				}
 			case currentIssue == nil && details.Synopsis == "" &&
-				(hasClass(class, "serie-synopsis") || hasClass(class, "synopsis") || hasClass(class, "bdt-synopsis") || itemprop == "description"):
+				(hasClass(class, "bdt-sh-resume") || hasClass(class, "serie-synopsis") || hasClass(class, "synopsis") || hasClass(class, "bdt-synopsis") || itemprop == "description"):
 				details.Synopsis = cleanWhitespace(nodeText(n))
+			case currentIssue == nil && n.Data == "a" && hasClass(class, "bdt-sh-genre"):
+				if g := cleanWhitespace(nodeText(n)); g != "" {
+					details.Genres = AppendUniqueCSV(details.Genres, g)
+				}
+			case currentIssue == nil && n.Data == "li" && strings.Contains(strings.ToLower(getAttr(n, "title")), "origine"):
+				if orig := cleanWhitespace(nodeText(n)); orig != "" {
+					details.Tags = AppendUniqueCSV(details.Tags, orig)
+					if strings.Contains(strings.ToLower(orig), "manga") {
+						details.MediaType = "manga"
+					}
+				}
+			case currentIssue == nil && n.Data == "li" && strings.Contains(strings.ToLower(getAttr(n, "title")), "langue"):
+				if l := NormalizeLanguageISO(cleanWhitespace(nodeText(n))); l != "" {
+					details.LanguageISO = l
+				}
+			case currentIssue == nil && n.Data == "div" && hasClass(class, "bdt-sh-meta"):
+				parseBedethequeSeriesMetaTags(n, details)
 			case currentIssue != nil && currentIssue.Summary == "" &&
-				(hasClass(class, "bdt-album-synopsis") || hasClass(class, "album-synopsis") || itemprop == "description"):
+				(hasClass(class, "bdt-ah-resume") || hasClass(class, "bdt-album-synopsis") || hasClass(class, "album-synopsis") || itemprop == "description"):
 				currentIssue.Summary = cleanWhitespace(nodeText(n))
 			case itemprop == "ratingValue":
 				if r := parseBedethequeRating(nodeText(n)); r > 0 {
@@ -249,7 +268,9 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 					}
 				}
 			case n.Data == "dl":
-				parseBedethequeDL(n, details, currentIssue)
+				if parseBedethequeDL(n, details, currentIssue) {
+					return
+				}
 			case n.Data == "a" && itemprop == "url":
 				href := getAttr(n, "href")
 				rawName := cleanWhitespace(nodeText(n))
@@ -332,6 +353,8 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 	}
 
 	sortIssues(details.Issues)
+	var ratingSum float64
+	var ratingCount int
 	for _, iss := range details.Issues {
 		if details.CoverURL == "" && iss.CoverURL != "" {
 			details.CoverURL = iss.CoverURL
@@ -343,12 +366,103 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 				}
 			}
 		}
+		if iss.CommunityRating > 0 {
+			ratingSum += iss.CommunityRating
+			ratingCount++
+		}
+	}
+	if details.CommunityRating == 0 && ratingCount > 0 {
+		details.CommunityRating = NormalizeCommunityRating(ratingSum/float64(ratingCount), 5)
 	}
 
 	return details, nil
 }
 
-func parseBedethequeDL(dl *html.Node, details *SeriesDetails, currentIssue *IssueMetadata) {
+// GetIssue fetches detailed per-album metadata (including the per-album summary in p.bdt-ah-resume)
+// from Bedetheque's canonical album endpoint (/BD-_-<albumID>.html).
+func (p *BedethequeProvider) GetIssue(ctx context.Context, cfg ProviderConfig, externalID string) (*IssueMetadata, error) {
+	baseURL := strings.TrimRight(cfg.BaseURL, "/")
+	albumURL := fmt.Sprintf("%s/BD-_-%s.html", baseURL, url.PathEscape(externalID))
+	doc, err := p.fetchHTML(ctx, albumURL)
+	if err != nil {
+		return nil, err
+	}
+
+	iss := &IssueMetadata{
+		ExternalID: externalID,
+	}
+	dummySeries := &SeriesDetails{}
+
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			class := getAttr(n, "class")
+			itemprop := getAttr(n, "itemprop")
+			switch {
+			case n.Data == "link" && getAttr(n, "rel") == "canonical" && iss.ExternalURL == "":
+				if href := strings.TrimSpace(getAttr(n, "href")); href != "" {
+					iss.ExternalURL = href
+				}
+			case iss.Summary == "" && (hasClass(class, "bdt-ah-resume") || hasClass(class, "bdt-album-synopsis") || itemprop == "description"):
+				iss.Summary = cleanWhitespace(nodeText(n))
+			case itemprop == "ratingValue" && iss.CommunityRating == 0:
+				if r := parseBedethequeRating(nodeText(n)); r > 0 {
+					iss.CommunityRating = r
+				}
+			case n.Data == "dl":
+				if parseBedethequeDL(n, dummySeries, iss) {
+					return
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+
+	return iss, nil
+}
+
+func parseBedethequeSeriesMetaTags(div *html.Node, details *SeriesDetails) {
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "a" {
+			class := getAttr(n, "class")
+			if hasClass(class, "bdt-tag") && !hasClass(class, "bdt-tag--ajout") {
+				tag := cleanWhitespace(nodeText(n))
+				if tag != "" {
+					details.Tags = AppendUniqueCSV(details.Tags, tag)
+					if details.AgeRating == "" {
+						if r := NormalizeAgeRating(tag); r != "" {
+							details.AgeRating = r
+						}
+					}
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(div)
+}
+
+// parseBedethequeDL parses a <dl> block. When <dt> labels are present it handles all fields
+// including microdata (datePublished, publisher, isbn) and returns true so the outer walker
+// does not re-process <dd> children (e.g. Couleurs spans also tagged itemprop="illustrator").
+func parseBedethequeDL(dl *html.Node, details *SeriesDetails, currentIssue *IssueMetadata) bool {
+	hasDT := false
+	for c := dl.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.Data == "dt" {
+			hasDT = true
+			break
+		}
+	}
+	if !hasDT {
+		return false
+	}
+
 	var currentLabel string
 	for c := dl.FirstChild; c != nil; c = c.NextSibling {
 		if c.Type != html.ElementNode {
@@ -358,6 +472,17 @@ func parseBedethequeDL(dl *html.Node, details *SeriesDetails, currentIssue *Issu
 		case "dt":
 			currentLabel = foldAccents(strings.TrimRight(cleanWhitespace(nodeText(c)), " :"))
 		case "dd":
+			extractBedethequeDDMicrodata(c, details, currentIssue)
+			if hasClass(getAttr(c, "class"), "bdt-sh-eval") || strings.Contains(currentLabel, "evaluation") {
+				if r := parseBedethequeEvalBlock(nodeText(c)); r > 0 {
+					if currentIssue != nil && currentIssue.CommunityRating == 0 {
+						currentIssue.CommunityRating = r
+					} else if currentIssue == nil && details.CommunityRating == 0 {
+						details.CommunityRating = r
+					}
+				}
+				continue
+			}
 			if currentLabel == "" {
 				continue
 			}
@@ -370,6 +495,62 @@ func parseBedethequeDL(dl *html.Node, details *SeriesDetails, currentIssue *Issu
 			}
 		}
 	}
+	return true
+}
+
+func extractBedethequeDDMicrodata(dd *html.Node, details *SeriesDetails, currentIssue *IssueMetadata) {
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			itemprop := getAttr(n, "itemprop")
+			switch {
+			case n.Data == "meta" && itemprop == "datePublished" && currentIssue != nil && currentIssue.ReleaseDate == "":
+				if content := strings.TrimSpace(getAttr(n, "content")); content != "" {
+					currentIssue.ReleaseDate = content
+				}
+			case itemprop == "publisher":
+				if pub := cleanWhitespace(nodeText(n)); pub != "" && details.Publisher == "" {
+					details.Publisher = pub
+				}
+			case itemprop == "isbn" && currentIssue != nil && currentIssue.ISBN == "":
+				currentIssue.ISBN = cleanWhitespace(nodeText(n))
+			case itemprop == "ratingValue":
+				if r := parseBedethequeRating(nodeText(n)); r > 0 {
+					if currentIssue != nil && currentIssue.CommunityRating == 0 {
+						currentIssue.CommunityRating = r
+					} else if currentIssue == nil && details.CommunityRating == 0 {
+						details.CommunityRating = r
+					}
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(dd)
+}
+
+func parseBedethequeEvalBlock(txt string) float64 {
+	if m := bedethequeNoteRe.FindStringSubmatch(txt); len(m) >= 3 {
+		num, err1 := strconv.ParseFloat(strings.ReplaceAll(m[1], ",", "."), 64)
+		den, err2 := strconv.ParseFloat(strings.ReplaceAll(m[2], ",", "."), 64)
+		if err1 == nil && err2 == nil && den > 0 {
+			return NormalizeCommunityRating(num, den)
+		}
+	}
+	// Bedetheque's unit-rating writes "Currently 3.98/10" even though the underlying scale is 0..5.
+	if m := bedethequeCurrentRe.FindStringSubmatch(txt); len(m) >= 2 {
+		val, err := strconv.ParseFloat(strings.ReplaceAll(m[1], ",", "."), 64)
+		if err == nil && val > 0 {
+			scale := 5.0
+			if val > 5 {
+				scale = 10.0
+			}
+			return NormalizeCommunityRating(val, scale)
+		}
+	}
+	return 0
 }
 
 func applyBedethequeSeriesField(details *SeriesDetails, label, val string) {

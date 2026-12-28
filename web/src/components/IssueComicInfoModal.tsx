@@ -259,16 +259,18 @@ export function IssueComicInfoModal({
             <span>Include &lt;Pages&gt; index in preview</span>
           </label>
           <div className="flex flex-wrap items-center gap-2">
-            {isAdmin && series.primary_metadata_provider === 'comicvine' && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleRefreshIssue()}
-                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
-              >
-                {busy ? 'Refreshing…' : '↻ Refresh Issue Metadata'}
-              </button>
-            )}
+            {isAdmin &&
+              (series.primary_metadata_provider === 'comicvine' ||
+                series.primary_metadata_provider === 'bedetheque') && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleRefreshIssue()}
+                  className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
+                >
+                  {busy ? 'Refreshing…' : '↻ Refresh Issue Metadata'}
+                </button>
+              )}
             <button
               type="button"
               onClick={onClose}
