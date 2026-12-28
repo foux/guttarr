@@ -402,6 +402,13 @@ func (p *ComicVineProvider) getJSON(ctx context.Context, endpoint string, target
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == 420 {
+		return &RateLimitError{
+			Provider:   p.ID(),
+			StatusCode: resp.StatusCode,
+			RetryAfter: ParseRetryAfter(resp.Header.Get("Retry-After"), 60*time.Second),
+		}
+	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("comic vine returned HTTP %d", resp.StatusCode)
 	}

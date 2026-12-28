@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/foux/guttarr/internal/auth"
 	"github.com/foux/guttarr/internal/automation"
+	"github.com/foux/guttarr/internal/bulk"
 	"github.com/foux/guttarr/internal/downloader"
 	"github.com/foux/guttarr/internal/files"
 	"github.com/foux/guttarr/internal/filesystem"
@@ -49,6 +50,7 @@ type Server struct {
 	downloaders *downloader.Service
 	notifier    *notify.Service
 	automation  *automation.Service
+	bulk        *bulk.Service
 	jobs        *jobs.Tracker
 	version     string
 	publicURL   string
@@ -78,6 +80,7 @@ func NewServer(opts Options) *Server {
 	dlSvc := downloader.NewService(opts.DB, nil)
 	notSvc := notify.NewService(opts.DB, nil)
 	autoSvc := automation.NewService(opts.DB, libSvc, fileSvc, idxSvc, dlSvc, notSvc)
+	bulkSvc := bulk.NewService(opts.DB, libSvc, fileSvc, metaMgr, jobTracker)
 
 	s := &Server{
 		router:      router,
@@ -92,6 +95,7 @@ func NewServer(opts Options) *Server {
 		downloaders: dlSvc,
 		notifier:    notSvc,
 		automation:  autoSvc,
+		bulk:        bulkSvc,
 		jobs:        jobTracker,
 		version:     version,
 		publicURL:   strings.TrimRight(opts.PublicURL, "/"),
@@ -114,6 +118,7 @@ func NewServer(opts Options) *Server {
 	s.registerIndexerRoutes()
 	s.registerDownloaderRoutes()
 	s.registerAutomationAndNotificationRoutes()
+	s.registerBulkRoutes()
 
 	if opts.StaticFS != nil {
 		s.mountSPA(opts.StaticFS)

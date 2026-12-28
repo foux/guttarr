@@ -32,6 +32,35 @@ func (s *Server) registerJobRoutes() {
 		return out, nil
 	})
 
+	huma.Register(s.api, huma.Operation{
+		OperationID: "cancel-job",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/jobs/{id}/cancel",
+		Summary:     "Request cancellation of a running background job (admin)",
+		Tags:        []string{"System"},
+	}, func(ctx context.Context, in *struct {
+		ID string `path:"id"`
+	}) (*struct {
+		Body struct {
+			Cancelled bool `json:"cancelled"`
+		}
+	}, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		ok := s.jobs.Cancel(in.ID)
+		if !ok {
+			return nil, huma.Error404NotFound("running cancellable job not found")
+		}
+		out := &struct {
+			Body struct {
+				Cancelled bool `json:"cancelled"`
+			}
+		}{}
+		out.Body.Cancelled = true
+		return out, nil
+	})
+
 	// SSE endpoint streaming live job progress updates.
 	s.router.Get("/api/v1/jobs/stream", func(w http.ResponseWriter, r *http.Request) {
 		if userFromContext(r.Context()) == nil {

@@ -127,6 +127,7 @@ type IssueDetailProvider interface {
 type Manager struct {
 	db        *sql.DB
 	providers map[string]Provider
+	limiter   *RateLimiter
 }
 
 // NewManager creates a Manager pre-populated with Bedetheque and Comic Vine providers.
@@ -137,10 +138,37 @@ func NewManager(db *sql.DB, httpClient *http.Client) *Manager {
 	m := &Manager{
 		db:        db,
 		providers: make(map[string]Provider),
+		limiter:   NewRateLimiter(3),
 	}
 	m.Register(NewBedethequeProvider(httpClient))
 	m.Register(NewComicVineProvider(httpClient))
 	return m
+}
+
+// SetRateLimiter overrides the rate limiter (pass nil to disable pacing in tests).
+func (m *Manager) SetRateLimiter(rl *RateLimiter) {
+	m.limiter = rl
+}
+
+func (m *Manager) waitForProvider(ctx context.Context, cfg ProviderConfig) error {
+	if m.limiter == nil {
+		return nil
+	}
+	return m.limiter.Wait(ctx, cfg.ID, cfg.RateLimitRPM)
+}
+
+func (m *Manager) handleProviderError(providerID string, err error) {
+	if err == nil || m.limiter == nil {
+		return
+	}
+	var rle *RateLimitError
+	if errors.As(err, &rle) {
+		wait := rle.RetryAfter
+		if wait <= 0 {
+			wait = 60 * time.Second
+		}
+		m.limiter.SetCooldown(providerID, wait)
+	}
 }
 
 // Register adds or replaces a provider implementation in the registry.
@@ -275,7 +303,12 @@ func (m *Manager) Search(ctx context.Context, query, providerID string) ([]Serie
 		if !cfg.Enabled {
 			return nil, ErrProviderDisabled
 		}
-		return p.SearchSeries(ctx, *cfg, query)
+		if err := m.waitForProvider(ctx, *cfg); err != nil {
+			return nil, err
+		}
+		res, err := p.SearchSeries(ctx, *cfg, query)
+		m.handleProviderError(providerID, err)
+		return res, err
 	}
 
 	configs, err := m.ListConfigs(ctx)
@@ -297,8 +330,12 @@ func (m *Manager) Search(ctx context.Context, query, providerID string) ([]Serie
 		if err != nil {
 			continue
 		}
+		if err := m.waitForProvider(ctx, *fullCfg); err != nil {
+			return nil, err
+		}
 		res, err := p.SearchSeries(ctx, *fullCfg, query)
 		if err != nil {
+			m.handleProviderError(c.ID, err)
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -323,7 +360,12 @@ func (m *Manager) GetSeries(ctx context.Context, providerID, externalID string) 
 	if err != nil {
 		return nil, err
 	}
-	return p.GetSeries(ctx, *cfg, externalID)
+	if err := m.waitForProvider(ctx, *cfg); err != nil {
+		return nil, err
+	}
+	res, err := p.GetSeries(ctx, *cfg, externalID)
+	m.handleProviderError(providerID, err)
+	return res, err
 }
 
 // GetIssue fetches detailed per-issue metadata when the provider supports IssueDetailProvider.
@@ -340,7 +382,22 @@ func (m *Manager) GetIssue(ctx context.Context, providerID, externalID string) (
 	if err != nil {
 		return nil, err
 	}
-	return idp.GetIssue(ctx, *cfg, externalID)
+	if err := m.waitForProvider(ctx, *cfg); err != nil {
+		return nil, err
+	}
+	res, err := idp.GetIssue(ctx, *cfg, externalID)
+	m.handleProviderError(providerID, err)
+	return res, err
+}
+
+// SupportsIssueDetail reports whether the given provider implements per-issue enrichment.
+func (m *Manager) SupportsIssueDetail(providerID string) bool {
+	p, ok := m.providers[providerID]
+	if !ok {
+		return false
+	}
+	_, ok = p.(IssueDetailProvider)
+	return ok
 }
 
 func parseSortOrder(numStr string, fallback int) float64 {

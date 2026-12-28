@@ -68,6 +68,13 @@ func (p *BedethequeProvider) TestConnection(ctx context.Context, cfg ProviderCon
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, resp.Body)
 
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+		return nil, &RateLimitError{
+			Provider:   p.ID(),
+			StatusCode: resp.StatusCode,
+			RetryAfter: ParseRetryAfter(resp.Header.Get("Retry-After"), 30*time.Second),
+		}
+	}
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("bedetheque returned HTTP %d", resp.StatusCode)
 	}
@@ -827,6 +834,13 @@ func (p *BedethequeProvider) fetchHTML(ctx context.Context, targetURL string) (*
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+		return nil, &RateLimitError{
+			Provider:   p.ID(),
+			StatusCode: resp.StatusCode,
+			RetryAfter: ParseRetryAfter(resp.Header.Get("Retry-After"), 30*time.Second),
+		}
+	}
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("bedetheque returned HTTP %d", resp.StatusCode)
 	}

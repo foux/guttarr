@@ -154,6 +154,7 @@ export interface Issue {
   cover_url: string;
   monitored: boolean;
   status: 'wanted' | 'downloading' | 'downloaded' | 'unmonitored';
+  enriched_at?: string;
   file?: BookFile;
 }
 
@@ -606,6 +607,28 @@ export const api = {
     request<Issue>(`/api/v1/issues/${encodeURIComponent(id)}/refresh`, {
       method: 'POST',
     }),
+  bulkMonitorIssues: (issue_ids: string[], monitored: boolean) =>
+    request<{ updated: number }>('/api/v1/issues/bulk-monitor', {
+      method: 'POST',
+      body: JSON.stringify({ issue_ids, monitored }),
+    }),
+  getBulkLibraryStatus: () =>
+    request<{ statuses: SeriesBulkStatus[]; active_bulk_job_id?: string }>('/api/v1/bulk/library-status'),
+  previewBulkAction: (payload: BulkPreviewRequest) =>
+    request<BulkPreviewResponse>('/api/v1/bulk/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  runBulkAction: (payload: BulkRunRequest) =>
+    request<BulkRunResponse>('/api/v1/bulk/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listJobs: () => request<{ jobs: BackgroundJob[] }>('/api/v1/jobs'),
+  cancelJob: (id: string) =>
+    request<{ cancelled: boolean }>(`/api/v1/jobs/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
   previewIssueComicInfo: (id: string, includePages?: boolean) => {
     const qs = includePages === undefined ? '' : `?include_pages=${includePages ? 'true' : 'false'}`;
     return request<IssueComicInfoPreview>(
@@ -822,4 +845,109 @@ export function formatBytes(bytes: number): string {
   const exp = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const val = bytes / 1024 ** exp;
   return `${val.toFixed(val >= 100 ? 0 : 1)} ${units[exp]}`;
+}
+
+export type BulkAction =
+  | 'refresh_series'
+  | 'refresh_books'
+  | 'sync_comicinfo'
+  | 'rename'
+  | 'convert';
+
+export interface BulkOptions {
+  only_monitored?: boolean;
+  only_downloaded?: boolean;
+  skip_mode?: 'never' | '30d' | 'force';
+  exclude_extras?: boolean;
+  sync_comicinfo_after?: boolean;
+  max_items?: number;
+  skip_up_to_date?: boolean;
+  rename_folders?: boolean;
+  rename_files?: boolean;
+  convert_cbr?: boolean;
+  convert_pdf?: boolean;
+  embed_comicinfo_after?: boolean;
+}
+
+export interface SeriesBulkStatus {
+  series_id: string;
+  unenriched_count: number;
+  outdated_comicinfo_count: number;
+  needs_rename_count: number;
+  folder_needs_rename: boolean;
+  convertible_count: number;
+}
+
+export interface BulkPreviewRequest {
+  action: BulkAction;
+  series_ids?: string[];
+  issue_ids?: string[];
+  options: BulkOptions;
+}
+
+export interface BulkRunRequest extends BulkPreviewRequest {
+  excluded_keys?: string[];
+}
+
+export interface BulkPreviewItem {
+  key: string;
+  kind: 'series' | 'issue' | 'file' | 'folder';
+  series_id: string;
+  issue_id?: string;
+  book_file_id?: string;
+  label: string;
+  detail: string;
+  provider?: string;
+  skip_reason?: string;
+}
+
+export interface BulkPreviewGroup {
+  series_id: string;
+  series_title: string;
+  provider: string;
+  eligible_count: number;
+  skipped_count: number;
+  items: BulkPreviewItem[];
+}
+
+export interface ProviderLoadEstimate {
+  provider: string;
+  display_name: string;
+  requests: number;
+  rate_limit_rpm: number;
+  estimated_seconds: number;
+}
+
+export interface BulkPreviewResponse {
+  action: BulkAction;
+  groups: BulkPreviewGroup[];
+  total_eligible: number;
+  total_skipped: number;
+  provider_load: ProviderLoadEstimate[];
+  total_estimated_seconds: number;
+  active_bulk_job_id?: string;
+}
+
+export interface BulkRunResponse {
+  job_id: string;
+  action: BulkAction;
+  total: number;
+  skipped: number;
+}
+
+export interface BackgroundJob {
+  id: string;
+  kind: string;
+  label: string;
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  current: number;
+  total: number;
+  processed: number;
+  skipped: number;
+  error_count: number;
+  errors?: string[];
+  cancellable: boolean;
+  message: string;
+  started_at: string;
+  finished_at?: string;
 }

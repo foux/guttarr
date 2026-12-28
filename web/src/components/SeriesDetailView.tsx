@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   api,
   formatBytes,
+  type BackgroundJob,
+  type BulkAction,
   type Issue,
   type MonitorPolicy,
   type RenamePreviewItem,
@@ -13,6 +15,7 @@ import {
   policyBadgeClass,
   shouldMonitorIssuePreview,
 } from '../lib/monitoring';
+import { BulkActionModal } from './BulkActionModal';
 import { IssueComicInfoModal } from './IssueComicInfoModal';
 import { MonitoringPolicyFields } from './MonitoringPolicyFields';
 import { ReleaseSearchModal } from './ReleaseSearchModal';
@@ -43,6 +46,10 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
   const [draftOmnibuses, setDraftOmnibuses] = useState(false);
   const [draftApplyExisting, setDraftApplyExisting] = useState(false);
   const [inspectedIssue, setInspectedIssue] = useState<Issue | null>(null);
+  const [bulkMode, setBulkMode] = useState(false);
+  const [selectedIssueIds, setSelectedIssueIds] = useState<Set<string>>(() => new Set());
+  const [bulkPreviewByIssue, setBulkPreviewByIssue] = useState<Record<string, RenamePreviewItem>>({});
+  const [activeBulkModal, setActiveBulkModal] = useState<BulkAction | null>(null);
 
   const loadSeries = useCallback(async (silent = false) => {
     if (!silent) {
@@ -64,6 +71,93 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
   useEffect(() => {
     void loadSeries();
   }, [loadSeries]);
+
+  const loadBulkFileIndicators = useCallback(async () => {
+    try {
+      const res = await api.previewSeriesRename(seriesId);
+      const map: Record<string, RenamePreviewItem> = {};
+      for (const item of res.items) {
+        map[item.issue_id] = item;
+      }
+      setBulkPreviewByIssue(map);
+    } catch {
+      // Ignore optional preview indicator failures.
+    }
+  }, [seriesId]);
+
+  useEffect(() => {
+    if (bulkMode) {
+      void loadBulkFileIndicators();
+    }
+  }, [bulkMode, loadBulkFileIndicators]);
+
+  useEffect(() => {
+    const onJobUpdate = (ev: Event) => {
+      const job = (ev as CustomEvent<BackgroundJob>).detail;
+      if (!job || !job.kind.startsWith('bulk-') || job.status === 'running') return;
+      void loadSeries(true);
+      if (bulkMode) void loadBulkFileIndicators();
+    };
+    window.addEventListener('guttarr:job-update', onJobUpdate);
+    return () => window.removeEventListener('guttarr:job-update', onJobUpdate);
+  }, [loadSeries, bulkMode, loadBulkFileIndicators]);
+
+  function toggleIssueSelected(issueId: string) {
+    setSelectedIssueIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(issueId)) next.delete(issueId);
+      else next.add(issueId);
+      return next;
+    });
+  }
+
+  function toggleSectionSelected(items: Issue[], checked: boolean) {
+    setSelectedIssueIds((prev) => {
+      const next = new Set(prev);
+      for (const iss of items) {
+        if (checked) next.add(iss.id);
+        else next.delete(iss.id);
+      }
+      return next;
+    });
+  }
+
+  function quickSelectIssues(mode: 'all' | 'downloaded' | 'unenriched' | 'outdated_ci' | 'none') {
+    if (!detail) return;
+    if (mode === 'none') {
+      setSelectedIssueIds(new Set());
+      return;
+    }
+    const next = new Set<string>();
+    for (const iss of detail.issues) {
+      if (mode === 'all') next.add(iss.id);
+      else if (mode === 'downloaded' && iss.file) next.add(iss.id);
+      else if (mode === 'unenriched' && iss.file && !iss.enriched_at) next.add(iss.id);
+      else if (mode === 'outdated_ci') {
+        const pi = bulkPreviewByIssue[iss.id];
+        if (pi && pi.format === 'cbz' && !pi.comicinfo_synced) next.add(iss.id);
+      }
+    }
+    setSelectedIssueIds(next);
+  }
+
+  async function handleBulkMonitor(monitored: boolean) {
+    if (selectedIssueIds.size === 0) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await api.bulkMonitorIssues(Array.from(selectedIssueIds), monitored);
+      setMessage(
+        `${monitored ? 'Monitored' : 'Unmonitored'} ${res.updated} selected book(s).`,
+      );
+      await loadSeries(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bulk monitor update failed');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleToggleSeriesMonitor() {
     if (!detail) return;
@@ -279,100 +373,204 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     (i) => i.issue_type === 'special' || i.issue_type === 'omnibus',
   );
 
-  const renderIssueTable = (title: string, items: typeof visibleIssues) => (
-    <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70">
-      <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3 text-xs">
-        <h2 className="font-semibold text-white">{title}</h2>
-        <span className="font-mono text-zinc-500">{items.length}</span>
-      </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-xs">
-          <thead className="border-b border-zinc-800 text-zinc-400">
-            <tr>
-              <th className="w-10 px-4 py-2.5">Mon</th>
-              <th className="w-20 px-3 py-2.5">#</th>
-              <th className="px-3 py-2.5">Title</th>
-              <th className="px-3 py-2.5">Type</th>
-              <th className="px-3 py-2.5">Release</th>
-              <th className="px-3 py-2.5">File / Status</th>
-              <th className="px-3 py-2.5 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-zinc-800">
-            {items.map((iss) => (
-              <tr key={iss.id} className={!iss.monitored && iss.status !== 'downloaded' ? 'opacity-55' : ''}>
-                <td className="px-4 py-2.5">
-                  <button
-                    type="button"
-                    disabled={!isAdmin}
-                    aria-label={`Toggle monitor for ${iss.number}`}
-                    onClick={() => void handleToggleIssue(iss.id, iss.monitored)}
-                    className="cursor-pointer text-sm text-amber-400 disabled:cursor-default"
+  const formatEnrichedAge = (iso?: string) => {
+    if (!iso) return null;
+    const ms = Date.now() - new Date(iso).getTime();
+    if (!Number.isFinite(ms) || ms < 0) return 'just now';
+    const hours = Math.floor(ms / 3_600_000);
+    if (hours < 1) return '< 1h ago';
+    if (hours < 24) return `${hours}h ago`;
+    return `${Math.floor(hours / 24)}d ago`;
+  };
+
+  const renderIssueTable = (title: string, items: typeof visibleIssues) => {
+    const allSectionChecked = items.length > 0 && items.every((i) => selectedIssueIds.has(i.id));
+    return (
+      <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70">
+        <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3 text-xs">
+          <div className="flex items-center gap-2.5">
+            {isAdmin && bulkMode && (
+              <input
+                type="checkbox"
+                aria-label={`Select all in ${title}`}
+                checked={allSectionChecked}
+                onChange={(e) => toggleSectionSelected(items, e.target.checked)}
+                className="h-4 w-4 cursor-pointer accent-amber-500"
+              />
+            )}
+            <h2 className="font-semibold text-white">{title}</h2>
+          </div>
+          <span className="font-mono text-zinc-500">{items.length}</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-zinc-800 text-zinc-400">
+              <tr>
+                {isAdmin && bulkMode && <th className="w-9 px-3 py-2.5">Sel</th>}
+                <th className="w-10 px-4 py-2.5">Mon</th>
+                <th className="w-20 px-3 py-2.5">#</th>
+                <th className="px-3 py-2.5">Title</th>
+                <th className="px-3 py-2.5">Type</th>
+                <th className="px-3 py-2.5">Release</th>
+                <th className="px-3 py-2.5">File / Status</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-800">
+              {items.map((iss) => {
+                const checked = isAdmin && bulkMode && selectedIssueIds.has(iss.id);
+                const pi = bulkPreviewByIssue[iss.id];
+                const enrichedAge = formatEnrichedAge(iss.enriched_at);
+                return (
+                  <tr
+                    key={iss.id}
+                    onClick={() => {
+                      if (isAdmin && bulkMode) toggleIssueSelected(iss.id);
+                    }}
+                    className={`${isAdmin && bulkMode ? 'cursor-pointer' : ''} ${
+                      checked
+                        ? 'bg-amber-500/10'
+                        : !iss.monitored && iss.status !== 'downloaded'
+                          ? 'opacity-55'
+                          : ''
+                    }`}
                   >
-                    {iss.monitored ? '★' : '☆'}
-                  </button>
-                </td>
-                <td className="px-3 py-2.5 font-mono font-semibold text-white">{iss.number}</td>
-                <td className="px-3 py-2.5 text-zinc-200">{iss.title || '—'}</td>
-                <td className="px-3 py-2.5 font-mono uppercase text-zinc-400">{iss.issue_type}</td>
-                <td className="px-3 py-2.5 font-mono text-zinc-400">{iss.release_date || '—'}</td>
-                <td className="px-3 py-2.5">
-                  {iss.file ? (
-                    <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-emerald-300">
-                      {iss.file.format.toUpperCase()} · {formatBytes(iss.file.size_bytes)}
-                      {iss.file.page_count && iss.file.page_count > 0 ? ` · ${iss.file.page_count}p` : ''}
-                    </span>
-                  ) : (
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 font-mono capitalize ${
-                        iss.status === 'wanted'
-                          ? 'bg-amber-500/15 text-amber-300'
-                          : iss.status === 'downloading'
-                            ? 'bg-sky-500/15 text-sky-300'
-                            : 'bg-zinc-800 text-zinc-400'
-                      }`}
-                    >
-                      {iss.status}
-                    </span>
-                  )}
-                </td>
-                <td className="px-3 py-2.5 text-right">
-                  <div className="inline-flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      aria-label={`Inspect ComicInfo for ${iss.number}`}
-                      onClick={() => setInspectedIssue(iss)}
-                      className="cursor-pointer rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
-                    >
-                      Info / XML
-                    </button>
-                    {isAdmin && (
+                    {isAdmin && bulkMode && (
+                      <td className="px-3 py-2.5">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select issue ${iss.number}`}
+                          checked={checked}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => toggleIssueSelected(iss.id)}
+                          className="h-4 w-4 cursor-pointer accent-amber-500"
+                        />
+                      </td>
+                    )}
+                    <td className="px-4 py-2.5">
                       <button
                         type="button"
-                        onClick={() =>
-                          setSearchTarget({
-                            query: `${detail.title} ${iss.number}`,
-                            issueId: iss.id,
-                            issueNumber: iss.number,
-                          })
-                        }
-                        className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                        disabled={!isAdmin}
+                        aria-label={`Toggle monitor for ${iss.number}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleToggleIssue(iss.id, iss.monitored);
+                        }}
+                        className="cursor-pointer text-sm text-amber-400 disabled:cursor-default"
                       >
-                        🔍 Search
+                        {iss.monitored ? '★' : '☆'}
                       </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                    </td>
+                    <td className="px-3 py-2.5 font-mono font-semibold text-white">{iss.number}</td>
+                    <td className="px-3 py-2.5 text-zinc-200">
+                      <div>{iss.title || '—'}</div>
+                      <div className="mt-0.5 text-[10px]">
+                        {enrichedAge ? (
+                          <span className="text-zinc-500">✓ Enriched {enrichedAge}</span>
+                        ) : (
+                          <span className="text-sky-400/80">● Not enriched</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5 font-mono uppercase text-zinc-400">
+                      {iss.issue_type}
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-zinc-400">
+                      {iss.release_date || '—'}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      {iss.file ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-emerald-300">
+                            {iss.file.format.toUpperCase()} · {formatBytes(iss.file.size_bytes)}
+                            {iss.file.page_count && iss.file.page_count > 0
+                              ? ` · ${iss.file.page_count}p`
+                              : ''}
+                          </span>
+                          {bulkMode && pi && (
+                            <>
+                              {pi.format === 'cbz' ? (
+                                pi.comicinfo_synced ? (
+                                  <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] text-emerald-300">
+                                    CI ✓
+                                  </span>
+                                ) : (
+                                  <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-amber-300">
+                                    CI outdated
+                                  </span>
+                                )
+                              ) : (
+                                <span className="rounded-full bg-purple-500/15 px-2 py-0.5 text-[10px] text-purple-300">
+                                  Convertible
+                                </span>
+                              )}
+                              {pi.needs_rename && (
+                                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-amber-300">
+                                  Rename
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      ) : (
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 font-mono capitalize ${
+                            iss.status === 'wanted'
+                              ? 'bg-amber-500/15 text-amber-300'
+                              : iss.status === 'downloading'
+                                ? 'bg-sky-500/15 text-sky-300'
+                                : 'bg-zinc-800 text-zinc-400'
+                          }`}
+                        >
+                          {iss.status}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          aria-label={`Inspect ComicInfo for ${iss.number}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setInspectedIssue(iss);
+                          }}
+                          className="cursor-pointer rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
+                        >
+                          Info / XML
+                        </button>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSearchTarget({
+                                query: `${detail.title} ${iss.number}`,
+                                issueId: iss.id,
+                                issueNumber: iss.number,
+                              });
+                            }}
+                            className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                          >
+                            🔍 Search
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
+
+  const showSeriesStickyBar = isAdmin && bulkMode && selectedIssueIds.size > 0;
 
   return (
-    <div className="max-w-6xl space-y-6">
+    <div className={`max-w-6xl space-y-6 ${showSeriesStickyBar ? 'pb-24' : ''}`}>
       <button
         type="button"
         onClick={onBack}
@@ -605,9 +803,28 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
         </div>
       </div>
 
-      {/* Filter Bar */}
+      {/* Filter & Bulk Select Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setBulkMode((prev) => {
+                  const next = !prev;
+                  if (!next) setSelectedIssueIds(new Set());
+                  return next;
+                });
+              }}
+              className={`cursor-pointer rounded-lg border px-3 py-1.5 font-semibold transition ${
+                bulkMode
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                  : 'border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
+              }`}
+            >
+              {bulkMode ? '☑ Exit Bulk Mode' : '☐ Bulk Select'}
+            </button>
+          )}
           {(['all', 'missing', 'downloaded'] as const).map((f) => (
             <button
               key={f}
@@ -623,6 +840,53 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
         </div>
         <span className="text-zinc-500">{visibleIssues.length} items shown</span>
       </div>
+
+      {isAdmin && bulkMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/5 px-3.5 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-amber-300">
+              {selectedIssueIds.size} book(s) selected
+            </span>
+            <span className="text-zinc-600">·</span>
+            <span className="text-[11px] text-zinc-400">Quick select:</span>
+            <button
+              type="button"
+              onClick={() => quickSelectIssues('all')}
+              className="cursor-pointer rounded-md border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-700"
+            >
+              All
+            </button>
+            <button
+              type="button"
+              onClick={() => quickSelectIssues('downloaded')}
+              className="cursor-pointer rounded-md border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-700"
+            >
+              Downloaded
+            </button>
+            <button
+              type="button"
+              onClick={() => quickSelectIssues('unenriched')}
+              className="cursor-pointer rounded-md border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-700"
+            >
+              Not enriched
+            </button>
+            <button
+              type="button"
+              onClick={() => quickSelectIssues('outdated_ci')}
+              className="cursor-pointer rounded-md border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-700"
+            >
+              Outdated ComicInfo
+            </button>
+            <button
+              type="button"
+              onClick={() => quickSelectIssues('none')}
+              className="cursor-pointer text-[11px] text-zinc-400 underline hover:text-white"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Volumes / Issues */}
       {mainIssues.length > 0 && renderIssueTable('Volumes / Issues', mainIssues)}
@@ -881,6 +1145,88 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
           issueNumber={searchTarget.issueNumber}
           onClose={() => setSearchTarget(null)}
           onGrabbed={() => void loadSeries(true)}
+        />
+      )}
+
+      {showSeriesStickyBar && (
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-amber-500/35 bg-zinc-900/95 shadow-2xl backdrop-blur">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+            <div className="flex items-center gap-2.5 text-xs">
+              <span className="rounded-full bg-amber-500 px-2.5 py-0.5 font-mono font-bold text-zinc-950">
+                {selectedIssueIds.size}
+              </span>
+              <span className="font-medium text-white">
+                {selectedIssueIds.size === 1 ? 'book selected' : 'books selected'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedIssueIds(new Set())}
+                className="cursor-pointer text-zinc-400 underline hover:text-white"
+              >
+                Clear
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleBulkMonitor(true)}
+                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 font-medium text-zinc-100 hover:bg-zinc-700 disabled:opacity-50"
+              >
+                ★ Monitor
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleBulkMonitor(false)}
+                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 font-medium text-zinc-100 hover:bg-zinc-700 disabled:opacity-50"
+              >
+                ☆ Unmonitor
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveBulkModal('refresh_books')}
+                className="cursor-pointer rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-medium text-sky-200 hover:bg-sky-500/25"
+              >
+                📖 Refresh Books
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveBulkModal('sync_comicinfo')}
+                className="cursor-pointer rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 font-medium text-emerald-200 hover:bg-emerald-500/25"
+              >
+                🏷️ Sync ComicInfo
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveBulkModal('rename')}
+                className="cursor-pointer rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 font-medium text-amber-200 hover:bg-amber-500/25"
+              >
+                ✏️ Rename
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveBulkModal('convert')}
+                className="cursor-pointer rounded-lg border border-purple-500/40 bg-purple-500/15 px-3 py-1.5 font-medium text-purple-200 hover:bg-purple-500/25"
+              >
+                📦 Convert to CBZ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeBulkModal && (
+        <BulkActionModal
+          action={activeBulkModal}
+          issueIds={Array.from(selectedIssueIds)}
+          onClose={() => setActiveBulkModal(null)}
+          onStarted={(res) => {
+            setActiveBulkModal(null);
+            setMessage(
+              `Started bulk job (${res.total} item(s) queued, ${res.skipped} skipped). Track progress in the bottom-right toast.`,
+            );
+          }}
         />
       )}
     </div>
