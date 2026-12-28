@@ -138,4 +138,75 @@ describe('LibraryView view modes, sorting, and unified Filters popover', () => {
     expect(onSelectSeries).not.toHaveBeenCalled();
     expect(screen.getByText('1 series selected')).toBeInTheDocument();
   });
+
+  it('persists active filters across remount (F5) and clears them via Clear all', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.startsWith('/api/v1/series')) {
+        return jsonResponse({ series: SAMPLE_SERIES });
+      }
+      if (url === '/api/v1/root-folders') {
+        return jsonResponse({
+          root_folders: [
+            { id: 'rf-bd', name: 'BDs' },
+            { id: 'rf-comics', name: 'Comics' },
+          ],
+        });
+      }
+      if (url === '/api/v1/bulk/library-status') {
+        return jsonResponse({ statuses: [] });
+      }
+      return jsonResponse({});
+    });
+
+    const firstRender = render(
+      <LibraryView
+        isAdmin
+        onSelectSeries={vi.fn()}
+        onAddSeries={vi.fn()}
+        onImportExisting={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText('Alix')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Filters/i }));
+    fireEvent.change(screen.getByLabelText('Filter by Provider'), {
+      target: { value: 'comicvine' },
+    });
+    fireEvent.change(screen.getByLabelText('Filter by State'), {
+      target: { value: 'ended' },
+    });
+
+    expect(screen.getByText('Provider: comicvine')).toBeInTheDocument();
+    expect(screen.getByText('State: Ended')).toBeInTheDocument();
+    expect(localStorage.getItem('guttarr.library.filters')).toBeTruthy();
+
+    firstRender.unmount();
+
+    // Simulate page reload (F5): remount LibraryView and verify saved filters are restored.
+    render(
+      <LibraryView
+        isAdmin
+        onSelectSeries={vi.fn()}
+        onAddSeries={vi.fn()}
+        onImportExisting={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText('The Boys')).toBeInTheDocument();
+    expect(screen.queryByText('Alix')).not.toBeInTheDocument();
+    expect(screen.getByText('Provider: comicvine')).toBeInTheDocument();
+    expect(screen.getByText('State: Ended')).toBeInTheDocument();
+
+    // Clear all resets both UI and persisted storage.
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(screen.getByText('Alix')).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('guttarr.library.filters') || '{}')).toEqual({
+      rootFilter: 'all',
+      mediaType: 'all',
+      providerFilter: 'all',
+      stateFilter: 'all',
+    });
+  });
 });

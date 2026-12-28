@@ -35,6 +35,70 @@ type StateFilter =
 
 const VIEW_MODE_KEY = 'guttarr.library.viewMode';
 const SORT_KEY = 'guttarr.library.sort';
+const FILTERS_KEY = 'guttarr.library.filters';
+
+const VALID_MEDIA_TYPES = new Set(['all', 'bd', 'comic', 'manga']);
+const ADMIN_STATE_FILTERS = new Set<StateFilter>([
+  'needs_comicinfo',
+  'needs_rename',
+  'needs_convert',
+  'unenriched',
+]);
+const VALID_STATE_FILTERS = new Set<StateFilter>([
+  'all',
+  'missing',
+  'monitored',
+  'continuing',
+  'ended',
+  'has_files',
+  'needs_comicinfo',
+  'needs_rename',
+  'needs_convert',
+  'unenriched',
+]);
+
+interface SavedFilters {
+  rootFilter: string;
+  mediaType: string;
+  providerFilter: string;
+  stateFilter: StateFilter;
+}
+
+function loadSavedFilters(isAdmin: boolean): SavedFilters {
+  const defaults: SavedFilters = {
+    rootFilter: 'all',
+    mediaType: 'all',
+    providerFilter: 'all',
+    stateFilter: 'all',
+  };
+  try {
+    const raw = localStorage.getItem(FILTERS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<Record<keyof SavedFilters, unknown>>;
+    const rootFilter =
+      typeof parsed.rootFilter === 'string' && parsed.rootFilter.trim() !== ''
+        ? parsed.rootFilter
+        : 'all';
+    const mediaType =
+      typeof parsed.mediaType === 'string' && VALID_MEDIA_TYPES.has(parsed.mediaType)
+        ? parsed.mediaType
+        : 'all';
+    const providerFilter =
+      typeof parsed.providerFilter === 'string' && parsed.providerFilter.trim() !== ''
+        ? parsed.providerFilter
+        : 'all';
+    const rawState = parsed.stateFilter as StateFilter;
+    const stateFilter =
+      typeof parsed.stateFilter === 'string' &&
+      VALID_STATE_FILTERS.has(rawState) &&
+      (isAdmin || !ADMIN_STATE_FILTERS.has(rawState))
+        ? rawState
+        : 'all';
+    return { rootFilter, mediaType, providerFilter, stateFilter };
+  } catch {
+    return defaults;
+  }
+}
 
 const STATE_LABELS: Record<Exclude<StateFilter, 'all'>, string> = {
   missing: 'Missing issues',
@@ -141,12 +205,13 @@ export function LibraryView({
   onAddSeries,
   onImportExisting,
 }: LibraryViewProps) {
+  const [initialFilters] = useState<SavedFilters>(() => loadSavedFilters(isAdmin));
   const [series, setSeries] = useState<Series[]>([]);
   const [rootFolders, setRootFolders] = useState<RootFolder[]>([]);
-  const [rootFilter, setRootFilter] = useState('all');
-  const [mediaType, setMediaType] = useState('all');
-  const [providerFilter, setProviderFilter] = useState('all');
-  const [stateFilter, setStateFilter] = useState<StateFilter>('all');
+  const [rootFilter, setRootFilter] = useState(initialFilters.rootFilter);
+  const [mediaType, setMediaType] = useState(initialFilters.mediaType);
+  const [providerFilter, setProviderFilter] = useState(initialFilters.providerFilter);
+  const [stateFilter, setStateFilter] = useState<StateFilter>(initialFilters.stateFilter);
   const [query, setQuery] = useState('');
   const [viewMode, setViewMode] = useState<ViewMode>(loadSavedViewMode);
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>(loadSavedSort);
@@ -193,6 +258,12 @@ export function LibraryView({
       ]);
       setSeries(sRes.series);
       setRootFolders(rfRes.root_folders);
+      if (
+        rootFilter !== 'all' &&
+        !rfRes.root_folders.some((rf) => rf.id === rootFilter)
+      ) {
+        setRootFilter('all');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load library');
     } finally {
@@ -213,6 +284,20 @@ export function LibraryView({
       // Non-fatal: badges simply stay hidden if status endpoint fails.
     }
   }, [isAdmin]);
+
+  useEffect(() => {
+    try {
+      const payload: SavedFilters = {
+        rootFilter,
+        mediaType,
+        providerFilter,
+        stateFilter,
+      };
+      localStorage.setItem(FILTERS_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [rootFilter, mediaType, providerFilter, stateFilter]);
 
   useEffect(() => {
     void loadData();
