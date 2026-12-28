@@ -179,7 +179,7 @@ describe('ActivityQueueView & ManualImportModal', () => {
     expect(await screen.findByText(/Auto-Import finished: 1 imported/i)).toBeInTheDocument();
 
     // Open Manual Import on the partial pack.
-    const manualButtons = screen.getAllByRole('button', { name: /Manual Import/i });
+    const manualButtons = screen.getAllByRole('button', { name: '📥 Manual Import' });
     fireEvent.click(manualButtons[0]);
 
     expect(await screen.findByText('YBJ_T02.cbz')).toBeInTheDocument();
@@ -317,5 +317,110 @@ describe('ActivityQueueView & ManualImportModal', () => {
     const rows = screen.getAllByRole('row');
     expect(rows[1].textContent).toContain('Gaston.T23.cbz');
     expect(rows[2].textContent).toContain('Young.Black.Jack.T01-T05');
+  });
+
+  it('supports Manual Import from an arbitrary local folder via FolderBrowserModal', async () => {
+    const inspectPayloads: unknown[] = [];
+    const manualPayloads: unknown[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/queue') {
+        return jsonResponse({ items: [] });
+      }
+      if (url === '/api/v1/jobs') {
+        return jsonResponse({ jobs: [] });
+      }
+      if (url.startsWith('/api/v1/filesystem/browse')) {
+        if (url.includes('Staging')) {
+          return jsonResponse({
+            path: '/datas/medias/Staging',
+            parent: '/datas/medias',
+            free_space_bytes: 50_000_000_000,
+            directories: [],
+          });
+        }
+        return jsonResponse({
+          path: '/datas/medias',
+          parent: '',
+          free_space_bytes: 50_000_000_000,
+          directories: [{ name: 'Staging', path: '/datas/medias/Staging' }],
+        });
+      }
+      if (url === '/api/v1/import/inspect') {
+        inspectPayloads.push(JSON.parse(String(init?.body ?? '{}')));
+        return jsonResponse({
+          title: 'Staging',
+          local_path: '/datas/medias/Staging',
+          files: [
+            {
+              path: '/datas/medias/Staging/Gaston.T23.cbz',
+              relative_name: 'Gaston.T23.cbz',
+              format: 'cbz',
+              size_bytes: 120_000_000,
+              series_id: 'ser-gaston',
+              issue_id: 'g-23',
+              already_on_disk: false,
+              alt_format_skipped: false,
+              default_selected: true,
+              note: 'Ready to import',
+            },
+          ],
+        });
+      }
+      if (url === '/api/v1/series') {
+        return jsonResponse({ series: [{ id: 'ser-gaston', title: 'Gaston (2018)' }] });
+      }
+      if (url === '/api/v1/series/ser-gaston') {
+        return jsonResponse({
+          id: 'ser-gaston',
+          title: 'Gaston (2018)',
+          issues: [{ id: 'g-23', number: '23', title: 'Des boum et des paf' }],
+        });
+      }
+      if (url === '/api/v1/import/manual') {
+        manualPayloads.push(JSON.parse(String(init?.body ?? '{}')));
+        return jsonResponse({ imported: 1, skipped: 0 });
+      }
+      return jsonResponse({});
+    });
+
+    render(<ActivityQueueView isAdmin />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Manual Import from Folder/i }));
+    expect(await screen.findByText('Select Folder to Import')).toBeInTheDocument();
+
+    // Navigate into Staging directory and click Inspect Folder.
+    fireEvent.click(await screen.findByText('Staging'));
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('/datas/medias/Staging')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect Folder' }));
+
+    // ManualImportModal opens directly against /datas/medias/Staging with Change Folder button.
+    expect(await screen.findByText('Gaston.T23.cbz')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Change Folder/i })).toBeInTheDocument();
+    expect(inspectPayloads).toEqual([
+      {
+        title: 'Staging',
+        save_path: '/datas/medias/Staging',
+      },
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: /Import 1 selected file\(s\)/i }));
+    await waitFor(() => {
+      expect(manualPayloads).toHaveLength(1);
+    });
+    expect(manualPayloads[0]).toEqual({
+      release_title: 'Staging',
+      items: [
+        {
+          path: '/datas/medias/Staging/Gaston.T23.cbz',
+          series_id: 'ser-gaston',
+          issue_id: 'g-23',
+          replace_existing: false,
+        },
+      ],
+    });
   });
 });

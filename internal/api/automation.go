@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"path/filepath"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/foux/guttarr/internal/automation"
+	"github.com/foux/guttarr/internal/filesystem"
 	"github.com/foux/guttarr/internal/notify"
 )
 
@@ -316,7 +319,33 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
-		insp, err := s.automation.InspectDownload(ctx, input.Body.ClientID, input.Body.Title, input.Body.SavePath)
+		savePath := input.Body.SavePath
+		title := strings.TrimSpace(input.Body.Title)
+		clientID := strings.TrimSpace(input.Body.ClientID)
+		var pathFilter func(string) bool
+		if clientID == "" {
+			// Free local folder import: enforce browse root confinement & symlink safety on both root and child files.
+			validated, valErr := s.fsBrowser.ValidatePath(savePath)
+			if valErr != nil {
+				switch {
+				case errors.Is(valErr, filesystem.ErrForbidden):
+					return nil, huma.Error403Forbidden(valErr.Error())
+				case errors.Is(valErr, filesystem.ErrNotFound):
+					return nil, huma.Error404NotFound(valErr.Error())
+				default:
+					return nil, huma.Error400BadRequest(valErr.Error())
+				}
+			}
+			savePath = validated
+			if title == "" {
+				title = filepath.Base(validated)
+			}
+			pathFilter = func(p string) bool {
+				_, err := s.fsBrowser.ValidatePath(p)
+				return err == nil
+			}
+		}
+		insp, err := s.automation.InspectDownload(ctx, clientID, title, savePath, pathFilter)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
