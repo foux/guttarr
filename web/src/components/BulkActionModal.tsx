@@ -63,6 +63,28 @@ function defaultOptionsFor(action: BulkAction): BulkOptions {
   }
 }
 
+function loadSavedOptionsFor(action: BulkAction): BulkOptions {
+  const defaults = defaultOptionsFor(action);
+  if (typeof window === 'undefined' || !window.localStorage) return defaults;
+  try {
+    const raw = window.localStorage.getItem(`guttarr:bulk-options:${action}`);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<BulkOptions>;
+    return { ...defaults, ...parsed };
+  } catch {
+    return defaults;
+  }
+}
+
+function saveOptionsFor(action: BulkAction, options: BulkOptions) {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(`guttarr:bulk-options:${action}`, JSON.stringify(options));
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+}
+
 function formatDuration(sec: number): string {
   if (sec <= 0) return '< 1s';
   if (sec < 60) return `~${Math.ceil(sec)}s`;
@@ -78,7 +100,11 @@ export function BulkActionModal({
   onClose,
   onStarted,
 }: BulkActionModalProps) {
-  const [options, setOptions] = useState<BulkOptions>(() => defaultOptionsFor(action));
+  const [options, setOptions] = useState<BulkOptions>(() => loadSavedOptionsFor(action));
+
+  useEffect(() => {
+    saveOptionsFor(action, options);
+  }, [action, options]);
   const [preview, setPreview] = useState<BulkPreviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
