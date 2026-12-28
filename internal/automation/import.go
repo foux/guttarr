@@ -432,13 +432,20 @@ func (s *Service) InspectDownload(ctx context.Context, clientID, title, savePath
 // ListEnrichedQueue returns the unified download queue annotated with Guttarr import state
 // and sorted by actionable priority (downloading → needs_manual_import → partial → pending_import → imported).
 func (s *Service) ListEnrichedQueue(ctx context.Context) ([]EnrichedQueueItem, error) {
+	items, _, _, err := s.listEnrichedQueueWithHealth(ctx)
+	return items, err
+}
+
+func (s *Service) listEnrichedQueueWithHealth(ctx context.Context) ([]EnrichedQueueItem, bool, int, error) {
 	if s.downloaders == nil {
-		return []EnrichedQueueItem{}, nil
+		return []EnrichedQueueItem{}, false, 0, nil
 	}
-	rawItems, err := s.downloaders.ListQueue(ctx)
+	report, err := s.downloaders.ListQueueWithStatus(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, 0, err
 	}
+	allHealthy := len(report.FailedClients) == 0
+	rawItems := report.Items
 	mappings, _ := s.ListMappings(ctx)
 
 	// Load imported history titles once (close rows immediately for MaxOpenConns(1)).
@@ -559,7 +566,7 @@ func (s *Service) ListEnrichedQueue(ctx context.Context) ([]EnrichedQueueItem, e
 		return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title)
 	})
 
-	return out, nil
+	return out, allHealthy, report.QueriedCount, nil
 }
 
 func importStatePriority(state string) int {
@@ -715,25 +722,29 @@ func hasImportedHistoryMatch(importedTitles []string, torrentTitle string) bool 
 
 func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, torrentTitle string) {
 	// Update any matching grabbed history entries (by issue_id or token-overlap title).
-	type hRow struct{ id, title string }
+	type hRow struct{ id, issueID, title string }
 	var grabbed []hRow
 	if rows, err := s.db.QueryContext(ctx,
-		"SELECT id, release_title FROM download_history WHERE status = 'grabbed' ORDER BY created_at DESC LIMIT 80",
+		"SELECT id, COALESCE(issue_id, ''), release_title FROM download_history WHERE status = 'grabbed' ORDER BY created_at DESC LIMIT 80",
 	); err == nil {
 		for rows.Next() {
 			var r hRow
-			if err := rows.Scan(&r.id, &r.title); err == nil {
+			if err := rows.Scan(&r.id, &r.issueID, &r.title); err == nil {
 				grabbed = append(grabbed, r)
 			}
 		}
 		_ = rows.Close()
 	}
 
+	now := time.Now().UTC()
 	updated := false
 	for _, g := range grabbed {
 		if torrentTitle != "" && titlesOverlap(g.title, torrentTitle) {
 			_, _ = s.db.ExecContext(ctx, "UPDATE download_history SET status = 'imported' WHERE id = ?", g.id)
 			updated = true
+			if g.issueID != "" && g.issueID != issueID {
+				s.resetDownloadingIssue(ctx, g.issueID, now)
+			}
 		}
 	}
 	if issueID != "" {
@@ -748,7 +759,7 @@ func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, to
 		_, _ = s.db.ExecContext(ctx, `
 			INSERT INTO download_history (id, series_id, issue_id, release_title, indexer_name, protocol, status, created_at)
 			VALUES (?, ?, ?, ?, 'manual', 'torrent', 'imported', ?)`,
-			uuid.NewString(), seriesID, issueID, torrentTitle, time.Now().UTC(),
+			uuid.NewString(), seriesID, issueID, torrentTitle, now,
 		)
 	}
 }
@@ -794,6 +805,9 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 	}
 
 	if len(work) == 0 {
+		if enriched, allHealthy, queriedClients, eqErr := s.listEnrichedQueueWithHealth(ctx); eqErr == nil {
+			s.reconcileDownloadingIssues(ctx, enriched, allHealthy, queriedClients)
+		}
 		return "0 imported", nil
 	}
 
@@ -853,6 +867,10 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 			finalStatus = "failed"
 		}
 		s.jobs.FinishWithStats(jobID, finalStatus, summary, imported, skipped, errMsgs)
+	}
+
+	if enriched, allHealthy, queriedClients, eqErr := s.listEnrichedQueueWithHealth(ctx); eqErr == nil {
+		s.reconcileDownloadingIssues(ctx, enriched, allHealthy, queriedClients)
 	}
 
 	return summary, nil

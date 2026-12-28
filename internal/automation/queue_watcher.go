@@ -275,7 +275,7 @@ func (s *Service) pollQueue(ctx context.Context, advanceCooldown bool) (*QueueSn
 	w.pollMu.Lock()
 	defer w.pollMu.Unlock()
 
-	items, err := s.ListEnrichedQueue(ctx)
+	items, allHealthy, queriedClients, err := s.listEnrichedQueueWithHealth(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -446,6 +446,8 @@ func (s *Service) pollQueue(ctx context.Context, advanceCooldown bool) (*QueueSn
 	w.lastSig = sig
 	w.lastSnap = &snap
 	w.mu.Unlock()
+
+	s.reconcileDownloadingIssues(ctx, items, allHealthy, queriedClients)
 
 	if nextState == WatcherStateActive && prevState == WatcherStateIdle {
 		w.signalWake()

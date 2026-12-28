@@ -317,14 +317,11 @@ func (s *Service) UpdateSeriesMonitoring(ctx context.Context, id string, in Upda
 		_ = rows.Close()
 
 		for _, it := range items {
-			if it.status == "downloaded" || it.status == "downloading" {
+			if it.status == "downloaded" {
 				continue
 			}
 			mon := nextMon && shouldMonitorIssue(it.issueType, it.releaseDate, effective, now)
-			status := "unmonitored"
-			if mon {
-				status = "wanted"
-			}
+			status := nextStatusForMonitorToggle(it.status, mon)
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE issues SET monitored = ?, status = ?, updated_at = ? WHERE id = ?`,
 				boolToInt(mon), status, now, it.id,

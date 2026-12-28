@@ -236,3 +236,106 @@ func TestMonitoringPolicyFutureAndSeriesOverrideApplyExisting(t *testing.T) {
 	assert.True(t, issueByNumber(t, inherited.Issues, "INT1").Monitored)
 	assert.Equal(t, "downloaded", issueByNumber(t, inherited.Issues, "1").Status)
 }
+
+func TestUnmonitorClearsDownloadingStatus(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "unmon-dl.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	rootDir := t.TempDir()
+	seriesDir := filepath.Join(rootDir, "Nevada")
+	require.NoError(t, os.MkdirAll(seriesDir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(seriesDir, "Nevada - T01.cbz"), []byte("cbz"), 0o640))
+
+	rfSvc := rootfolder.NewService(db)
+	rf, err := rfSvc.Create(ctx, rootfolder.CreateInput{
+		Name:                 "BDs",
+		Path:                 rootDir,
+		MediaType:            "bd",
+		DefaultMonitorPolicy: "all",
+	})
+	require.NoError(t, err)
+
+	stub := &stubProvider{
+		details: &metadata.SeriesDetails{
+			Provider:   "bedetheque",
+			ExternalID: "999",
+			Title:      "Nevada",
+			MediaType:  "bd",
+			Issues: []metadata.IssueMetadata{
+				{ExternalID: "1", Number: "1", SortOrder: 1, IssueType: "volume", Title: "Tome 1"},
+				{ExternalID: "2", Number: "2", SortOrder: 2, IssueType: "volume", Title: "Tome 2"},
+				{ExternalID: "3", Number: "3", SortOrder: 3, IssueType: "volume", Title: "Tome 3"},
+				{ExternalID: "4", Number: "4", SortOrder: 4, IssueType: "volume", Title: "Tome 4"},
+				{ExternalID: "5", Number: "INT", SortOrder: 5, IssueType: "omnibus", Title: "Intégrale"},
+			},
+		},
+	}
+
+	metaMgr := metadata.NewManager(db, nil)
+	metaMgr.Register(stub)
+	libSvc := library.NewService(db, metaMgr)
+
+	detail, err := libSvc.AddSeries(ctx, library.AddSeriesInput{
+		RootFolderID: rf.ID,
+		FolderName:   "Nevada",
+		Provider:     "bedetheque",
+		ExternalID:   "999",
+	})
+	require.NoError(t, err)
+
+	iss1 := issueByNumber(t, detail.Issues, "1")
+	iss2 := issueByNumber(t, detail.Issues, "2")
+	iss3 := issueByNumber(t, detail.Issues, "3")
+	iss4 := issueByNumber(t, detail.Issues, "4")
+	issINT := issueByNumber(t, detail.Issues, "INT")
+	require.Equal(t, "downloaded", iss1.Status)
+
+	// Mark T2, T3, T4, and INT as downloading.
+	_, err = db.ExecContext(ctx, "UPDATE issues SET status = 'downloading' WHERE id IN (?, ?, ?, ?)",
+		iss2.ID, iss3.ID, iss4.ID, issINT.ID)
+	require.NoError(t, err)
+
+	// 1. Single SetIssueMonitored(true) keeps downloading status intact.
+	kept, err := libSvc.SetIssueMonitored(ctx, iss2.ID, true)
+	require.NoError(t, err)
+	assert.True(t, kept.Monitored)
+	assert.Equal(t, "downloading", kept.Status)
+
+	// 2. Single SetIssueMonitored(false) clears downloading -> unmonitored, while downloaded stays downloaded.
+	cleared, err := libSvc.SetIssueMonitored(ctx, iss2.ID, false)
+	require.NoError(t, err)
+	assert.False(t, cleared.Monitored)
+	assert.Equal(t, "unmonitored", cleared.Status)
+
+	dlUnmon, err := libSvc.SetIssueMonitored(ctx, iss1.ID, false)
+	require.NoError(t, err)
+	assert.False(t, dlUnmon.Monitored)
+	assert.Equal(t, "downloaded", dlUnmon.Status)
+
+	// 3. BulkSetIssuesMonitored(false) clears downloading -> unmonitored (and preserves downloaded).
+	n, err := libSvc.BulkSetIssuesMonitored(ctx, []string{iss1.ID, iss3.ID}, false)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	afterBulk, err := libSvc.GetSeries(ctx, detail.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "downloaded", issueByNumber(t, afterBulk.Issues, "1").Status)
+	assert.Equal(t, "unmonitored", issueByNumber(t, afterBulk.Issues, "3").Status)
+	assert.False(t, issueByNumber(t, afterBulk.Issues, "3").Monitored)
+
+	// 4. UpdateSeriesMonitoring with ApplyToExisting=true: main_only (omnibuses=false) clears INT downloading -> unmonitored,
+	//    while keeping T4 (still monitored under main_only) as downloading.
+	updated, err := libSvc.UpdateSeriesMonitoring(ctx, detail.ID, library.UpdateSeriesMonitoringInput{
+		MonitorPolicy:    "main_only",
+		MonitorSpecials:  boolPtr(false),
+		MonitorOmnibuses: boolPtr(false),
+		ApplyToExisting:  true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "unmonitored", issueByNumber(t, updated.Issues, "INT").Status)
+	assert.False(t, issueByNumber(t, updated.Issues, "INT").Monitored)
+	assert.Equal(t, "downloading", issueByNumber(t, updated.Issues, "4").Status)
+	assert.True(t, issueByNumber(t, updated.Issues, "4").Monitored)
+	assert.Equal(t, "downloaded", issueByNumber(t, updated.Issues, "1").Status)
+}

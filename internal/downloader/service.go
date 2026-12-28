@@ -291,8 +291,17 @@ func (s *Service) GrabRelease(ctx context.Context, in GrabInput) (clientName str
 	return selected.Name, nil
 }
 
-// ListQueue aggregates live queue items across all enabled download clients.
-func (s *Service) ListQueue(ctx context.Context) ([]QueueItem, error) {
+// QueueReport captures aggregated queue items alongside per-client health information
+// so callers (such as stale-download reconciliation) only act when all enabled clients responded cleanly.
+type QueueReport struct {
+	Items         []QueueItem
+	FailedClients map[string]error
+	QueriedCount  int
+}
+
+// ListQueueWithStatus aggregates live queue items across all enabled download clients
+// and records any enabled clients that failed to respond.
+func (s *Service) ListQueueWithStatus(ctx context.Context) (*QueueReport, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id FROM download_clients WHERE enabled = 1 ORDER BY priority ASC, name ASC`)
 	if err != nil {
@@ -307,10 +316,15 @@ func (s *Service) ListQueue(ctx context.Context) ([]QueueItem, error) {
 	}
 	_ = rows.Close()
 
-	all := make([]QueueItem, 0)
+	report := &QueueReport{
+		Items:         make([]QueueItem, 0),
+		FailedClients: make(map[string]error),
+		QueriedCount:  len(ids),
+	}
 	for _, id := range ids {
 		cfg, err := s.getClientWithSecrets(ctx, id)
 		if err != nil {
+			report.FailedClients[id] = err
 			continue
 		}
 		var items []QueueItem
@@ -321,10 +335,23 @@ func (s *Service) ListQueue(ctx context.Context) ([]QueueItem, error) {
 			items, err = queueSABnzbd(ctx, s.client, *cfg)
 		case "nzbget":
 			items, err = queueNZBGet(ctx, s.client, *cfg)
+		default:
+			err = fmt.Errorf("unsupported client type: %s", cfg.ClientType)
 		}
-		if err == nil {
-			all = append(all, items...)
+		if err != nil {
+			report.FailedClients[id] = err
+			continue
 		}
+		report.Items = append(report.Items, items...)
 	}
-	return all, nil
+	return report, nil
+}
+
+// ListQueue aggregates live queue items across all enabled download clients.
+func (s *Service) ListQueue(ctx context.Context) ([]QueueItem, error) {
+	rep, err := s.ListQueueWithStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return rep.Items, nil
 }
