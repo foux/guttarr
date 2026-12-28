@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/foux/guttarr/internal/database"
 	"github.com/foux/guttarr/internal/notify"
@@ -514,4 +515,127 @@ func TestRichNotificationPackImport(t *testing.T) {
 	assert.Equal(t, "Hardlink · ComicInfo", fields["Import"])
 	assert.Contains(t, fields["Files (3)"], "One Piece/One Piece - T104.cbz")
 	assert.Contains(t, fields["Files (3)"], "One Piece/One Piece - T106.cbz")
+}
+
+func TestCodeRabbitHardeningFixes(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "hardening.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	// 1. Mixed destination formats in a pack must NOT misreport the first file's format.
+	var lastDiscord map[string]any
+	var lastWebhook map[string]any
+	var loopbackCoverHits atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/discord":
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&lastDiscord))
+			w.WriteHeader(http.StatusNoContent)
+		case "/webhook":
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&lastWebhook))
+			w.WriteHeader(http.StatusOK)
+		case "/secret-cover.jpg":
+			loopbackCoverHits.Add(1)
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
+		}
+	}))
+	defer srv.Close()
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, created_at)
+		VALUES ('rf-mix', 'Mixed', '/datas/mixed', 'bd', 'bedetheque', ?)`, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, monitored, created_at, updated_at)
+		VALUES ('ser-mix', 'rf-mix', 'Mix', 'Mix Series', 'mix series', 'bd', 'bedetheque', 'continuing', 1, ?, ?)`, now, now)
+	require.NoError(t, err)
+	for i, fmtStr := range []string{"cbz", "pdf"} {
+		iid := "mix-" + string(rune('1'+i))
+		_, err = db.ExecContext(ctx, `
+			INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, monitored, status, created_at, updated_at)
+			VALUES (?, 'ser-mix', ?, ?, 'volume', 'Tome', 1, 'downloaded', ?, ?)`,
+			iid, string(rune('1'+i)), float64(i+1), now, now)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `
+			INSERT INTO book_files (id, series_id, issue_id, relative_path, format, size_bytes, is_hardlinked, created_at)
+			VALUES (?, 'ser-mix', ?, ?, ?, 1024, 1, ?)`,
+			"bf-"+iid, iid, "file."+fmtStr, fmtStr, now)
+		require.NoError(t, err)
+	}
+
+	svc := notify.NewService(db, srv.Client())
+	_, err = svc.CreateChannel(ctx, notify.Channel{
+		Name: "Discord", Provider: "discord", URL: srv.URL + "/discord", CoverStyle: "none",
+		OnGrab: true, OnImport: true, Enabled: true,
+	})
+	require.NoError(t, err)
+	_, err = svc.CreateChannel(ctx, notify.Channel{
+		Name: "Webhook", Provider: "webhook", URL: srv.URL + "/webhook",
+		OnGrab: true, OnImport: true, Enabled: true,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, svc.DispatchEvent(ctx, notify.Event{
+		Type:     notify.EventImport,
+		SeriesID: "ser-mix",
+		IssueIDs: []string{"mix-1", "mix-2"},
+	}))
+	mixFields := fieldMap(lastDiscord["embeds"].([]any)[0].(map[string]any)["fields"].([]any))
+	_, hasFormat := mixFields["Format"]
+	assert.False(t, hasFormat, "mixed destination pack should omit Format field")
+
+	// 2. Legacy grab message preserves ReleaseTitle when SeriesID/SeriesTitle are absent.
+	require.NoError(t, svc.DispatchEvent(ctx, notify.Event{
+		Type:           notify.EventGrab,
+		ReleaseTitle:   "Unknown.Release.T01.CBZ",
+		DownloadClient: "qBittorrent",
+	}))
+	assert.Equal(t, "Unknown.Release.T01.CBZ sent to qBittorrent.", lastWebhook["message"])
+
+	// 3. UTF-8 safe truncation + Discord 6000-character aggregate embed limit.
+	longUTF8 := strings.Repeat("x", 1022) + "éz"
+	require.NoError(t, svc.DispatchEvent(ctx, notify.Event{
+		Type:           notify.EventImport,
+		SeriesTitle:    strings.Repeat("é", 260),
+		IssueTitle:     longUTF8,
+		Publisher:      strings.Repeat("P", 1024),
+		Library:        strings.Repeat("L", 1024),
+		Authors:        strings.Repeat("A", 1024),
+		Indexer:        strings.Repeat("I", 1024),
+		ReleaseTitle:   strings.Repeat("R", 1024),
+		FilePath:       strings.Repeat("F", 1024),
+		ReleaseDate:    "2026-12-28",
+	}))
+	emb := lastDiscord["embeds"].([]any)[0].(map[string]any)
+	totalRunes := utf8.RuneCountInString(emb["title"].(string)) +
+		utf8.RuneCountInString(emb["author"].(map[string]any)["name"].(string)) +
+		utf8.RuneCountInString(emb["footer"].(map[string]any)["text"].(string))
+	assert.True(t, utf8.ValidString(emb["title"].(string)))
+	for _, rawField := range emb["fields"].([]any) {
+		fm := rawField.(map[string]any)
+		val := fm["value"].(string)
+		assert.True(t, utf8.ValidString(val), "field %s must remain valid UTF-8", fm["name"])
+		assert.NotContains(t, val, "\uFFFD", "field %s must not contain replacement char", fm["name"])
+		totalRunes += utf8.RuneCountInString(fm["name"].(string)) + utf8.RuneCountInString(val)
+	}
+	assert.LessOrEqual(t, totalRunes, 6000, "Discord aggregate embed text must not exceed 6000 runes")
+
+	// 4. Production default cover HTTP client blocks loopback/private cover fetches (SSRF protection).
+	prodSvc := notify.NewService(db, nil)
+	_, err = prodSvc.CreateChannel(ctx, notify.Channel{
+		Name: "ProdDiscord", Provider: "discord", URL: srv.URL + "/discord", CoverStyle: "thumbnail",
+		OnGrab: true, Enabled: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, prodSvc.DispatchEvent(ctx, notify.Event{
+		Type:           notify.EventGrab,
+		SeriesTitle:    "SSRF Check",
+		CoverURL:       srv.URL + "/secret-cover.jpg",
+		DownloadClient: "qBittorrent",
+	}))
+	assert.Equal(t, int32(0), loopbackCoverHits.Load(), "production cover client must never request loopback hosts")
 }

@@ -134,4 +134,59 @@ describe('NotificationsSettingsView', () => {
     expect(postBodies[0].username).toBe('Guttarr Bot');
     expect(postBodies[0].cover_style).toBe('none');
   });
+
+  it('ignores hidden Discord avatar validation after switching to Gotify', async () => {
+    const postBodies: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+
+      if (url === '/api/v1/notifications' && method === 'GET') {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url === '/api/v1/notifications' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        postBodies.push(body);
+        return new Response(
+          JSON.stringify({
+            id: 'ch-gotify',
+            ...body,
+            has_token: true,
+            created_at: '2026-12-28T00:00:00Z',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      return new Response('{}', { status: 404 });
+    });
+
+    render(<NotificationsSettingsView isAdmin={true} />);
+
+    await screen.findByText('No notification channels configured yet.');
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Notification' }));
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Gotify Alerts' } });
+    fireEvent.change(screen.getByLabelText('Webhook / Server URL'), {
+      target: { value: 'https://gotify.example.com' },
+    });
+    // Type an invalid avatar URL while Discord is selected, then switch to Gotify.
+    fireEvent.change(screen.getByLabelText('Custom Avatar URL (Optional)'), {
+      target: { value: 'not-a-valid-url' },
+    });
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'gotify' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Channel' }));
+
+    await waitFor(() => {
+      expect(postBodies.length).toBe(1);
+    });
+    expect(postBodies[0].provider).toBe('gotify');
+    expect(postBodies[0].avatar_url).toBe('');
+  });
 });

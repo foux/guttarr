@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/foux/guttarr/internal/downloader"
+	"github.com/foux/guttarr/internal/files"
 	"github.com/foux/guttarr/internal/indexer"
 	"github.com/foux/guttarr/internal/notify"
 	"github.com/google/uuid"
@@ -672,6 +673,8 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 			_, _ = s.db.ExecContext(ctx, "DELETE FROM book_files WHERE id = ?", existingFileID)
 		}
 
+		srcExt := detectedSourceFormat(cleanPath)
+
 		if err := s.importSingleFile(ctx, settings, item.SeriesID, item.IssueID, cleanPath); err != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", filepath.Base(cleanPath), err))
 			continue
@@ -680,7 +683,6 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 		s.markHistoryImported(ctx, item.SeriesID, item.IssueID, req.ReleaseTitle)
 		res.Imported++
 
-		srcExt := strings.TrimPrefix(strings.ToLower(filepath.Ext(cleanPath)), ".")
 		b, ok := batchBySeries[item.SeriesID]
 		if !ok {
 			b = &importNotifyBatch{seriesID: item.SeriesID, sourceFormat: srcExt}
@@ -692,7 +694,9 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 		b.issueIDs = append(b.issueIDs, item.IssueID)
 	}
 
-	if s.notifier != nil {
+	if s.notifier != nil && len(manualBatches) > 0 {
+		notifyCtx, cancelNotify := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancelNotify()
 		for _, b := range manualBatches {
 			ev := notify.Event{
 				Type:         notify.EventImport,
@@ -707,7 +711,7 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 			} else {
 				ev.IssueIDs = b.issueIDs
 			}
-			_ = s.notifier.DispatchEvent(ctx, ev)
+			_ = s.notifier.DispatchEvent(notifyCtx, ev)
 		}
 	}
 
@@ -890,6 +894,8 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 				fmt.Sprintf("Importing %s…", w.cand.RelativeName))
 		}
 
+		srcExt := detectedSourceFormat(w.cand.Path)
+
 		if err := s.importSingleFile(jobCtx, settings, w.cand.SeriesID, w.cand.IssueID, w.cand.Path); err != nil {
 			slog.Warn("auto-import failed", "title", w.torrentTitle, "file", w.cand.RelativeName, "error", err)
 			failed++
@@ -899,7 +905,6 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 		s.markHistoryImported(jobCtx, w.cand.SeriesID, w.cand.IssueID, w.torrentTitle)
 		imported++
 
-		srcExt := strings.TrimPrefix(strings.ToLower(filepath.Ext(w.cand.Path)), ".")
 		key := w.torrentTitle + "|" + w.cand.SeriesID
 		b, ok := autoBatchByKey[key]
 		if !ok {
@@ -916,7 +921,9 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 		b.issueIDs = append(b.issueIDs, w.cand.IssueID)
 	}
 
-	if s.notifier != nil {
+	if s.notifier != nil && len(autoBatches) > 0 {
+		notifyCtx, cancelNotify := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancelNotify()
 		for _, b := range autoBatches {
 			ev := notify.Event{
 				Type:         notify.EventImport,
@@ -931,7 +938,7 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 			} else {
 				ev.IssueIDs = b.issueIDs
 			}
-			_ = s.notifier.DispatchEvent(ctx, ev)
+			_ = s.notifier.DispatchEvent(notifyCtx, ev)
 		}
 	}
 
@@ -952,4 +959,11 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 	}
 
 	return summary, nil
+}
+
+func detectedSourceFormat(srcPath string) string {
+	if detected := strings.TrimSpace(files.DetectArchiveFormat(srcPath)); detected != "" {
+		return detected
+	}
+	return strings.TrimPrefix(strings.ToLower(filepath.Ext(srcPath)), ".")
 }

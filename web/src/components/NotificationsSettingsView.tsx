@@ -74,6 +74,7 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
   }
 
   function openCreateForm() {
+    if (saving) return;
     setError(null);
     setFeedback(null);
     if (showForm && editingId === null) {
@@ -85,6 +86,7 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
   }
 
   function openEditForm(ch: NotificationChannel) {
+    if (saving) return;
     setError(null);
     setFeedback(null);
     setEditingId(ch.id);
@@ -120,7 +122,12 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
       setError('Webhook / Server URL must start with http:// or https://.');
       return;
     }
-    if (trimmedAvatar && !trimmedAvatar.startsWith('http://') && !trimmedAvatar.startsWith('https://')) {
+    if (
+      provider === 'discord' &&
+      trimmedAvatar &&
+      !trimmedAvatar.startsWith('http://') &&
+      !trimmedAvatar.startsWith('https://')
+    ) {
       setError('Custom Avatar URL must start with http:// or https://.');
       return;
     }
@@ -200,8 +207,9 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
         {isAdmin && (
           <button
             type="button"
+            disabled={saving}
             onClick={openCreateForm}
-            className="cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
+            className="cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {showForm && editingId === null ? 'Close Form' : '+ Add Notification'}
           </button>
@@ -364,11 +372,13 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
           <div className="flex justify-end gap-2">
             <button
               type="button"
+              disabled={saving}
               onClick={() => {
+                if (saving) return;
                 resetForm();
                 setShowForm(false);
               }}
-              className="cursor-pointer rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+              className="cursor-pointer rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
               Cancel
             </button>
@@ -437,8 +447,9 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
+                    disabled={saving}
                     onClick={() => openEditForm(ch)}
-                    className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                    className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Edit
                   </button>

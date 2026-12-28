@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -200,13 +201,17 @@ func codeBlock(s string) string {
 }
 
 func truncate(s string, max int) string {
-	if len(s) <= max {
+	if max <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= max {
 		return s
 	}
-	if max <= 3 {
-		return s[:max]
+	runes := []rune(s)
+	if max == 1 {
+		return "…"
 	}
-	return s[:max-1] + "…"
+	return string(runes[:max-1]) + "…"
 }
 
 func eventColor(t EventType) int {
@@ -297,10 +302,14 @@ func eventSummaryMessage(ev Event) string {
 	title := eventEmbedTitle(ev)
 	switch ev.Type {
 	case EventGrab:
-		if ev.DownloadClient != "" {
-			return fmt.Sprintf("%s sent to %s.", title, ev.DownloadClient)
+		subject := title
+		if ev.SeriesTitle == "" && strings.TrimSpace(ev.ReleaseTitle) != "" {
+			subject = strings.TrimSpace(ev.ReleaseTitle)
 		}
-		return title + " grabbed."
+		if ev.DownloadClient != "" {
+			return fmt.Sprintf("%s sent to %s.", subject, ev.DownloadClient)
+		}
+		return subject + " grabbed."
 	case EventImport:
 		if len(ev.Files) > 1 {
 			return fmt.Sprintf("%s imported into library (%d files).", title, len(ev.Files))
@@ -447,13 +456,71 @@ func buildDiscordPayload(ch Channel, ev Event, coverAttachmentRef string) map[st
 		avatarURL = DefaultDiscordAvatarURL
 	}
 
+	authorName := truncate(eventAuthorLabel(ev), 256)
+	embedTitle := eventEmbedTitle(ev)
+	footerText := "Guttarr"
+	if prov := FormatProviderName(ev.Provider); prov != "" {
+		footerText += " · " + prov
+	} else if ev.Type == EventTest {
+		footerText += " · Test"
+	}
+	footerText = truncate(footerText, 2048)
+
 	fields := buildDiscordFields(ev)
+	var description string
+	if ev.Type == EventTest || len(fields) == 0 {
+		if desc := strings.TrimSpace(ev.Message); desc != "" {
+			description = truncate(desc, 4096)
+		}
+	}
+
+	// Enforce Discord's 6000-character aggregate embed limit across author, title, description, footer, and fields.
+	const discordEmbedMaxChars = 6000
+	remaining := discordEmbedMaxChars -
+		utf8.RuneCountInString(authorName) -
+		utf8.RuneCountInString(embedTitle) -
+		utf8.RuneCountInString(footerText)
+	if remaining < 0 {
+		remaining = 0
+	}
+	if description != "" {
+		description = truncate(description, remaining)
+		remaining -= utf8.RuneCountInString(description)
+	}
+	if len(fields) > 0 {
+		trimmed := make([]discordField, 0, len(fields))
+		for _, f := range fields {
+			nameLen := utf8.RuneCountInString(f.Name)
+			if remaining <= nameLen {
+				break
+			}
+			valBudget := remaining - nameLen
+			val := f.Value
+			if utf8.RuneCountInString(val) > valBudget {
+				if strings.HasPrefix(val, "```\n") && strings.HasSuffix(val, "\n```") {
+					innerBudget := valBudget - 8 // "```\n" + "\n```"
+					if innerBudget < 4 {
+						break
+					}
+					inner := strings.TrimSuffix(strings.TrimPrefix(val, "```\n"), "\n```")
+					val = "```\n" + truncate(inner, innerBudget) + "\n```"
+				} else {
+					val = truncate(val, valBudget)
+				}
+			}
+			f.Value = val
+			remaining -= nameLen + utf8.RuneCountInString(f.Value)
+			trimmed = append(trimmed, f)
+		}
+		fields = trimmed
+	}
+
 	embed := map[string]any{
 		"author": map[string]any{
-			"name":     eventAuthorLabel(ev),
+			"name":     authorName,
 			"icon_url": avatarURL,
 		},
-		"title":     eventEmbedTitle(ev),
+		"title":     embedTitle,
 		"color":     eventColor(ev.Type),
 		"timestamp": time.Now().UTC().Format(time.RFC3339),
 	}
@@ -461,14 +528,9 @@ func buildDiscordPayload(ch Channel, ev Event, coverAttachmentRef string) map[st
 	if ev.SeriesURL != "" {
 		embed["url"] = ev.SeriesURL
 	}
-
-	// Show description for Test events or when there are no structured fields (simple Dispatch fallback).
-	if ev.Type == EventTest || len(fields) == 0 {
-		if desc := strings.TrimSpace(ev.Message); desc != "" {
-			embed["description"] = truncate(desc, 4096)
-		}
+	if description != "" {
+		embed["description"] = description
 	}
-
 	if len(fields) > 0 {
 		embed["fields"] = fields
 	}
@@ -487,12 +549,6 @@ func buildDiscordPayload(ch Channel, ev Event, coverAttachmentRef string) map[st
 		}
 	}
 
-	footerText := "Guttarr"
-	if prov := FormatProviderName(ev.Provider); prov != "" {
-		footerText += " · " + prov
-	} else if ev.Type == EventTest {
-		footerText += " · Test"
-	}
 	embed["footer"] = map[string]any{"text": footerText}
 
 	return map[string]any{

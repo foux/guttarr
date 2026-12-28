@@ -600,14 +600,20 @@ func (s *Service) runRefreshMetadata(ctx context.Context) (string, error) {
 	newIssues := 0
 	for _, r := range list {
 		existingIDs := make(map[string]bool)
+		snapshotOK := false
 		if idRows, qErr := s.db.QueryContext(ctx, "SELECT id FROM issues WHERE series_id = ?", r.id); qErr == nil {
+			scanFailed := false
 			for idRows.Next() {
 				var iid string
-				if err := idRows.Scan(&iid); err == nil {
-					existingIDs[iid] = true
+				if err := idRows.Scan(&iid); err != nil {
+					scanFailed = true
+					break
 				}
+				existingIDs[iid] = true
 			}
+			rowsErr := idRows.Err()
 			_ = idRows.Close()
+			snapshotOK = !scanFailed && rowsErr == nil
 		}
 
 		detail, err := s.library.RefreshSeries(ctx, r.id)
@@ -616,6 +622,11 @@ func (s *Service) runRefreshMetadata(ctx context.Context) (string, error) {
 			continue
 		}
 		refreshed++
+
+		if !snapshotOK {
+			slog.Warn("skipping new-issue diff because pre-refresh snapshot was incomplete", "series", r.title)
+			continue
+		}
 
 		var added []notify.AddedIssueSummary
 		for _, iss := range detail.Issues {

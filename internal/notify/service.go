@@ -10,7 +10,9 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/textproto"
 	"net/url"
 	"path"
@@ -136,17 +138,99 @@ type coverAttachment struct {
 
 // Service manages notification channels and dispatches alerts.
 type Service struct {
-	db        *sql.DB
-	client    *http.Client
-	publicURL string
+	db          *sql.DB
+	client      *http.Client
+	coverClient *http.Client
+	publicURL   string
 }
 
 // NewService constructs a notification service.
+// When client is nil (production default), cover downloads use an SSRF-hardened HTTP client
+// that rejects loopback, private, and link-local IP addresses on initial requests and redirects.
 func NewService(db *sql.DB, client *http.Client) *Service {
+	var coverClient *http.Client
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
+		coverClient = newSafeCoverHTTPClient()
+	} else {
+		coverClient = client
 	}
-	return &Service{db: db, client: client}
+	return &Service{db: db, client: client, coverClient: coverClient}
+}
+
+func newSafeCoverHTTPClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			var safeIP string
+			for _, ipAddr := range ips {
+				if isPublicCoverIP(ipAddr.IP) {
+					safeIP = ipAddr.IP.String()
+					break
+				}
+			}
+			if safeIP == "" {
+				return nil, errors.New("cover host resolved to a non-public IP address")
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(safeIP, port))
+		},
+	}
+	return &http.Client{
+		Timeout:   8 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("too many cover redirects")
+			}
+			return validateCoverURL(req.URL.String())
+		},
+	}
+}
+
+func validateCoverURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return errors.New("invalid cover url")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return errors.New("cover url must use http or https")
+	}
+	if u.Hostname() == "" {
+		return errors.New("cover url host is required")
+	}
+	return nil
+}
+
+func isPublicCoverIP(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return false
+	}
+	// Block carrier-grade NAT (100.64.0.0/10) and documentation/benchmark ranges.
+	if addr.Is4() {
+		b := addr.As4()
+		if b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
+			return false
+		}
+		if b[0] == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // SetPublicURL configures the base public URL used to build clickable series links in embeds.
@@ -216,27 +300,21 @@ func (s *Service) CreateChannel(ctx context.Context, in Channel) (*Channel, erro
 }
 
 // UpdateChannel modifies an existing notification channel.
-// When in.Token is empty, the existing stored token is preserved.
+// When in.Token is empty, the existing stored token is preserved atomically in SQL.
 func (s *Service) UpdateChannel(ctx context.Context, id string, in Channel) (*Channel, error) {
 	if err := validateAndNormalizeChannel(&in); err != nil {
 		return nil, err
 	}
 
-	existing, err := s.getChannelWithSecret(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	tokenToStore := in.Token
-	if tokenToStore == "" {
-		tokenToStore = existing.Token
-	}
-
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE notification_channels
-		SET name = ?, provider = ?, url = ?, token = ?, username = ?, avatar_url = ?, cover_style = ?,
+		SET name = ?, provider = ?, url = ?,
+		    token = CASE WHEN ? = '' THEN token ELSE ? END,
+		    username = ?, avatar_url = ?, cover_style = ?,
 		    on_grab = ?, on_import = ?, on_new_issue = ?, on_error = ?, enabled = ?
 		WHERE id = ?`,
-		in.Name, in.Provider, in.URL, tokenToStore,
+		in.Name, in.Provider, in.URL,
+		in.Token, in.Token,
 		in.Username, in.AvatarURL, in.CoverStyle,
 		boolToInt(in.OnGrab), boolToInt(in.OnImport), boolToInt(in.OnNewIssue), boolToInt(in.OnError), boolToInt(in.Enabled),
 		id,
@@ -248,9 +326,17 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, in Channel) (*Ch
 		return nil, sql.ErrNoRows
 	}
 
+	var storedToken string
+	var createdAt time.Time
+	if err := s.db.QueryRowContext(ctx,
+		"SELECT token, created_at FROM notification_channels WHERE id = ?", id,
+	).Scan(&storedToken, &createdAt); err != nil {
+		return nil, err
+	}
+
 	in.ID = id
-	in.CreatedAt = existing.CreatedAt
-	in.HasToken = tokenToStore != ""
+	in.CreatedAt = createdAt
+	in.HasToken = storedToken != ""
 	in.Token = ""
 	return &in, nil
 }
@@ -667,6 +753,7 @@ func (s *Service) enrichPackIssues(ctx context.Context, ev *Event) {
 	var totalBytes int64
 	var files []string
 	var format string
+	mixedDestFormat := false
 	allHardlinked := true
 	anyHardlinked := false
 	anySynced := false
@@ -682,8 +769,13 @@ func (s *Service) enrichPackIssues(ctx context.Context, ev *Event) {
 		if relPath != "" {
 			files = append(files, joinDisplayPath(ev.SeriesFolder, relPath))
 		}
-		if format == "" {
-			format = fmtStr
+		normFmt := strings.ToLower(strings.TrimSpace(fmtStr))
+		if normFmt != "" {
+			if format == "" {
+				format = normFmt
+			} else if format != normFmt {
+				mixedDestFormat = true
+			}
 		}
 		if hl == 1 {
 			anyHardlinked = true
@@ -702,7 +794,7 @@ func (s *Service) enrichPackIssues(ctx context.Context, ev *Event) {
 	if ev.SizeBytes == 0 && totalBytes > 0 {
 		ev.SizeBytes = totalBytes
 	}
-	if ev.Format == "" && format != "" {
+	if ev.Format == "" && format != "" && !mixedDestFormat {
 		ev.Format = format
 	}
 	if ev.Hardlinked == nil && len(files) > 0 {
@@ -715,6 +807,10 @@ func (s *Service) enrichPackIssues(ctx context.Context, ev *Event) {
 }
 
 func (s *Service) fetchCoverAttachment(ctx context.Context, rawURL string) *coverAttachment {
+	if err := validateCoverURL(rawURL); err != nil {
+		return nil
+	}
+
 	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
@@ -727,7 +823,7 @@ func (s *Service) fetchCoverAttachment(ctx context.Context, rawURL string) *cove
 		req.Header.Set("Referer", "https://www.bedetheque.com/")
 	}
 
-	resp, err := s.client.Do(req)
+	resp, err := s.coverClient.Do(req)
 	if err != nil {
 		return nil
 	}
