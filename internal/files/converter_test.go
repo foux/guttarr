@@ -147,3 +147,53 @@ func TestConvertPDFToCBZUsesFastPathAndStoreCompression(t *testing.T) {
 	assert.Equal(t, 64, cfg.Width)
 	assert.Equal(t, 96, cfg.Height)
 }
+
+func TestDetectArchiveFormatMagicBytesAndInPlaceRepack(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. Misnamed RAR5 file with .cbz extension -> detected as "cbr".
+	rar5AsCBZ := filepath.Join(tmp, "misnamed_rar5.cbz")
+	require.NoError(t, os.WriteFile(rar5AsCBZ, []byte{'R', 'a', 'r', '!', 0x1a, 0x07, 0x01, 0x00, 0x00}, 0o644))
+	assert.Equal(t, "cbr", DetectArchiveFormat(rar5AsCBZ))
+
+	// 2. Misnamed RAR4 file with .cbz extension -> detected as "cbr".
+	rar4AsCBZ := filepath.Join(tmp, "misnamed_rar4.cbz")
+	require.NoError(t, os.WriteFile(rar4AsCBZ, []byte{'R', 'a', 'r', '!', 0x1a, 0x07, 0x00, 0x00}, 0o644))
+	assert.Equal(t, "cbr", DetectArchiveFormat(rar4AsCBZ))
+
+	// 3. Misnamed 7z file with .cbz extension -> detected as "cbr".
+	sevenZAsCBZ := filepath.Join(tmp, "misnamed_7z.cbz")
+	require.NoError(t, os.WriteFile(sevenZAsCBZ, []byte{'7', 'z', 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04}, 0o644))
+	assert.Equal(t, "cbr", DetectArchiveFormat(sevenZAsCBZ))
+
+	// 4. Misnamed PDF file with .cbz extension -> detected as "pdf".
+	pdfAsCBZ := filepath.Join(tmp, "misnamed_pdf.cbz")
+	require.NoError(t, os.WriteFile(pdfAsCBZ, []byte("%PDF-1.7\n..."), 0o644))
+	assert.Equal(t, "pdf", DetectArchiveFormat(pdfAsCBZ))
+
+	// 5. Real ZIP file with .cbr extension -> detected as "cbz" and repacked cleanly into dstPath (even when src == dst).
+	zipAsCBR := filepath.Join(tmp, "misnamed_zip.cbr")
+	f, err := os.Create(zipAsCBR)
+	require.NoError(t, err)
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("001.jpg")
+	require.NoError(t, err)
+	_, err = w.Write([]byte("fake-jpeg"))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	require.NoError(t, f.Close())
+
+	assert.Equal(t, "cbz", DetectArchiveFormat(zipAsCBR))
+
+	repacked := filepath.Join(tmp, "repacked.cbz")
+	require.NoError(t, ConvertToCBZ(context.Background(), zipAsCBR, repacked))
+	assert.Equal(t, "cbz", DetectArchiveFormat(repacked))
+
+	// Also verify atomic in-place repack (srcPath == dstPath) preserves valid CBZ file!
+	require.NoError(t, ConvertToCBZ(context.Background(), repacked, repacked))
+	zr, err := zip.OpenReader(repacked)
+	require.NoError(t, err)
+	defer func() { _ = zr.Close() }()
+	require.Len(t, zr.File, 1)
+	assert.Equal(t, "001.jpg", zr.File[0].Name)
+}

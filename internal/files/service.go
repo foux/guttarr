@@ -268,10 +268,14 @@ func (s *Service) PreviewRename(ctx context.Context, seriesID string) ([]RenameP
 
 	out := make([]RenamePreviewItem, 0, len(items))
 	for _, r := range items {
+		fileExt := strings.TrimPrefix(strings.ToLower(filepath.Ext(r.relativePath)), ".")
+		if fileExt == "" {
+			fileExt = r.format
+		}
 		newName := FormatIssueFilename(tpl,
 			SeriesNamingInfo{Title: sc.title, StartYear: sc.startYear, Publisher: sc.publisher},
 			IssueNamingInfo{Number: r.issueNumber, Title: r.issueTitle, ReleaseDate: r.releaseDate, IssueType: r.issueType},
-			r.format,
+			fileExt,
 		)
 		info := buildComicInfoFromRow(sc, r)
 		expectedHash := ComputeMetadataHash(info, settings.EmbedComicInfoPages)
@@ -565,8 +569,11 @@ func (s *Service) ConvertSeriesFiles(ctx context.Context, seriesID string) (*Bat
 			size = fi.Size()
 		}
 
-		// Remove old source file (safe even if it was hardlinked; removes only this directory entry).
-		_ = os.Remove(srcAbs)
+		// Remove old source file only when destination path differs (misnamed .cbz repacks
+		// replace dstAbs atomically in-place with a new inode via os.Rename).
+		if filepath.Clean(srcAbs) != filepath.Clean(dstAbs) {
+			_ = os.Remove(srcAbs)
+		}
 
 		_, err = s.db.ExecContext(ctx, `
 			UPDATE book_files SET relative_path = ?, format = 'cbz', size_bytes = ?, is_hardlinked = 0, metadata_hash = ''
@@ -814,7 +821,9 @@ func (s *Service) ConvertSingleBookFile(ctx context.Context, seriesID, bookFileI
 	if fi, err := os.Stat(dstAbs); err == nil {
 		size = fi.Size()
 	}
-	_ = os.Remove(srcAbs)
+	if filepath.Clean(srcAbs) != filepath.Clean(dstAbs) {
+		_ = os.Remove(srcAbs)
+	}
 
 	if _, err := s.db.ExecContext(ctx, `
 		UPDATE book_files SET relative_path = ?, format = 'cbz', size_bytes = ?, is_hardlinked = 0, metadata_hash = ''
