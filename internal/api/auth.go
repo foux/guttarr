@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/foux/guttarr/internal/auth"
@@ -14,32 +13,48 @@ import (
 const (
 	oidcStateCookieName    = "guttarr_oidc_state"
 	oidcVerifierCookieName = "guttarr_oidc_verifier"
+	oidcNonceCookieName    = "guttarr_oidc_nonce"
+	oidcLinkCookieName     = "guttarr_oidc_link"
 )
 
 type AuthStatusOutput struct {
 	Body struct {
-		NeedsSetup      bool       `json:"needs_setup"`
-		Authenticated   bool       `json:"authenticated"`
-		User            *auth.User `json:"user,omitempty"`
-		CurrentSession  string     `json:"current_session_id,omitempty"`
-		OIDCEnabled     bool       `json:"oidc_enabled"`
-		OIDCDisplayName string     `json:"oidc_display_name"`
-		OIDCRedirectURI string     `json:"oidc_redirect_uri"`
+		NeedsSetup       bool       `json:"needs_setup"`
+		Authenticated    bool       `json:"authenticated"`
+		User             *auth.User `json:"user,omitempty"`
+		CurrentSession   string     `json:"current_session_id,omitempty"`
+		OIDCEnabled      bool       `json:"oidc_enabled"`
+		OIDCAutoRegister bool       `json:"oidc_auto_register"`
+		OIDCDisplayName  string     `json:"oidc_display_name"`
+		OIDCRedirectURI  string     `json:"oidc_redirect_uri"`
 	}
 }
 
 type SetupInput struct {
 	Body struct {
-		Username string `json:"username" minLength:"1"`
-		Password string `json:"password" minLength:"8"`
+		Username string `json:"username" minLength:"1" maxLength:"64"`
+		Password string `json:"password" minLength:"8" maxLength:"256"`
 	}
 }
 
 type LoginInput struct {
 	Body struct {
 		Username   string `json:"username" minLength:"1"`
-		Password   string `json:"password" minLength:"1"`
-		RememberMe bool   `json:"remember_me"`
+		Password   string `json:"password" minLength:"1" maxLength:"4096"`
+		RememberMe bool   `json:"remember_me,omitempty"`
+	}
+}
+
+type ChangePasswordInput struct {
+	Body struct {
+		CurrentPassword string `json:"current_password,omitempty" maxLength:"4096"`
+		NewPassword     string `json:"new_password" minLength:"8" maxLength:"256"`
+	}
+}
+
+type OKOutput struct {
+	Body struct {
+		OK bool `json:"ok"`
 	}
 }
 
@@ -72,7 +87,7 @@ type APIKeysOutput struct {
 
 type CreateAPIKeyInput struct {
 	Body struct {
-		Name string `json:"name" minLength:"1"`
+		Name string `json:"name" minLength:"1" maxLength:"100"`
 	}
 }
 
@@ -93,13 +108,13 @@ type OIDCConfigOutput struct {
 type UpdateOIDCConfigInput struct {
 	Body struct {
 		Enabled      bool   `json:"enabled"`
-		DisplayName  string `json:"display_name"`
+		DisplayName  string `json:"display_name,omitempty"`
 		IssuerURL    string `json:"issuer_url"`
 		ClientID     string `json:"client_id"`
 		ClientSecret string `json:"client_secret,omitempty"`
-		Scopes       string `json:"scopes"`
-		AdminGroup   string `json:"admin_group"`
-		AutoRegister bool   `json:"auto_register"`
+		Scopes       string `json:"scopes,omitempty"`
+		AdminGroup   string `json:"admin_group,omitempty"`
+		AutoRegister bool   `json:"auto_register,omitempty"`
 	}
 }
 
@@ -141,6 +156,7 @@ func (s *Server) registerAuthRoutes() {
 			out.Body.CurrentSession = sess.ID
 		}
 		out.Body.OIDCEnabled = oidcCfg.Enabled && oidcCfg.IssuerURL != "" && oidcCfg.ClientID != ""
+		out.Body.OIDCAutoRegister = out.Body.OIDCEnabled && oidcCfg.AutoRegister
 		out.Body.OIDCDisplayName = oidcCfg.DisplayName
 		out.Body.OIDCRedirectURI = s.redirectURIForContext(ctx)
 		return out, nil
@@ -153,15 +169,20 @@ func (s *Server) registerAuthRoutes() {
 		Summary:     "Create initial admin account",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *SetupInput) (*AuthUserOutput, error) {
+		meta := metaFromContext(ctx)
+		if !s.loginLimiter.Allow(meta.RemoteIP) {
+			return nil, huma.Error429TooManyRequests("too many authentication attempts, please wait a minute")
+		}
+
 		_, err := s.auth.SetupAdmin(ctx, in.Body.Username, in.Body.Password)
 		if errors.Is(err, auth.ErrAlreadyInitialized) {
+			s.loginLimiter.RecordFailure(meta.RemoteIP)
 			return nil, huma.Error409Conflict("admin account already initialized")
 		}
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 
-		meta := metaFromContext(ctx)
 		user, token, err := s.auth.LoginLocal(ctx, in.Body.Username, in.Body.Password, meta.UserAgent, meta.RemoteIP, true)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to start admin session", err)
@@ -182,13 +203,19 @@ func (s *Server) registerAuthRoutes() {
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *LoginInput) (*AuthUserOutput, error) {
 		meta := metaFromContext(ctx)
+		if !s.loginLimiter.Allow(meta.RemoteIP) {
+			return nil, huma.Error429TooManyRequests("too many sign-in attempts, please try again shortly")
+		}
+
 		user, token, err := s.auth.LoginLocal(ctx, in.Body.Username, in.Body.Password, meta.UserAgent, meta.RemoteIP, in.Body.RememberMe)
 		if errors.Is(err, auth.ErrInvalidCredentials) {
+			s.loginLimiter.RecordFailure(meta.RemoteIP)
 			return nil, huma.Error401Unauthorized("invalid username or password")
 		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("login failed", err)
 		}
+		s.loginLimiter.ResetFailures(meta.RemoteIP)
 
 		maxAge := 24 * 3600
 		if in.Body.RememberMe {
@@ -199,6 +226,36 @@ func (s *Server) registerAuthRoutes() {
 			SetCookie: buildSessionCookie(token, meta.Scheme == "https", maxAge),
 		}
 		out.Body.User = user
+		return out, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "auth-change-password",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/auth/password",
+		Summary:     "Set or rotate local password and revoke other active sessions",
+		Tags:        []string{"Auth"},
+	}, func(ctx context.Context, in *ChangePasswordInput) (*OKOutput, error) {
+		user, err := requireAuth(ctx)
+		if err != nil {
+			return nil, err
+		}
+		keepSessID := ""
+		if sess := sessionFromContext(ctx); sess != nil {
+			keepSessID = sess.ID
+		}
+		err = s.auth.ChangePassword(ctx, user.ID, in.Body.CurrentPassword, in.Body.NewPassword, keepSessID)
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			return nil, huma.Error401Unauthorized("current password is incorrect")
+		}
+		if errors.Is(err, auth.ErrPasswordTooLong) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		out := &OKOutput{}
+		out.Body.OK = true
 		return out, nil
 	})
 
@@ -336,7 +393,7 @@ func (s *Server) registerAuthRoutes() {
 		OperationID: "auth-get-oidc-config",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/auth/oidc/config",
-		Summary:     "Get OIDC configuration (admin)",
+		Summary:     "Get OIDC configuration",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, _ *struct{}) (*OIDCConfigOutput, error) {
 		if _, err := requireAdmin(ctx); err != nil {
@@ -357,7 +414,7 @@ func (s *Server) registerAuthRoutes() {
 		OperationID: "auth-update-oidc-config",
 		Method:      http.MethodPut,
 		Path:        "/api/v1/auth/oidc/config",
-		Summary:     "Update OIDC configuration (admin)",
+		Summary:     "Update OIDC configuration",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *UpdateOIDCConfigInput) (*OIDCConfigOutput, error) {
 		if _, err := requireAdmin(ctx); err != nil {
@@ -404,48 +461,135 @@ func (s *Server) registerAuthRoutes() {
 		return &TestOIDCOutput{Body: res}, nil
 	})
 
-	// Browser redirect handlers for OIDC Authorization Code + PKCE flow.
+	huma.Register(s.api, huma.Operation{
+		OperationID: "auth-unlink-oidc",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/auth/oidc/unlink",
+		Summary:     "Unlink OIDC identity from current account",
+		Tags:        []string{"Auth"},
+	}, func(ctx context.Context, _ *struct{}) (*OKOutput, error) {
+		user, err := requireAuth(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.auth.UnlinkOIDC(ctx, user.ID); err != nil {
+			if errors.Is(err, auth.ErrCannotUnlinkOnlyAuth) {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
+			return nil, huma.Error500InternalServerError("failed to unlink oidc", err)
+		}
+		out := &OKOutput{}
+		out.Body.OK = true
+		return out, nil
+	})
+
+	// Browser redirect handlers for OIDC Authorization Code + PKCE + Nonce flow.
 	s.router.Get("/api/v1/auth/oidc/login", s.handleOIDCLogin)
 	s.router.Get("/api/v1/auth/oidc/callback", s.handleOIDCCallback)
 }
 
+func buildEphemeralOIDCCookie(name, value string, secure bool, maxAge int) *http.Cookie {
+	return &http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     "/api/v1/auth/oidc",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   secure,
+		MaxAge:   maxAge,
+	}
+}
+
+func clearEphemeralOIDCCookies(w http.ResponseWriter, secure bool) {
+	for _, name := range []string{oidcStateCookieName, oidcVerifierCookieName, oidcNonceCookieName, oidcLinkCookieName} {
+		http.SetCookie(w, buildEphemeralOIDCCookie(name, "", secure, -1))
+	}
+}
+
 func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
+	isLinkMode := r.URL.Query().Get("mode") == "link"
+	var linkUserID, linkSessionID string
+	if isLinkMode {
+		currUser := userFromContext(r.Context())
+		currSess := sessionFromContext(r.Context())
+		if currUser == nil || currSess == nil {
+			http.Redirect(w, r, "/?oidc_error="+url.QueryEscape("sign in before linking an OIDC account"), http.StatusFound)
+			return
+		}
+		linkUserID = currUser.ID
+		linkSessionID = currSess.ID
+	}
+
 	redirectURI := s.redirectURIForRequest(r)
-	authURL, state, verifier, err := s.auth.BeginOIDCAuth(r.Context(), redirectURI)
+	authURL, state, verifier, nonce, err := s.auth.BeginOIDCAuth(r.Context(), redirectURI)
 	if err != nil {
-		http.Redirect(w, r, "/?oidc_error="+url.QueryEscape(err.Error()), http.StatusFound)
+		target := "/?oidc_error=" + url.QueryEscape(err.Error())
+		if isLinkMode {
+			target = "/settings/auth?oidc_error=" + url.QueryEscape(err.Error())
+		}
+		http.Redirect(w, r, target, http.StatusFound)
 		return
 	}
 
-	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
-	http.SetCookie(w, &http.Cookie{
-		Name:     oidcStateCookieName,
-		Value:    state,
-		Path:     "/api/v1/auth/oidc",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   secure,
-		MaxAge:   300,
-	})
-	http.SetCookie(w, &http.Cookie{
-		Name:     oidcVerifierCookieName,
-		Value:    verifier,
-		Path:     "/api/v1/auth/oidc",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   secure,
-		MaxAge:   300,
-	})
+	s.oidcFlows.Record(state, isLinkMode, linkUserID, linkSessionID)
+
+	meta := metaFromContext(r.Context())
+	secure := meta.Scheme == "https"
+	http.SetCookie(w, buildEphemeralOIDCCookie(oidcStateCookieName, state, secure, 300))
+	http.SetCookie(w, buildEphemeralOIDCCookie(oidcVerifierCookieName, verifier, secure, 300))
+	http.SetCookie(w, buildEphemeralOIDCCookie(oidcNonceCookieName, nonce, secure, 300))
+	if isLinkMode {
+		http.SetCookie(w, buildEphemeralOIDCCookie(oidcLinkCookieName, "1", secure, 300))
+	} else {
+		http.SetCookie(w, buildEphemeralOIDCCookie(oidcLinkCookieName, "", secure, -1))
+	}
 
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
 func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
-	stateCookie, err := r.Cookie(oidcStateCookieName)
+	meta := metaFromContext(r.Context())
+	secure := meta.Scheme == "https"
+	cookieLinkMode := false
+	if lc, err := r.Cookie(oidcLinkCookieName); err == nil && lc.Value != "" {
+		cookieLinkMode = true
+	}
+
+	isLinkMode := cookieLinkMode
+	errRedirect := func(msg string) {
+		clearEphemeralOIDCCookies(w, secure)
+		if isLinkMode {
+			http.Redirect(w, r, "/settings/auth?oidc_error="+url.QueryEscape(msg), http.StatusFound)
+			return
+		}
+		http.Redirect(w, r, "/?oidc_error="+url.QueryEscape(msg), http.StatusFound)
+	}
+
+	stateCookie, err1 := r.Cookie(oidcStateCookieName)
 	verifierCookie, err2 := r.Cookie(oidcVerifierCookieName)
-	if err != nil || err2 != nil || stateCookie.Value == "" || stateCookie.Value != r.URL.Query().Get("state") {
-		http.Redirect(w, r, "/?oidc_error="+url.QueryEscape("invalid OIDC state"), http.StatusFound)
+	nonceCookie, err3 := r.Cookie(oidcNonceCookieName)
+	if err1 != nil || err2 != nil || err3 != nil ||
+		stateCookie.Value == "" || nonceCookie.Value == "" ||
+		stateCookie.Value != r.URL.Query().Get("state") {
+		errRedirect("invalid OIDC state")
 		return
+	}
+
+	flow, flowOK := s.oidcFlows.Consume(stateCookie.Value)
+	if flowOK && flow.isLink {
+		isLinkMode = true
+	}
+
+	var linkUserID string
+	if isLinkMode {
+		currentUser := userFromContext(r.Context())
+		currentSess := sessionFromContext(r.Context())
+		if !flowOK || !flow.isLink || currentUser == nil || currentSess == nil ||
+			currentUser.ID != flow.userID || currentSess.ID != flow.sessionID {
+			errRedirect("session changed or expired while linking OIDC account")
+			return
+		}
+		linkUserID = currentUser.ID
 	}
 
 	code := r.URL.Query().Get("code")
@@ -454,7 +598,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		if errMsg == "" {
 			errMsg = "missing authorization code"
 		}
-		http.Redirect(w, r, "/?oidc_error="+url.QueryEscape(errMsg), http.StatusFound)
+		errRedirect(errMsg)
 		return
 	}
 
@@ -464,21 +608,24 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		redirectURI,
 		code,
 		verifierCookie.Value,
-		r.UserAgent(),
-		r.RemoteAddr,
+		nonceCookie.Value,
+		linkUserID,
+		meta.UserAgent,
+		meta.RemoteIP,
 	)
 	if err != nil {
-		http.Redirect(w, r, "/?oidc_error="+url.QueryEscape(err.Error()), http.StatusFound)
+		errRedirect(err.Error())
 		return
 	}
 
-	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
-	// Clear ephemeral OIDC cookies.
-	http.SetCookie(w, &http.Cookie{Name: oidcStateCookieName, Value: "", Path: "/api/v1/auth/oidc", MaxAge: -1})
-	http.SetCookie(w, &http.Cookie{Name: oidcVerifierCookieName, Value: "", Path: "/api/v1/auth/oidc", MaxAge: -1})
+	clearEphemeralOIDCCookies(w, secure)
 
-	// Set authenticated session cookie.
+	// Issue fresh authenticated session cookie.
 	sessCookie := buildSessionCookie(sessionToken, secure, 30*24*3600)
 	http.SetCookie(w, &sessCookie)
+	if isLinkMode {
+		http.Redirect(w, r, "/settings/auth", http.StatusFound)
+		return
+	}
 	http.Redirect(w, r, "/", http.StatusFound)
 }

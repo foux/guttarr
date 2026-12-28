@@ -48,11 +48,12 @@ func main() {
 	}
 
 	srv := api.NewServer(api.Options{
-		DB:          db,
-		Version:     Version,
-		PublicURL:   cfg.PublicURL,
-		StaticFS:    staticFS,
-		BrowseRoots: cfg.BrowseRoots,
+		DB:             db,
+		Version:        Version,
+		PublicURL:      cfg.PublicURL,
+		StaticFS:       staticFS,
+		BrowseRoots:    cfg.BrowseRoots,
+		TrustedProxies: cfg.TrustedProxies,
 	})
 
 	go srv.StartScheduler(ctx)

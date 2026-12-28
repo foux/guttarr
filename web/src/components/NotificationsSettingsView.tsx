@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, type NotificationChannel, type NotificationCoverStyle } from '../lib/api';
 
 interface Props {
-  isAdmin: boolean;
+  isAdmin?: boolean;
 }
 
 function coverStyleBadgeLabel(style: NotificationCoverStyle | string): string {
@@ -16,7 +16,7 @@ function coverStyleBadgeLabel(style: NotificationCoverStyle | string): string {
   }
 }
 
-export function NotificationsSettingsView({ isAdmin }: Props) {
+export function NotificationsSettingsView({ isAdmin = true }: Props) {
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -28,6 +28,7 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
   const [name, setName] = useState('');
   const [provider, setProvider] = useState<'discord' | 'gotify' | 'webhook'>('discord');
   const [url, setUrl] = useState('');
+  const [originalUrl, setOriginalUrl] = useState('');
   const [token, setToken] = useState('');
   const [hasExistingToken, setHasExistingToken] = useState(false);
   const [username, setUsername] = useState('');
@@ -61,6 +62,7 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
     setName('');
     setProvider('discord');
     setUrl('');
+    setOriginalUrl('');
     setToken('');
     setHasExistingToken(false);
     setUsername('');
@@ -93,6 +95,7 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
     setName(ch.name);
     setProvider(ch.provider);
     setUrl(ch.url);
+    setOriginalUrl(ch.url);
     setToken('');
     setHasExistingToken(ch.has_token);
     setUsername(ch.username || '');
@@ -118,8 +121,18 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
       setError('Channel name is required.');
       return;
     }
-    if (!trimmedUrl || (!trimmedUrl.startsWith('http://') && !trimmedUrl.startsWith('https://'))) {
+    if (
+      (!trimmedUrl && editingId === null) ||
+      (trimmedUrl && !trimmedUrl.startsWith('http://') && !trimmedUrl.startsWith('https://'))
+    ) {
       setError('Webhook / Server URL must start with http:// or https://.');
+      return;
+    }
+    if (
+      trimmedUrl.includes('••••••••') &&
+      (editingId === null || trimmedUrl !== originalUrl.trim())
+    ) {
+      setError('Enter the full webhook URL when modifying a masked URL.');
       return;
     }
     if (

@@ -15,10 +15,14 @@ import (
 )
 
 var (
-	ErrAlreadyInitialized = errors.New("admin account already initialized")
-	ErrInvalidCredentials = errors.New("invalid username or password")
-	ErrUnauthorized       = errors.New("unauthorized")
-	ErrNotFound           = errors.New("not found")
+	ErrAlreadyInitialized   = errors.New("admin account already initialized")
+	ErrInvalidCredentials   = errors.New("invalid username or password")
+	ErrUnauthorized         = errors.New("unauthorized")
+	ErrNotFound             = errors.New("not found")
+	ErrInvalidOIDCNonce     = errors.New("invalid OIDC nonce")
+	ErrOIDCGroupDenied      = errors.New("OIDC user is not a member of the required group")
+	ErrOIDCAlreadyLinked    = errors.New("OIDC identity is already linked to another account")
+	ErrCannotUnlinkOnlyAuth = errors.New("cannot unlink OIDC without a local password set")
 )
 
 const (
@@ -27,13 +31,14 @@ const (
 	longSessionDuration  = 30 * 24 * time.Hour
 )
 
-// User represents a Guttarr user account.
+// User represents a Guttarr administrator account (single-role *Arr model).
 type User struct {
 	ID          string    `json:"id"`
 	Username    string    `json:"username"`
 	DisplayName string    `json:"display_name"`
 	Email       string    `json:"email"`
 	Role        string    `json:"role"`
+	HasPassword bool      `json:"has_password"`
 	OIDCIssuer  string    `json:"oidc_issuer,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 }
@@ -103,13 +108,14 @@ func (s *Service) SetupAdmin(ctx context.Context, username, password string) (*U
 		Username:    username,
 		DisplayName: username,
 		Role:        "admin",
+		HasPassword: true,
 		CreatedAt:   time.Now().UTC(),
 	}
 
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO users (id, username, display_name, password_hash, role, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		user.ID, user.Username, user.DisplayName, hash, user.Role, user.CreatedAt, user.CreatedAt,
+		VALUES (?, ?, ?, ?, 'admin', ?, ?)`,
+		user.ID, user.Username, user.DisplayName, hash, user.CreatedAt, user.CreatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert admin user: %w", err)
@@ -118,16 +124,21 @@ func (s *Service) SetupAdmin(ctx context.Context, username, password string) (*U
 	return user, nil
 }
 
-// LoginLocal validates local credentials and creates a new session.
+// LoginLocal validates local credentials in constant time and creates a new session.
 func (s *Service) LoginLocal(ctx context.Context, username, password, userAgent, ip string, rememberMe bool) (*User, string, error) {
+	if len(password) > MaxVerifyPasswordBytes {
+		return nil, "", ErrInvalidCredentials
+	}
+
 	var user User
 	var passwordHash string
 
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, username, display_name, email, password_hash, role, oidc_issuer, created_at
+		SELECT id, username, display_name, email, password_hash, oidc_issuer, created_at
 		FROM users WHERE username = ?`, strings.TrimSpace(username),
-	).Scan(&user.ID, &user.Username, &user.DisplayName, &user.Email, &passwordHash, &user.Role, &user.OIDCIssuer, &user.CreatedAt)
+	).Scan(&user.ID, &user.Username, &user.DisplayName, &user.Email, &passwordHash, &user.OIDCIssuer, &user.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) || passwordHash == "" {
+		VerifyDummyPassword(password)
 		return nil, "", ErrInvalidCredentials
 	}
 	if err != nil {
@@ -139,17 +150,107 @@ func (s *Service) LoginLocal(ctx context.Context, username, password, userAgent,
 		return nil, "", ErrInvalidCredentials
 	}
 
+	user.Role = "admin"
+	user.HasPassword = true
+
+	_ = s.PurgeExpiredSessions(ctx)
+
 	duration := shortSessionDuration
 	if rememberMe {
 		duration = longSessionDuration
 	}
 
-	token, err := s.createSession(ctx, user.ID, "local", userAgent, ip, duration)
+	token, err := s.createLocalSessionMatchingHash(ctx, user.ID, passwordHash, userAgent, ip, duration)
 	if err != nil {
 		return nil, "", err
 	}
 
 	return &user, token, nil
+}
+
+// ChangePassword sets or rotates a user's local password and atomically revokes all sessions other than keepSessionID.
+func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, newPassword, keepSessionID string) error {
+	var existingHash string
+	err := s.db.QueryRowContext(ctx, "SELECT password_hash FROM users WHERE id = ?", userID).Scan(&existingHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lookup user password: %w", err)
+	}
+
+	if existingHash != "" {
+		ok, verifyErr := VerifyPassword(currentPassword, existingHash)
+		if verifyErr != nil || !ok {
+			return ErrInvalidCredentials
+		}
+	}
+
+	newHash, err := HashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+
+	now := time.Now().UTC()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin password update tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx,
+		"UPDATE users SET password_hash = ?, role = 'admin', updated_at = ? WHERE id = ?",
+		newHash, now, userID,
+	)
+	if err != nil {
+		return fmt.Errorf("update password: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+
+	if keepSessionID != "" {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = ? AND id != ?", userID, keepSessionID); err != nil {
+			return fmt.Errorf("revoke secondary sessions: %w", err)
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = ?", userID); err != nil {
+			return fmt.Errorf("revoke sessions: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit password update: %w", err)
+	}
+	return nil
+}
+
+// PurgeExpiredSessions deletes expired session rows from SQLite.
+func (s *Service) PurgeExpiredSessions(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE expires_at <= ?", time.Now().UTC())
+	return err
+}
+
+func (s *Service) createLocalSessionMatchingHash(ctx context.Context, userID, verifiedHash, userAgent, ip string, duration time.Duration) (string, error) {
+	rawToken, err := randomHex(32)
+	if err != nil {
+		return "", err
+	}
+
+	now := time.Now().UTC()
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO sessions (id, token_hash, user_id, auth_method, user_agent, ip_address, expires_at, created_at)
+		SELECT ?, ?, id, 'local', ?, ?, ?, ?
+		FROM users
+		WHERE id = ? AND password_hash = ?`,
+		uuid.NewString(), sha256Hex(rawToken), userAgent, ip, now.Add(duration), now, userID, verifiedHash,
+	)
+	if err != nil {
+		return "", fmt.Errorf("insert session: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return "", ErrInvalidCredentials
+	}
+	return rawToken, nil
 }
 
 func (s *Service) createSession(ctx context.Context, userID, method, userAgent, ip string, duration time.Duration) (string, error) {
@@ -179,15 +280,16 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (*Us
 
 	var user User
 	var sess Session
+	var passwordHash string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT u.id, u.username, u.display_name, u.email, u.role, u.oidc_issuer, u.created_at,
+		SELECT u.id, u.username, u.display_name, u.email, u.password_hash, u.oidc_issuer, u.created_at,
 		       s.id, s.user_id, s.auth_method, s.user_agent, s.ip_address, s.expires_at, s.created_at
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = ? AND s.expires_at > ?`,
 		sha256Hex(rawToken), time.Now().UTC(),
 	).Scan(
-		&user.ID, &user.Username, &user.DisplayName, &user.Email, &user.Role, &user.OIDCIssuer, &user.CreatedAt,
+		&user.ID, &user.Username, &user.DisplayName, &user.Email, &passwordHash, &user.OIDCIssuer, &user.CreatedAt,
 		&sess.ID, &sess.UserID, &sess.AuthMethod, &sess.UserAgent, &sess.IPAddress, &sess.ExpiresAt, &sess.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -197,6 +299,8 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (*Us
 		return nil, nil, fmt.Errorf("authenticate session: %w", err)
 	}
 
+	user.Role = "admin"
+	user.HasPassword = passwordHash != ""
 	return &user, &sess, nil
 }
 
@@ -209,8 +313,10 @@ func (s *Service) Logout(ctx context.Context, rawToken string) error {
 	return err
 }
 
-// ListSessions returns active sessions for a user.
+// ListSessions returns active sessions for a user (and purges expired rows).
 func (s *Service) ListSessions(ctx context.Context, userID string) ([]Session, error) {
+	_ = s.PurgeExpiredSessions(ctx)
+
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, user_id, auth_method, user_agent, ip_address, expires_at, created_at
 		FROM sessions
@@ -322,20 +428,20 @@ func (s *Service) DeleteAPIKey(ctx context.Context, userID, keyID string) error 
 	return nil
 }
 
-// AuthenticateAPIKey validates an X-Api-Key value and returns its owning user.
+// AuthenticateAPIKey validates an X-Api-Key value and returns its owning administrator user.
 func (s *Service) AuthenticateAPIKey(ctx context.Context, rawKey string) (*User, error) {
 	if rawKey == "" {
 		return nil, ErrUnauthorized
 	}
 
 	var user User
-	var keyID string
+	var keyID, passwordHash string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT k.id, u.id, u.username, u.display_name, u.email, u.role, u.oidc_issuer, u.created_at
+		SELECT k.id, u.id, u.username, u.display_name, u.email, u.password_hash, u.oidc_issuer, u.created_at
 		FROM api_keys k
 		JOIN users u ON u.id = k.user_id
 		WHERE k.key_hash = ?`, sha256Hex(rawKey),
-	).Scan(&keyID, &user.ID, &user.Username, &user.DisplayName, &user.Email, &user.Role, &user.OIDCIssuer, &user.CreatedAt)
+	).Scan(&keyID, &user.ID, &user.Username, &user.DisplayName, &user.Email, &passwordHash, &user.OIDCIssuer, &user.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrUnauthorized
 	}
@@ -343,6 +449,8 @@ func (s *Service) AuthenticateAPIKey(ctx context.Context, rawKey string) (*User,
 		return nil, fmt.Errorf("authenticate api key: %w", err)
 	}
 
+	user.Role = "admin"
+	user.HasPassword = passwordHash != ""
 	_, _ = s.db.ExecContext(ctx, "UPDATE api_keys SET last_used_at = ? WHERE id = ?", time.Now().UTC(), keyID)
 	return &user, nil
 }

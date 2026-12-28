@@ -17,12 +17,31 @@ const (
 	argonParallelism = 2
 	argonSaltLen     = 16
 	argonKeyLen      = 32
+
+	// MaxPasswordBytes bounds newly created or rotated plaintext passwords.
+	MaxPasswordBytes = 256
+	// MaxVerifyPasswordBytes bounds password verification input while still permitting pre-existing longer
+	// passwords (257..4096 bytes) to sign in and rotate down to MaxPasswordBytes.
+	MaxVerifyPasswordBytes = 4096
 )
+
+// ErrPasswordTooLong is returned when a password exceeds MaxPasswordBytes.
+var ErrPasswordTooLong = errors.New("password must not exceed 256 bytes")
+
+// argonSem caps concurrent Argon2id derivations to bound peak memory usage (4 * 64 MiB = 256 MiB).
+var argonSem = make(chan struct{}, 4)
+
+// dummyArgon2Hash is a valid Argon2id hash with the production parameters (m=65536,t=3,p=2)
+// used to equalize response latency when a login targets a non-existent username.
+const dummyArgon2Hash = "$argon2id$v=19$m=65536,t=3,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 // HashPassword hashes a plaintext password using Argon2id with a random salt.
 func HashPassword(password string) (string, error) {
 	if len(password) < 8 {
 		return "", errors.New("password must be at least 8 characters long")
+	}
+	if len(password) > MaxPasswordBytes {
+		return "", ErrPasswordTooLong
 	}
 
 	salt := make([]byte, argonSaltLen)
@@ -30,7 +49,9 @@ func HashPassword(password string) (string, error) {
 		return "", fmt.Errorf("generate salt: %w", err)
 	}
 
+	argonSem <- struct{}{}
 	hash := argon2.IDKey([]byte(password), salt, argonIterations, argonMemory, argonParallelism, argonKeyLen)
+	<-argonSem
 
 	b64Salt := base64.RawStdEncoding.EncodeToString(salt)
 	b64Hash := base64.RawStdEncoding.EncodeToString(hash)
@@ -41,6 +62,10 @@ func HashPassword(password string) (string, error) {
 
 // VerifyPassword compares a plaintext password against a stored Argon2id hash.
 func VerifyPassword(password, encodedHash string) (bool, error) {
+	if len(password) > MaxVerifyPasswordBytes {
+		return false, ErrPasswordTooLong
+	}
+
 	parts := strings.Split(encodedHash, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false, errors.New("invalid argon2id hash format")
@@ -67,6 +92,17 @@ func VerifyPassword(password, encodedHash string) (bool, error) {
 		return false, fmt.Errorf("decode hash: %w", err)
 	}
 
+	argonSem <- struct{}{}
 	computed := argon2.IDKey([]byte(password), salt, iterations, memory, parallelism, uint32(len(expectedHash)))
+	<-argonSem
+
 	return subtle.ConstantTimeCompare(computed, expectedHash) == 1, nil
+}
+
+// VerifyDummyPassword performs a constant-cost Argon2id derivation to prevent timing-based username enumeration.
+func VerifyDummyPassword(password string) {
+	if len(password) > MaxPasswordBytes {
+		password = password[:MaxPasswordBytes]
+	}
+	_, _ = VerifyPassword(password, dummyArgon2Hash)
 }

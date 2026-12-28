@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"io/fs"
 	"net/http"
+	"net/netip"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -33,34 +36,38 @@ type Options struct {
 	StaticFS        fs.FS
 	MetadataManager *metadata.Manager
 	BrowseRoots     []string
+	TrustedProxies  []string
 }
 
 // Server wraps the Chi router and Huma OpenAPI instance.
 type Server struct {
-	router      chi.Router
-	api         huma.API
-	db          *sql.DB
-	auth        *auth.Service
-	rootFolders *rootfolder.Service
-	fsBrowser   *filesystem.Browser
-	metadata    *metadata.Manager
-	library     *library.Service
-	files       *files.Service
-	indexers    *indexer.Service
-	downloaders *downloader.Service
-	notifier    *notify.Service
-	automation  *automation.Service
-	bulk        *bulk.Service
-	jobs        *jobs.Tracker
-	version     string
-	publicURL   string
+	router           chi.Router
+	api              huma.API
+	db               *sql.DB
+	auth             *auth.Service
+	rootFolders      *rootfolder.Service
+	fsBrowser        *filesystem.Browser
+	metadata         *metadata.Manager
+	library          *library.Service
+	files            *files.Service
+	indexers         *indexer.Service
+	downloaders      *downloader.Service
+	notifier         *notify.Service
+	automation       *automation.Service
+	bulk             *bulk.Service
+	jobs             *jobs.Tracker
+	loginLimiter     *loginRateLimiter
+	oidcFlows        *oidcFlowStore
+	trustedProxies   []netip.Prefix
+	activeSSEStreams atomic.Int32
+	version          string
+	publicURL        string
 }
 
 // NewServer builds the HTTP server with all registered API routes and optional static SPA handler.
 func NewServer(opts Options) *Server {
 	router := chi.NewRouter()
 	router.Use(middleware.RequestID)
-	router.Use(middleware.RealIP)
 	router.Use(middleware.Recoverer)
 
 	version := opts.Version
@@ -96,12 +103,16 @@ func NewServer(opts Options) *Server {
 		downloaders: dlSvc,
 		notifier:    notSvc,
 		automation:  autoSvc,
-		bulk:        bulkSvc,
-		jobs:        jobTracker,
-		version:     version,
-		publicURL:   strings.TrimRight(opts.PublicURL, "/"),
+		bulk:           bulkSvc,
+		jobs:           jobTracker,
+		loginLimiter:   newLoginRateLimiter(time.Minute, 20, 6),
+		oidcFlows:      newOIDCFlowStore(),
+		trustedProxies: parseTrustedProxyPrefixes(opts.TrustedProxies),
+		version:        version,
+		publicURL:      strings.TrimRight(opts.PublicURL, "/"),
 	}
 
+	router.Use(maxRequestBodyMiddleware)
 	router.Use(s.authContextMiddleware)
 
 	humaCfg := huma.DefaultConfig("Guttarr API", version)

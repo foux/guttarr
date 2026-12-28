@@ -14,6 +14,9 @@ import (
 // sseHeartbeatInterval controls how often SSE keep-alive comments are flushed.
 var sseHeartbeatInterval = 25 * time.Second
 
+// maxConcurrentSSEStreams caps active /api/v1/jobs/stream connections to prevent resource exhaustion.
+var maxConcurrentSSEStreams int32 = 32
+
 type JobsListOutput struct {
 	Body struct {
 		Jobs []jobs.Job `json:"jobs"`
@@ -40,7 +43,7 @@ func (s *Server) registerJobRoutes() {
 		OperationID: "cancel-job",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/jobs/{id}/cancel",
-		Summary:     "Request cancellation of a running background job (admin)",
+		Summary:     "Request cancellation of a running background job",
 		Tags:        []string{"System"},
 	}, func(ctx context.Context, in *struct {
 		ID string `path:"id"`
@@ -72,11 +75,20 @@ func (s *Server) registerJobRoutes() {
 			return
 		}
 
+		cur := s.activeSSEStreams.Add(1)
+		defer s.activeSSEStreams.Add(-1)
+		if maxConcurrentSSEStreams > 0 && cur > maxConcurrentSSEStreams {
+			http.Error(w, "too many concurrent event streams", http.StatusTooManyRequests)
+			return
+		}
+
 		flusher, ok := w.(http.Flusher)
 		if !ok {
 			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 			return
 		}
+
+		meta := metaFromContext(r.Context())
 
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
@@ -119,6 +131,12 @@ func (s *Server) registerJobRoutes() {
 			case <-r.Context().Done():
 				return
 			case <-ticker.C:
+				// Revalidate session cookie on heartbeat so revoked/expired sessions close promptly.
+				if meta.SessionToken != "" {
+					if _, _, err := s.auth.AuthenticateSession(r.Context(), meta.SessionToken); err != nil {
+						return
+					}
+				}
 				_, _ = fmt.Fprint(w, ": ping\n\n")
 				flusher.Flush()
 			case job, open := <-ch:
