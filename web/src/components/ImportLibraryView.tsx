@@ -128,7 +128,7 @@ export function ImportLibraryView({ onImported }: ImportLibraryViewProps) {
   );
 
   return (
-    <div className="max-w-5xl space-y-5">
+    <div className="w-full space-y-5">
       <div>
         <h1 className="text-xl font-bold tracking-tight text-white">Import Existing Library</h1>
         <p className="mt-1 text-xs text-zinc-400">
