@@ -118,6 +118,20 @@ export function BulkActionModal({
     void loadPreview();
   }, [loadPreview]);
 
+  // Lock background page scrolling while the dry-run modal is open.
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [onClose]);
+
   const stats = useMemo(() => {
     let included = 0;
     let excluded = 0;
@@ -236,7 +250,7 @@ export function BulkActionModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden overscroll-contain bg-black/75 p-3 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -543,7 +557,7 @@ export function BulkActionModal({
         </div>
 
         {/* Body: Expandable Series -> Items Tree */}
-        <div className="flex-1 space-y-2.5 overflow-y-auto p-5">
+        <div className="flex-1 space-y-2.5 overflow-y-auto overscroll-contain p-5">
           {error && (
             <div
               role="alert"
