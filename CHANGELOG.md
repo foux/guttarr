@@ -1,0 +1,51 @@
+# Changelog
+
+## 0.1.0 (2026-12-28)
+
+
+### Features
+
+* **brand:** add Guttarr icon, favicons, PWA manifest, and GitHub social preview ([5f61730](https://github.com/foux/guttarr/commit/5f6173073760055c4b396beffbea166a8a525b70))
+* **bulk:** bulk actions with dry-run preview, provider rate limiting, folder rename, and auto-enrichment ([#12](https://github.com/foux/guttarr/issues/12)) ([d44e4ae](https://github.com/foux/guttarr/commit/d44e4ae6f15665cd7b181194cc4c001cd1370918))
+* **import:** multi-file pack auto-import, enriched queue status, and manual import modal ([#16](https://github.com/foux/guttarr/issues/16)) ([0d9bc53](https://github.com/foux/guttarr/commit/0d9bc53e11b49f45b105660dae18ad375ebf65ac))
+* **jobs:** add real-time SSE job progress tracker & UI toast for ComicInfo sync and CBZ conversion ([5c1e824](https://github.com/foux/guttarr/commit/5c1e824d166ddcf762b88acde0c13a3d3a394a7e))
+* **library:** add existing library folder discovery, Mylar cvinfo detection, and Import Existing UI ([b565202](https://github.com/foux/guttarr/commit/b565202996e15bb51ec1684a34c7dc7ae0808f1c))
+* **library:** configurable monitoring rules for Specials (HS) and Omnibuses (Intégrales) ([#9](https://github.com/foux/guttarr/issues/9)) ([38f52d9](https://github.com/foux/guttarr/commit/38f52d9b58ad03b210ac1dae1d8b94e6e85e540f))
+* **metadata,comicinfo:** full ComicInfo v2.0/v2.1 schema & Bedetheque/ComicVine enrichment ([#10](https://github.com/foux/guttarr/issues/10)) ([716bbeb](https://github.com/foux/guttarr/commit/716bbeb131877ed8d40bc65c90805eab9ea2b277))
+* **phase1:** add local auth (Argon2id), OIDC (PKCE), API keys, root folders, and Phase 1 UI ([1002747](https://github.com/foux/guttarr/commit/10027476dbd7ee782121c86062cf2e9f725b5d86))
+* **phase2:** add Bedetheque & Comic Vine providers, library CRUD, disk scanner, and Phase 2 UI ([0e36a57](https://github.com/foux/guttarr/commit/0e36a5718bfbd3408011fcbdd27da7841ff7bdc0))
+* **phase3:** add series/file naming templates, safe hardlinks, CBR/PDF-&gt;CBZ conversion, ComicInfo.xml tagging, and CBL reading lists ([091610a](https://github.com/foux/guttarr/commit/091610a6207ff8a36af528fc4b5df034bbf8e9ea))
+* **phase4:** add Prowlarr/Torznab/Newznab indexers, release parser, qBittorrent/SABnzbd/NZBGet clients, interactive search, and unified queue ([0e13860](https://github.com/foux/guttarr/commit/0e1386086ee9e1a51411479126e135c22adf5d48))
+* **phase5:** add release calendar, scheduled automation tasks, auto-import, and notifications ([364a558](https://github.com/foux/guttarr/commit/364a558f165d909fb6265501545346cd0349ed1a))
+* **queue:** adaptive queue watcher, stalled detection, instant auto-import, and live SSE updates ([#40](https://github.com/foux/guttarr/issues/40)) ([43b4d60](https://github.com/foux/guttarr/commit/43b4d60726fda443f8d6daa1a77d2e9a79388864))
+* **root-folders:** add server-side filesystem path browser in UI ([5c45bc3](https://github.com/foux/guttarr/commit/5c45bc310ca37390775ad867561bf57ab1ce90b5)), refs [#1](https://github.com/foux/guttarr/issues/1)
+* **search:** smart multi-query release search, title normalization, and pack detection ([#14](https://github.com/foux/guttarr/issues/14)) ([e2528d4](https://github.com/foux/guttarr/commit/e2528d4e420f86fbd0a0ded67e03b1d9ee6160a5))
+* **ui:** add Library Posters/Table/Compact view modes, unified Filters popover, and sorting ([#34](https://github.com/foux/guttarr/issues/34)) ([0f8d34c](https://github.com/foux/guttarr/commit/0f8d34c18e6e1eac55425b8687aabe5fcff6e705))
+* **ui:** client-side URL routing and browser history navigation ([#27](https://github.com/foux/guttarr/issues/27)) ([9f6a7a4](https://github.com/foux/guttarr/commit/9f6a7a401baf46812c55940dea21eb202eac5662))
+* **ui:** Sonarr-style Wanted (Missing Monitored Issues) view ([#31](https://github.com/foux/guttarr/issues/31)) ([ac90240](https://github.com/foux/guttarr/commit/ac9024090165e1a648576a71389f7ac053e67feb))
+
+
+### Bug Fixes
+
+* **automation,notify:** close SQLite rows before nested queries to prevent MaxOpenConns(1) deadlock ([c002356](https://github.com/foux/guttarr/commit/c002356582b95b1d47cd3304ef927fe70dc8a5e8))
+* **automation:** include synopsis, writers, artists, and ISBN in auto-imported ComicInfo.xml ([0a3f3e9](https://github.com/foux/guttarr/commit/0a3f3e9517aec26bc130358995e9992d6f7b07c8))
+* **automation:** normalize dot/accented release titles and skip already-imported issues ([98025cf](https://github.com/foux/guttarr/commit/98025cfc802ccc7eb61eb78d466f3d39aac00a40))
+* **bedetheque:** classify non-numeric prefixes as specials and widen long tome prefix parsing ([d365a0d](https://github.com/foux/guttarr/commit/d365a0d8a4dde32f75f8b2081313c7b5c1a5b78e))
+* **bedetheque:** fetch full unpaginated album list using __10000 URL ([9019222](https://github.com/foux/guttarr/commit/9019222dcae48cee63e866ed7396ce60c8da0f7d))
+* **bedetheque:** trim trailing apostrophes/quotes from album numbers (e.g. "3 '" -&gt; "3") ([c7faf07](https://github.com/foux/guttarr/commit/c7faf0759cb8de44a1e742ae5ac532deac28a52c))
+* **bedetheque:** use public alphabetical index with 24h cache, accent folding, and modern bdt-* series selectors ([7b68029](https://github.com/foux/guttarr/commit/7b68029dd4027aec6d86aad7fc6d0c7d7a043e1e))
+* **comicvine:** use /search/?resources=volume for series search and paginate issues ([6a5faaa](https://github.com/foux/guttarr/commit/6a5faaae91ccdcb5f23b6c17f67bccec9e6b20d7))
+* **docker:** install pnpm from packageManager instead of corepack for Node 26+ ([#43](https://github.com/foux/guttarr/issues/43)) ([bcd9602](https://github.com/foux/guttarr/commit/bcd9602c83c919f798b3a1101f2497f7ad8fd90c))
+* **downloader,web:** upload .torrent via multipart to qBittorrent and keep search modal open on grab ([59d1242](https://github.com/foux/guttarr/commit/59d12423c098e4cb11a0f45ef02e5473a626d972))
+* **files,automation:** native pure-Go RAR5 CBR extraction via rardecode/v2 and report import errors ([4036178](https://github.com/foux/guttarr/commit/4036178de218276285e8fd314b23fe4274b9e3f3))
+* **files:** detect misnamed comic archives by magic bytes and repack atomically to CBZ ([#33](https://github.com/foux/guttarr/issues/33)) ([78f0fc1](https://github.com/foux/guttarr/commit/78f0fc171f3f1c16db314199327a04645b83c231))
+* **indexer,web:** fix T06.2020 year parsing, boost & filter target issue matches, and auto-save Prowlarr on test/sync ([86573e1](https://github.com/foux/guttarr/commit/86573e143d3170f9eb9ef0c0a1276b23b57acc8a))
+* **library,bedetheque:** parse Bedetheque release dates/publisher/ISBN, separate HS/Omnibus UI, and count only monitored or downloaded issues ([2e38414](https://github.com/foux/guttarr/commit/2e38414045de1f6ccf14ebd2b9b31ed1e051e252))
+* **metadata:** skip pending Bedetheque editions, deduplicate issues, and sanitize NULL dates ([#29](https://github.com/foux/guttarr/issues/29)) ([d317264](https://github.com/foux/guttarr/commit/d3172642b5213c50b10dd2feb97e8a4594932f84))
+* **release:** set initial-version to 0.1.0 for pre-1.0 releases ([#8](https://github.com/foux/guttarr/issues/8)) ([615d055](https://github.com/foux/guttarr/commit/615d055dff7b76f94b2a662f369d00cca56694d0))
+* **sse:** auto-reconnect EventSource after proxy/restart drops and add SSE heartbeat ([#18](https://github.com/foux/guttarr/issues/18)) ([82b3ce6](https://github.com/foux/guttarr/commit/82b3ce6c5a59921dee49fa29390a0f5e147cb7ba))
+* **ui:** use full viewport width on wide screens and responsive auto-fill library grid ([#20](https://github.com/foux/guttarr/issues/20)) ([a346c6f](https://github.com/foux/guttarr/commit/a346c6fdbd6e27ca1b648b7b75ed3fc4af1128f8))
+* **web:** add mobile top bar and slide-over navigation drawer ([ba581a5](https://github.com/foux/guttarr/commit/ba581a5974af5d7f2439baa0db1cc27173a879e4))
+* **web:** display search/import errors inside the Match & Import modal ([39aa860](https://github.com/foux/guttarr/commit/39aa860fb0a00b181a26396e5e96794dcb5b3b3b))
+* **web:** insert naming template tokens at the current input cursor position ([fd65a9e](https://github.com/foux/guttarr/commit/fd65a9ea6f23c8fadb82e1b1f5599a85680cc9d0))
+* **web:** replace native URL validation with explicit inline validation in notifications form ([c7426de](https://github.com/foux/guttarr/commit/c7426de5445984943e4913f9ed58c308a65b04c9))
