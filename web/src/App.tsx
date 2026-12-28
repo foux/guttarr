@@ -17,6 +17,7 @@ import { CalendarView } from './components/CalendarView';
 import { AutomationSettingsView } from './components/AutomationSettingsView';
 import { NotificationsSettingsView } from './components/NotificationsSettingsView';
 import { JobProgressToast } from './components/JobProgressToast';
+import { GuttarrIcon } from './components/GuttarrIcon';
 
 type Section =
   | 'library'
@@ -118,9 +119,7 @@ export function App() {
       <div className="space-y-6">
         <div className="flex items-center justify-between px-2">
           <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500 font-bold text-zinc-950">
-              G
-            </span>
+            <GuttarrIcon className="h-8 w-8 shrink-0" />
             <span className="text-base font-bold tracking-tight text-white">Guttarr</span>
           </div>
           {showClose && (
@@ -322,9 +321,7 @@ export function App() {
             </svg>
           </button>
           <div className="flex items-center gap-2">
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500 text-xs font-bold text-zinc-950">
-              G
-            </span>
+            <GuttarrIcon className="h-7 w-7 shrink-0" />
             <span className="text-sm font-bold tracking-tight text-white">Guttarr</span>
           </div>
         </div>

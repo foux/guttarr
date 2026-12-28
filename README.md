@@ -1,6 +1,12 @@
-# Guttarr
+<p align="center">
+  <img src="web/public/icon-512.png" alt="Guttarr" width="96" height="96" />
+</p>
 
-A modern `*Arr` manager for **Franco-Belgian BDs, Comics, and Mangas**, built with Go and React.
+<h1 align="center">Guttarr</h1>
+
+<p align="center">
+  A modern <code>*Arr</code> manager for <strong>Franco-Belgian BDs, Comics, and Mangas</strong>, built with Go and React.
+</p>
 
 ## Highlights
 

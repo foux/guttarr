@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="guttarr-bg" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="55%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#D97706" />
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#guttarr-bg)" />
+  <rect x="22" y="22" width="468" height="468" rx="106" stroke="#FDE68A" stroke-opacity="0.35" stroke-width="10" />
+  <rect x="172" y="172" width="268" height="24" rx="8" fill="#FEF3C7" fill-opacity="0.28" />
+  <rect x="72" y="72" width="368" height="76" rx="20" fill="#09090B" />
+  <rect x="72" y="172" width="76" height="268" rx="20" fill="#09090B" />
+  <rect x="232" y="218" width="208" height="76" rx="20" fill="#09090B" />
+  <rect x="364" y="318" width="76" height="122" rx="20" fill="#09090B" />
+  <rect x="172" y="364" width="168" height="76" rx="20" fill="#09090B" />
+</svg>

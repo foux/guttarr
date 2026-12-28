@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { api, type AuthStatus } from '../lib/api';
+import { GuttarrIcon } from './GuttarrIcon';
 
 interface AuthScreenProps {
   status: AuthStatus;
@@ -40,10 +41,13 @@ export function SetupScreen({ onAuthenticated }: Pick<AuthScreenProps, 'onAuthen
   return (
     <main className="flex min-h-screen items-center justify-center bg-zinc-950 p-6 text-zinc-100">
       <div className="w-full max-w-lg space-y-6 rounded-2xl border border-zinc-800 bg-zinc-900/90 p-8 shadow-2xl">
-        <div className="flex items-center justify-between">
-          <div>
-            <span className="text-xs font-medium text-amber-400">Welcome to Guttarr</span>
-            <h1 className="mt-0.5 text-xl font-bold tracking-tight">Create Admin Account</h1>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <GuttarrIcon className="h-10 w-10 shrink-0" />
+            <div>
+              <span className="text-xs font-medium text-amber-400">Welcome to Guttarr</span>
+              <h1 className="mt-0.5 text-xl font-bold tracking-tight">Create Admin Account</h1>
+            </div>
           </div>
           <span className="rounded-full bg-zinc-800 px-2.5 py-1 font-mono text-xs text-zinc-300">
             First Run
@@ -147,9 +151,7 @@ export function LoginScreen({ status, oidcError, onAuthenticated }: AuthScreenPr
     <main className="flex min-h-screen items-center justify-center bg-zinc-950 p-6 text-zinc-100">
       <div className="w-full max-w-md space-y-6 rounded-2xl border border-zinc-800 bg-zinc-900/90 p-8 shadow-2xl">
         <div className="space-y-2 text-center">
-          <div className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500 text-xl font-bold text-zinc-950">
-            G
-          </div>
+          <GuttarrIcon className="mx-auto h-12 w-12" />
           <h1 className="text-xl font-bold tracking-tight">Sign in to Guttarr</h1>
           <p className="text-xs text-zinc-400">BD, Comics &amp; Manga library manager</p>
         </div>
