@@ -828,6 +828,26 @@ export const api = {
     request<{ items: CalendarItem[] }>(
       `/api/v1/calendar?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
     ),
+  listWanted: (params?: {
+    release_filter?: 'released' | 'upcoming' | 'all';
+    root_folder_id?: string;
+    media_type?: string;
+    issue_type?: string;
+    search?: string;
+    sort?: 'release_date_desc' | 'release_date_asc' | 'series_asc';
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.release_filter) qs.set('release_filter', params.release_filter);
+    if (params?.root_folder_id && params.root_folder_id !== 'all') {
+      qs.set('root_folder_id', params.root_folder_id);
+    }
+    if (params?.media_type && params.media_type !== 'all') qs.set('media_type', params.media_type);
+    if (params?.issue_type && params.issue_type !== 'all') qs.set('issue_type', params.issue_type);
+    if (params?.search) qs.set('search', params.search);
+    if (params?.sort) qs.set('sort', params.sort);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<WantedListResponse>(`/api/v1/wanted${suffix}`);
+  },
   listTasks: () => request<{ items: ScheduledTask[] }>('/api/v1/automation/tasks'),
   updateTask: (id: string, payload: { enabled: boolean; interval_minutes: number }) =>
     request<ScheduledTask>(`/api/v1/automation/tasks/${encodeURIComponent(id)}`, {
@@ -881,6 +901,34 @@ export interface CalendarItem {
   status: string;
   monitored: boolean;
   has_file: boolean;
+}
+
+export interface WantedIssue {
+  issue_id: string;
+  series_id: string;
+  series_title: string;
+  media_type: 'bd' | 'comic' | 'manga' | string;
+  root_folder_id: string;
+  root_folder_name: string;
+  issue_number: string;
+  sort_order: number;
+  issue_title: string;
+  issue_type: 'volume' | 'issue' | 'special' | 'omnibus' | 'oneshot' | string;
+  release_date: string;
+  status: string;
+  upcoming: boolean;
+}
+
+export interface WantedCounts {
+  released: number;
+  upcoming: number;
+  total: number;
+  series_count: number;
+}
+
+export interface WantedListResponse {
+  items: WantedIssue[];
+  counts: WantedCounts;
 }
 
 export interface ScheduledTask {

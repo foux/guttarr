@@ -14,6 +14,7 @@ import { ReadingListsView } from './components/ReadingListsView';
 import { IndexersSettingsView } from './components/IndexersSettingsView';
 import { DownloadClientsSettingsView } from './components/DownloadClientsSettingsView';
 import { ActivityQueueView } from './components/ActivityQueueView';
+import { WantedView } from './components/WantedView';
 import { CalendarView } from './components/CalendarView';
 import { AutomationSettingsView } from './components/AutomationSettingsView';
 import { NotificationsSettingsView } from './components/NotificationsSettingsView';
@@ -32,6 +33,7 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [route, setRoute] = useState<AppRoute>(currentBrowserRoute);
   const [rfCount, setRfCount] = useState<number | null>(null);
+  const [wantedCount, setWantedCount] = useState<number | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const section = route.section;
@@ -110,6 +112,26 @@ export function App() {
   // Guard admin-only deep links when signed in as a non-admin user.
   const isAuthenticatedAdmin = status?.authenticated && status.user?.role === 'admin';
   const isAuthenticatedUser = Boolean(status?.authenticated && status.user);
+  useEffect(() => {
+    if (!isAuthenticatedUser) {
+      setWantedCount(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .listWanted({ release_filter: 'released' })
+      .then((res) => {
+        if (!cancelled && typeof res.counts?.released === 'number') {
+          setWantedCount(res.counts.released);
+        }
+      })
+      .catch(() => {
+        // Non-fatal sidebar badge fetch.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticatedUser]);
   useEffect(() => {
     if (
       isAuthenticatedUser &&
@@ -208,6 +230,20 @@ export function App() {
                 className={navLinkClass(section === 'library' || section === 'series-detail')}
               >
                 <span>Series</span>
+              </a>
+            </li>
+            <li>
+              <a
+                href={routeToPath({ section: 'wanted' })}
+                onClick={(e) => handleNavClick(e, 'wanted')}
+                className={navLinkClass(section === 'wanted')}
+              >
+                <span>Wanted</span>
+                {wantedCount !== null && wantedCount > 0 && (
+                  <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">
+                    {wantedCount}
+                  </span>
+                )}
               </a>
             </li>
             {isAdmin && (
@@ -422,6 +458,13 @@ export function App() {
             onSelectSeries={openSeries}
             onAddSeries={() => selectSection('add-series')}
             onImportExisting={() => selectSection('import-library')}
+          />
+        )}
+        {section === 'wanted' && (
+          <WantedView
+            isAdmin={isAdmin}
+            onOpenSeries={openSeries}
+            onCountChange={setWantedCount}
           />
         )}
         {section === 'series-detail' && selectedSeriesId && (
