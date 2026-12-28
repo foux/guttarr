@@ -615,6 +615,14 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 
 	res := &ManualImportResult{}
 	seenTargets := make(map[string]bool)
+	type importNotifyBatch struct {
+		seriesID     string
+		issueIDs     []string
+		sourceFormat string
+		mixedFormat  bool
+	}
+	var manualBatches []*importNotifyBatch
+	batchBySeries := make(map[string]*importNotifyBatch)
 
 	for _, item := range req.Items {
 		cleanPath := filepath.Clean(strings.TrimSpace(item.Path))
@@ -672,9 +680,34 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 		s.markHistoryImported(ctx, item.SeriesID, item.IssueID, req.ReleaseTitle)
 		res.Imported++
 
-		if s.notifier != nil {
-			_ = s.notifier.Dispatch(ctx, notify.EventImport, "Manually Imported Release",
-				fmt.Sprintf("%s imported into library.", filepath.Base(cleanPath)))
+		srcExt := strings.TrimPrefix(strings.ToLower(filepath.Ext(cleanPath)), ".")
+		b, ok := batchBySeries[item.SeriesID]
+		if !ok {
+			b = &importNotifyBatch{seriesID: item.SeriesID, sourceFormat: srcExt}
+			batchBySeries[item.SeriesID] = b
+			manualBatches = append(manualBatches, b)
+		} else if b.sourceFormat != srcExt {
+			b.mixedFormat = true
+		}
+		b.issueIDs = append(b.issueIDs, item.IssueID)
+	}
+
+	if s.notifier != nil {
+		for _, b := range manualBatches {
+			ev := notify.Event{
+				Type:         notify.EventImport,
+				SeriesID:     b.seriesID,
+				ReleaseTitle: req.ReleaseTitle,
+			}
+			if !b.mixedFormat {
+				ev.SourceFormat = b.sourceFormat
+			}
+			if len(b.issueIDs) == 1 {
+				ev.IssueID = b.issueIDs[0]
+			} else {
+				ev.IssueIDs = b.issueIDs
+			}
+			_ = s.notifier.DispatchEvent(ctx, ev)
 		}
 	}
 
@@ -832,7 +865,15 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 	imported := 0
 	failed := 0
 	var errMsgs []string
-	importedByTorrent := make(map[string]int)
+	type autoImportBatch struct {
+		torrentTitle string
+		seriesID     string
+		issueIDs     []string
+		sourceFormat string
+		mixedFormat  bool
+	}
+	var autoBatches []*autoImportBatch
+	autoBatchByKey := make(map[string]*autoImportBatch)
 
 	for idx, w := range work {
 		if jobCtx.Err() != nil {
@@ -857,13 +898,40 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 		}
 		s.markHistoryImported(jobCtx, w.cand.SeriesID, w.cand.IssueID, w.torrentTitle)
 		imported++
-		importedByTorrent[w.torrentTitle]++
+
+		srcExt := strings.TrimPrefix(strings.ToLower(filepath.Ext(w.cand.Path)), ".")
+		key := w.torrentTitle + "|" + w.cand.SeriesID
+		b, ok := autoBatchByKey[key]
+		if !ok {
+			b = &autoImportBatch{
+				torrentTitle: w.torrentTitle,
+				seriesID:     w.cand.SeriesID,
+				sourceFormat: srcExt,
+			}
+			autoBatchByKey[key] = b
+			autoBatches = append(autoBatches, b)
+		} else if b.sourceFormat != srcExt {
+			b.mixedFormat = true
+		}
+		b.issueIDs = append(b.issueIDs, w.cand.IssueID)
 	}
 
-	for torrentTitle, count := range importedByTorrent {
-		if count > 0 && s.notifier != nil {
-			msg := fmt.Sprintf("%s imported into library (%d file(s)).", torrentTitle, count)
-			_ = s.notifier.Dispatch(ctx, notify.EventImport, "Imported Release", msg)
+	if s.notifier != nil {
+		for _, b := range autoBatches {
+			ev := notify.Event{
+				Type:         notify.EventImport,
+				SeriesID:     b.seriesID,
+				ReleaseTitle: b.torrentTitle,
+			}
+			if !b.mixedFormat {
+				ev.SourceFormat = b.sourceFormat
+			}
+			if len(b.issueIDs) == 1 {
+				ev.IssueID = b.issueIDs[0]
+			} else {
+				ev.IssueIDs = b.issueIDs
+			}
+			_ = s.notifier.DispatchEvent(ctx, ev)
 		}
 	}
 

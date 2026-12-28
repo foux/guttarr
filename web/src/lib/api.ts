@@ -803,6 +803,7 @@ export const api = {
     indexer?: string;
     protocol: 'torrent' | 'usenet';
     download_url: string;
+    size_bytes?: number;
   }) =>
     request<{ ok: boolean; message: string }>('/api/v1/releases/grab', {
       method: 'POST',
@@ -898,19 +899,14 @@ export const api = {
   deletePathMapping: (id: string) =>
     request<void>(`/api/v1/automation/mappings/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listNotifications: () => request<{ items: NotificationChannel[] }>('/api/v1/notifications'),
-  createNotification: (payload: {
-    name: string;
-    provider: 'discord' | 'gotify' | 'webhook';
-    url: string;
-    token?: string;
-    on_grab: boolean;
-    on_import: boolean;
-    on_new_issue: boolean;
-    on_error: boolean;
-    enabled: boolean;
-  }) =>
+  createNotification: (payload: NotificationChannelInput) =>
     request<NotificationChannel>('/api/v1/notifications', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateNotification: (id: string, payload: NotificationChannelInput) =>
+    request<NotificationChannel>(`/api/v1/notifications/${encodeURIComponent(id)}`, {
+      method: 'PUT',
       body: JSON.stringify(payload),
     }),
   deleteNotification: (id: string) =>
@@ -1020,12 +1016,32 @@ export interface RemotePathMapping {
   created_at: string;
 }
 
+export type NotificationCoverStyle = 'thumbnail' | 'large' | 'none';
+
+export interface NotificationChannelInput {
+  name: string;
+  provider: 'discord' | 'gotify' | 'webhook';
+  url: string;
+  token?: string;
+  username?: string;
+  avatar_url?: string;
+  cover_style?: NotificationCoverStyle;
+  on_grab: boolean;
+  on_import: boolean;
+  on_new_issue: boolean;
+  on_error: boolean;
+  enabled: boolean;
+}
+
 export interface NotificationChannel {
   id: string;
   name: string;
   provider: 'discord' | 'gotify' | 'webhook';
   url: string;
   has_token: boolean;
+  username: string;
+  avatar_url: string;
+  cover_style: NotificationCoverStyle;
   on_grab: boolean;
   on_import: boolean;
   on_new_issue: boolean;

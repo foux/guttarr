@@ -44,6 +44,7 @@ type GrabReleaseInput struct {
 		Indexer     string `json:"indexer,omitempty"`
 		Protocol    string `json:"protocol" enum:"torrent,usenet"`
 		DownloadURL string `json:"download_url" minLength:"1"`
+		SizeBytes   int64  `json:"size_bytes,omitempty"`
 	}
 }
 
@@ -174,9 +175,20 @@ func (s *Server) registerDownloaderRoutes() {
 			return nil, huma.Error502BadGateway(err.Error())
 		}
 		s.automation.NotifyGrab()
-		go func(title, target string) {
-			_ = s.notifier.Dispatch(context.Background(), notify.EventGrab, "Grabbed Release", title+" sent to "+target+".")
-		}(in.Body.Title, clientName)
+		grabEvent := notify.Event{
+			Type:           notify.EventGrab,
+			SeriesID:       in.Body.SeriesID,
+			IssueID:        in.Body.IssueID,
+			ReleaseTitle:   in.Body.Title,
+			DownloadClient: clientName,
+			Indexer:        in.Body.Indexer,
+			Protocol:       in.Body.Protocol,
+			GrabSource:     "Manual Grab",
+			SizeBytes:      in.Body.SizeBytes,
+		}
+		go func(ev notify.Event) {
+			_ = s.notifier.DispatchEvent(context.Background(), ev)
+		}(grabEvent)
 		out := &MessageOutput{}
 		out.Body.OK = true
 		out.Body.Message = "Sent to " + clientName
