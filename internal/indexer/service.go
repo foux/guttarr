@@ -18,6 +18,7 @@ import (
 
 	"github.com/foux/guttarr/internal/netutil"
 	"github.com/foux/guttarr/internal/redact"
+	"github.com/foux/guttarr/internal/secretbox"
 	"github.com/google/uuid"
 )
 
@@ -85,8 +86,14 @@ type SearchResult struct {
 
 // Service manages Prowlarr integration, manual indexers, and release searches.
 type Service struct {
-	db     *sql.DB
-	client *http.Client
+	db      *sql.DB
+	client  *http.Client
+	secrets *secretbox.Box
+}
+
+// SetSecretBox configures AES-256-GCM encryption at rest for Prowlarr and indexer API keys.
+func (s *Service) SetSecretBox(box *secretbox.Box) {
+	s.secrets = box
 }
 
 // NewService constructs an indexer service.
@@ -108,6 +115,13 @@ func (s *Service) GetProwlarrConfig(ctx context.Context, stripSecret bool) (*Pro
 		return nil, err
 	}
 	cfg.Enabled = enabled == 1
+	if cfg.APIKey != "" {
+		dec, decErr := s.secrets.Decrypt(cfg.APIKey)
+		if decErr != nil {
+			return nil, fmt.Errorf("decrypt prowlarr api key: %w", decErr)
+		}
+		cfg.APIKey = dec
+	}
 	cfg.HasAPIKey = cfg.APIKey != ""
 	if stripSecret {
 		cfg.APIKey = ""
@@ -138,6 +152,10 @@ func (s *Service) UpdateProwlarrConfig(ctx context.Context, enabled bool, rawURL
 		categories = "7030,7020"
 	}
 
+	encAPIKey, encErr := s.secrets.Encrypt(strings.TrimSpace(apiKey))
+	if encErr != nil {
+		return nil, fmt.Errorf("encrypt prowlarr api key: %w", encErr)
+	}
 	enInt := 0
 	if enabled {
 		enInt = 1
@@ -146,7 +164,7 @@ func (s *Service) UpdateProwlarrConfig(ctx context.Context, enabled bool, rawURL
 		UPDATE prowlarr_config
 		SET enabled = ?, url = ?, api_key = ?, categories = ?, updated_at = ?
 		WHERE id = 1`,
-		enInt, strings.TrimRight(strings.TrimSpace(rawURL), "/"), strings.TrimSpace(apiKey),
+		enInt, strings.TrimRight(strings.TrimSpace(rawURL), "/"), encAPIKey,
 		strings.TrimSpace(categories), time.Now().UTC(),
 	)
 	if err != nil {
@@ -226,6 +244,11 @@ func (s *Service) SyncProwlarrIndexers(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("decode prowlarr indexers: %w", err)
 	}
 
+	encCfgKey, encErr := s.secrets.Encrypt(cfg.APIKey)
+	if encErr != nil {
+		return 0, fmt.Errorf("encrypt synced indexer api key: %w", encErr)
+	}
+
 	now := time.Now().UTC()
 	_, _ = s.db.ExecContext(ctx, "DELETE FROM indexers WHERE prowlarr_id > 0")
 
@@ -242,7 +265,7 @@ func (s *Service) SyncProwlarrIndexers(ctx context.Context) (int, error) {
 		_, err := s.db.ExecContext(ctx, `
 			INSERT INTO indexers (id, name, protocol, url, api_key, categories, enabled, prowlarr_id, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-			uuid.NewString(), r.Name, proto, proxyURL, cfg.APIKey, cfg.Categories, r.ID, now, now,
+			uuid.NewString(), r.Name, proto, proxyURL, encCfgKey, cfg.Categories, r.ID, now, now,
 		)
 		if err == nil {
 			synced++
@@ -307,10 +330,15 @@ func (s *Service) CreateIndexer(ctx context.Context, name, protocol, rawURL, api
 		CreatedAt:  now,
 	}
 
+	encAPIKey, encErr := s.secrets.Encrypt(strings.TrimSpace(apiKey))
+	if encErr != nil {
+		return nil, fmt.Errorf("encrypt indexer api key: %w", encErr)
+	}
+
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO indexers (id, name, protocol, url, api_key, categories, enabled, prowlarr_id, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`,
-		ix.ID, ix.Name, ix.Protocol, ix.URL, strings.TrimSpace(apiKey), ix.Categories, now, now,
+		ix.ID, ix.Name, ix.Protocol, ix.URL, encAPIKey, ix.Categories, now, now,
 	)
 	if err != nil {
 		return nil, err
@@ -417,6 +445,14 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 		if scanErr := rows.Scan(&r.name, &r.proto, &r.rawURL, &r.apiKey, &r.cats); scanErr != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("scan manual indexer: %w", scanErr)
+		}
+		if r.apiKey != "" {
+			dec, decErr := s.secrets.Decrypt(r.apiKey)
+			if decErr != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("decrypt manual indexer api key: %w", decErr)
+			}
+			r.apiKey = dec
 		}
 		manualIndexers = append(manualIndexers, r)
 	}
@@ -548,6 +584,14 @@ func (s *Service) FetchRSSFeed(ctx context.Context) ([]Release, error) {
 		if scanErr := rows.Scan(&r.name, &r.proto, &r.rawURL, &r.apiKey, &r.cats); scanErr != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("scan manual indexer: %w", scanErr)
+		}
+		if r.apiKey != "" {
+			dec, decErr := s.secrets.Decrypt(r.apiKey)
+			if decErr != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("decrypt manual indexer api key: %w", decErr)
+			}
+			r.apiKey = dec
 		}
 		manualIndexers = append(manualIndexers, r)
 	}

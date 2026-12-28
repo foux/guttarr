@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/foux/guttarr/internal/netutil"
+	"github.com/foux/guttarr/internal/secretbox"
 	"github.com/google/uuid"
 )
 
@@ -43,8 +44,14 @@ type qbitSession struct {
 type Service struct {
 	db           *sql.DB
 	client       *http.Client
+	secrets      *secretbox.Box
 	qbitMu       sync.Mutex
 	qbitSessions map[string]*qbitSession
+}
+
+// SetSecretBox configures AES-256-GCM encryption at rest for download client credentials.
+func (s *Service) SetSecretBox(box *secretbox.Box) {
+	s.secrets = box
 }
 
 // NewService creates a downloader service.
@@ -133,6 +140,20 @@ func (s *Service) getClientWithSecrets(ctx context.Context, id string) (*ClientC
 		return nil, err
 	}
 	c.Enabled = en == 1
+	if c.Password != "" {
+		dec, decErr := s.secrets.Decrypt(c.Password)
+		if decErr != nil {
+			return nil, fmt.Errorf("decrypt download client password: %w", decErr)
+		}
+		c.Password = dec
+	}
+	if c.APIKey != "" {
+		dec, decErr := s.secrets.Decrypt(c.APIKey)
+		if decErr != nil {
+			return nil, fmt.Errorf("decrypt download client api key: %w", decErr)
+		}
+		c.APIKey = dec
+	}
 	c.HasSecret = c.Password != "" || c.APIKey != ""
 	return &c, nil
 }
@@ -171,11 +192,20 @@ func (s *Service) CreateClient(ctx context.Context, cfg ClientConfig) (*ClientCo
 		enInt = 1
 	}
 
+	encPassword, encErr := s.secrets.Encrypt(cfg.Password)
+	if encErr != nil {
+		return nil, fmt.Errorf("encrypt download client password: %w", encErr)
+	}
+	encAPIKey, encErr := s.secrets.Encrypt(strings.TrimSpace(cfg.APIKey))
+	if encErr != nil {
+		return nil, fmt.Errorf("encrypt download client api key: %w", encErr)
+	}
+
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO download_clients (id, name, client_type, url, username, password, api_key, category, priority, enabled, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		cfg.ID, cfg.Name, cfg.ClientType, cfg.URL, strings.TrimSpace(cfg.Username), cfg.Password,
-		strings.TrimSpace(cfg.APIKey), strings.TrimSpace(cfg.Category), cfg.Priority, enInt, now, now,
+		cfg.ID, cfg.Name, cfg.ClientType, cfg.URL, strings.TrimSpace(cfg.Username), encPassword,
+		encAPIKey, strings.TrimSpace(cfg.Category), cfg.Priority, enInt, now, now,
 	)
 	if err != nil {
 		return nil, err

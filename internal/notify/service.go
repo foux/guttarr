@@ -22,6 +22,7 @@ import (
 
 	"github.com/foux/guttarr/internal/netutil"
 	"github.com/foux/guttarr/internal/redact"
+	"github.com/foux/guttarr/internal/secretbox"
 	"github.com/google/uuid"
 )
 
@@ -147,6 +148,12 @@ type Service struct {
 	client      *http.Client
 	coverClient *http.Client
 	publicURL   string
+	secrets     *secretbox.Box
+}
+
+// SetSecretBox configures AES-256-GCM encryption at rest for notification webhook URLs and tokens.
+func (s *Service) SetSecretBox(box *secretbox.Box) {
+	s.secrets = box
 }
 
 // NewService constructs a notification service.
@@ -267,6 +274,13 @@ func (s *Service) ListChannels(ctx context.Context) ([]Channel, error) {
 			return nil, err
 		}
 		ch.CoverStyle = normalizeCoverStyleOrDefault(ch.CoverStyle)
+		if ch.URL != "" {
+			decURL, decErr := s.secrets.Decrypt(ch.URL)
+			if decErr != nil {
+				return nil, fmt.Errorf("decrypt notification channel url: %w", decErr)
+			}
+			ch.URL = decURL
+		}
 		maskedURL, hasURLSecret := redact.MaskWebhookURL(ch.Provider, ch.URL)
 		ch.URL = maskedURL
 		ch.HasToken = token != "" || hasURLSecret
@@ -289,6 +303,15 @@ func (s *Service) CreateChannel(ctx context.Context, in Channel) (*Channel, erro
 		return nil, err
 	}
 
+	encURL, encErr := s.secrets.Encrypt(in.URL)
+	if encErr != nil {
+		return nil, fmt.Errorf("encrypt notification channel url: %w", encErr)
+	}
+	encToken, encErr := s.secrets.Encrypt(in.Token)
+	if encErr != nil {
+		return nil, fmt.Errorf("encrypt notification channel token: %w", encErr)
+	}
+
 	in.ID = uuid.NewString()
 	in.CreatedAt = time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, `
@@ -296,7 +319,7 @@ func (s *Service) CreateChannel(ctx context.Context, in Channel) (*Channel, erro
 			id, name, provider, url, token, username, avatar_url, cover_style,
 			on_grab, on_import, on_new_issue, on_error, enabled, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		in.ID, in.Name, in.Provider, in.URL, in.Token,
+		in.ID, in.Name, in.Provider, encURL, encToken,
 		in.Username, in.AvatarURL, in.CoverStyle,
 		boolToInt(in.OnGrab), boolToInt(in.OnImport), boolToInt(in.OnNewIssue), boolToInt(in.OnError), boolToInt(in.Enabled),
 		in.CreatedAt,
@@ -321,6 +344,13 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, in Channel) (*Ch
 	).Scan(&existingProvider, &existingURL); err != nil {
 		return nil, err
 	}
+	if existingURL != "" {
+		decExisting, decErr := s.secrets.Decrypt(existingURL)
+		if decErr != nil {
+			return nil, fmt.Errorf("decrypt existing notification channel url: %w", decErr)
+		}
+		existingURL = decExisting
+	}
 
 	preserveURL := strings.TrimSpace(in.URL) == "" || redact.IsUnchangedMaskedURL(existingProvider, existingURL, in.URL)
 	if preserveURL {
@@ -333,6 +363,15 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, in Channel) (*Ch
 		return nil, err
 	}
 
+	encURL, encErr := s.secrets.Encrypt(in.URL)
+	if encErr != nil {
+		return nil, fmt.Errorf("encrypt notification channel url: %w", encErr)
+	}
+	encToken, encErr := s.secrets.Encrypt(in.Token)
+	if encErr != nil {
+		return nil, fmt.Errorf("encrypt notification channel token: %w", encErr)
+	}
+
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE notification_channels
 		SET name = ?, provider = ?,
@@ -342,8 +381,8 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, in Channel) (*Ch
 		    on_grab = ?, on_import = ?, on_new_issue = ?, on_error = ?, enabled = ?
 		WHERE id = ?`,
 		in.Name, in.Provider,
-		boolToInt(preserveURL), in.URL,
-		in.Token, in.Token,
+		boolToInt(preserveURL), encURL,
+		in.Token, encToken,
 		in.Username, in.AvatarURL, in.CoverStyle,
 		boolToInt(in.OnGrab), boolToInt(in.OnImport), boolToInt(in.OnNewIssue), boolToInt(in.OnError), boolToInt(in.Enabled),
 		id,
@@ -361,6 +400,13 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, in Channel) (*Ch
 		"SELECT provider, url, token, created_at FROM notification_channels WHERE id = ?", id,
 	).Scan(&storedProvider, &storedURL, &storedToken, &createdAt); err != nil {
 		return nil, err
+	}
+	if storedURL != "" {
+		decStored, decErr := s.secrets.Decrypt(storedURL)
+		if decErr != nil {
+			return nil, fmt.Errorf("decrypt updated notification channel url: %w", decErr)
+		}
+		storedURL = decStored
 	}
 
 	maskedUpdatedURL, hasUpdatedURLSecret := redact.MaskWebhookURL(storedProvider, storedURL)
@@ -442,6 +488,22 @@ func (s *Service) DispatchEvent(ctx context.Context, ev Event) error {
 			continue
 		}
 		ch.CoverStyle = normalizeCoverStyleOrDefault(ch.CoverStyle)
+		if ch.URL != "" {
+			decURL, decErr := s.secrets.Decrypt(ch.URL)
+			if decErr != nil {
+				_ = rows.Close()
+				return fmt.Errorf("decrypt notification channel url: %w", decErr)
+			}
+			ch.URL = decURL
+		}
+		if ch.Token != "" {
+			decTok, decErr := s.secrets.Decrypt(ch.Token)
+			if decErr != nil {
+				_ = rows.Close()
+				return fmt.Errorf("decrypt notification channel token: %w", decErr)
+			}
+			ch.Token = decTok
+		}
 		ch.OnGrab = onGrab == 1
 		ch.OnImport = onImport == 1
 		ch.OnNewIssue = onNew == 1
@@ -497,6 +559,20 @@ func (s *Service) getChannelWithSecret(ctx context.Context, id string) (*Channel
 		return nil, err
 	}
 	ch.CoverStyle = normalizeCoverStyleOrDefault(ch.CoverStyle)
+	if ch.URL != "" {
+		decURL, decErr := s.secrets.Decrypt(ch.URL)
+		if decErr != nil {
+			return nil, fmt.Errorf("decrypt notification channel url: %w", decErr)
+		}
+		ch.URL = decURL
+	}
+	if ch.Token != "" {
+		decTok, decErr := s.secrets.Decrypt(ch.Token)
+		if decErr != nil {
+			return nil, fmt.Errorf("decrypt notification channel token: %w", decErr)
+		}
+		ch.Token = decTok
+	}
 	ch.OnGrab = onGrab == 1
 	ch.OnImport = onImport == 1
 	ch.OnNewIssue = onNew == 1

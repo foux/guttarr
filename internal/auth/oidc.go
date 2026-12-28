@@ -54,6 +54,13 @@ func (s *Service) GetOIDCConfig(ctx context.Context) (*OIDCConfig, error) {
 
 	cfg.Enabled = enabled == 1
 	cfg.AutoRegister = autoReg == 1
+	if cfg.ClientSecret != "" {
+		dec, decErr := s.secrets.Decrypt(cfg.ClientSecret)
+		if decErr != nil {
+			return nil, fmt.Errorf("decrypt oidc client secret: %w", decErr)
+		}
+		cfg.ClientSecret = dec
+	}
 	cfg.HasSecret = cfg.ClientSecret != ""
 
 	// Allow env-based bootstrap when not yet configured in the UI.
@@ -99,8 +106,21 @@ func (s *Service) UpdateOIDCConfig(ctx context.Context, cfg OIDCConfig) error {
 
 	if cfg.ClientSecret == "" {
 		var existingSecret string
-		_ = s.db.QueryRowContext(ctx, "SELECT client_secret FROM oidc_config WHERE id = 1").Scan(&existingSecret)
-		cfg.ClientSecret = existingSecret
+		if scanErr := s.db.QueryRowContext(ctx, "SELECT client_secret FROM oidc_config WHERE id = 1").Scan(&existingSecret); scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
+			return fmt.Errorf("load existing oidc client secret: %w", scanErr)
+		}
+		if existingSecret != "" {
+			dec, decErr := s.secrets.Decrypt(existingSecret)
+			if decErr != nil {
+				return fmt.Errorf("decrypt existing oidc client secret: %w", decErr)
+			}
+			cfg.ClientSecret = dec
+		}
+	}
+
+	encSecret, encErr := s.secrets.Encrypt(cfg.ClientSecret)
+	if encErr != nil {
+		return fmt.Errorf("encrypt oidc client secret: %w", encErr)
 	}
 
 	enabledInt := 0
@@ -118,7 +138,7 @@ func (s *Service) UpdateOIDCConfig(ctx context.Context, cfg OIDCConfig) error {
 		    scopes = ?, admin_group = ?, auto_register = ?, updated_at = ?
 		WHERE id = 1`,
 		enabledInt, strings.TrimSpace(cfg.DisplayName), strings.TrimSpace(cfg.IssuerURL),
-		strings.TrimSpace(cfg.ClientID), cfg.ClientSecret, strings.TrimSpace(cfg.Scopes),
+		strings.TrimSpace(cfg.ClientID), encSecret, strings.TrimSpace(cfg.Scopes),
 		strings.TrimSpace(cfg.AdminGroup), autoRegInt, time.Now().UTC(),
 	)
 	if err != nil {

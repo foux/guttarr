@@ -79,3 +79,15 @@ func TestLoadPublicURLValidation(t *testing.T) {
 		assert.NotContains(t, err.Error(), bad)
 	}
 }
+
+func TestLoadSecretKeyFields(t *testing.T) {
+	t.Setenv("GUTTARR_SECRET_KEY", "  abc123  ")
+	t.Setenv("GUTTARR_SECRET_KEY_FILE", " /run/secrets/key ")
+	t.Setenv("GUTTARR_SECRET_KEY_PREVIOUS", " prev456 ")
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	assert.Equal(t, "abc123", cfg.SecretKey)
+	assert.Equal(t, "/run/secrets/key", cfg.SecretKeyFile)
+	assert.Equal(t, "prev456", cfg.SecretKeyPrevious)
+}
