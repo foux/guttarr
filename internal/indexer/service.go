@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/foux/guttarr/internal/redact"
 	"github.com/google/uuid"
 )
 
@@ -160,7 +161,7 @@ func (s *Service) TestProwlarr(ctx context.Context) (string, error) {
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("prowlarr unreachable: %w", err)
+		return "", fmt.Errorf("prowlarr unreachable: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -196,7 +197,7 @@ func (s *Service) SyncProwlarrIndexers(ctx context.Context) (int, error) {
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("fetch prowlarr indexers: %w", err)
+		return 0, fmt.Errorf("fetch prowlarr indexers: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
@@ -631,7 +632,7 @@ func (s *Service) searchProwlarr(ctx context.Context, cfg *ProwlarrConfig, query
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
@@ -707,7 +708,7 @@ func (s *Service) searchTorznab(ctx context.Context, name, proto, rawURL, apiKey
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {

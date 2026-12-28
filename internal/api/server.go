@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -50,10 +52,12 @@ type Server struct {
 	downloaders *downloader.Service
 	notifier    *notify.Service
 	automation  *automation.Service
-	bulk        *bulk.Service
-	jobs        *jobs.Tracker
-	version     string
-	publicURL   string
+	bulk             *bulk.Service
+	jobs             *jobs.Tracker
+	loginLimiter     *loginRateLimiter
+	activeSSEStreams atomic.Int32
+	version          string
+	publicURL        string
 }
 
 // NewServer builds the HTTP server with all registered API routes and optional static SPA handler.
@@ -96,12 +100,14 @@ func NewServer(opts Options) *Server {
 		downloaders: dlSvc,
 		notifier:    notSvc,
 		automation:  autoSvc,
-		bulk:        bulkSvc,
-		jobs:        jobTracker,
-		version:     version,
-		publicURL:   strings.TrimRight(opts.PublicURL, "/"),
+		bulk:         bulkSvc,
+		jobs:         jobTracker,
+		loginLimiter: newLoginRateLimiter(time.Minute, 20, 6),
+		version:      version,
+		publicURL:    strings.TrimRight(opts.PublicURL, "/"),
 	}
 
+	router.Use(maxRequestBodyMiddleware)
 	router.Use(s.authContextMiddleware)
 
 	humaCfg := huma.DefaultConfig("Guttarr API", version)

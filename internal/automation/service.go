@@ -20,6 +20,7 @@ import (
 	"github.com/foux/guttarr/internal/jobs"
 	"github.com/foux/guttarr/internal/library"
 	"github.com/foux/guttarr/internal/notify"
+	"github.com/foux/guttarr/internal/redact"
 	"github.com/google/uuid"
 	"golang.org/x/text/runes"
 	"golang.org/x/text/transform"
@@ -312,6 +313,7 @@ func (s *Service) RunTaskNow(ctx context.Context, id string) (*ScheduledTask, er
 	now := time.Now().UTC()
 	status := "ok"
 	if runErr != nil {
+		runErr = redact.Error(runErr)
 		status = "error"
 		msg = runErr.Error()
 		if s.notifier != nil {

@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/foux/guttarr/internal/redact"
 	"golang.org/x/net/html"
 	"golang.org/x/text/runes"
 	"golang.org/x/text/transform"
@@ -64,7 +65,7 @@ func (p *BedethequeProvider) TestConnection(ctx context.Context, cfg ProviderCon
 
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("bedetheque request failed: %w", err)
+		return nil, fmt.Errorf("bedetheque request failed: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, resp.Body)
@@ -885,7 +886,7 @@ func (p *BedethequeProvider) fetchHTML(ctx context.Context, targetURL string) (*
 
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch bedetheque page: %w", err)
+		return nil, fmt.Errorf("fetch bedetheque page: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 

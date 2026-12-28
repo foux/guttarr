@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/foux/guttarr/internal/redact"
 	"github.com/google/uuid"
 )
 
@@ -262,7 +263,9 @@ func (s *Service) ListChannels(ctx context.Context) ([]Channel, error) {
 			return nil, err
 		}
 		ch.CoverStyle = normalizeCoverStyleOrDefault(ch.CoverStyle)
-		ch.HasToken = token != ""
+		maskedURL, hasURLSecret := redact.MaskWebhookURL(ch.Provider, ch.URL)
+		ch.URL = maskedURL
+		ch.HasToken = token != "" || hasURLSecret
 		ch.OnGrab = onGrab == 1
 		ch.OnImport = onImport == 1
 		ch.OnNewIssue = onNew == 1
@@ -294,14 +297,28 @@ func (s *Service) CreateChannel(ctx context.Context, in Channel) (*Channel, erro
 	if err != nil {
 		return nil, err
 	}
-	in.HasToken = in.Token != ""
+	maskedURL, hasURLSecret := redact.MaskWebhookURL(in.Provider, in.URL)
+	in.URL = maskedURL
+	in.HasToken = in.Token != "" || hasURLSecret
 	in.Token = ""
 	return &in, nil
 }
 
 // UpdateChannel modifies an existing notification channel.
-// When in.Token is empty, the existing stored token is preserved atomically in SQL.
+// When in.Token is empty (or in.URL matches the masked representation of the stored URL),
+// the existing stored secret is preserved atomically.
 func (s *Service) UpdateChannel(ctx context.Context, id string, in Channel) (*Channel, error) {
+	var existingProvider, existingURL string
+	if err := s.db.QueryRowContext(ctx,
+		"SELECT provider, url FROM notification_channels WHERE id = ?", id,
+	).Scan(&existingProvider, &existingURL); err != nil {
+		return nil, err
+	}
+
+	if strings.TrimSpace(in.URL) == "" || redact.IsUnchangedMaskedURL(existingProvider, existingURL, in.URL) {
+		in.URL = existingURL
+	}
+
 	if err := validateAndNormalizeChannel(&in); err != nil {
 		return nil, err
 	}
@@ -334,9 +351,11 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, in Channel) (*Ch
 		return nil, err
 	}
 
+	maskedUpdatedURL, hasUpdatedURLSecret := redact.MaskWebhookURL(in.Provider, in.URL)
 	in.ID = id
+	in.URL = maskedUpdatedURL
 	in.CreatedAt = createdAt
-	in.HasToken = storedToken != ""
+	in.HasToken = storedToken != "" || hasUpdatedURLSecret
 	in.Token = ""
 	return &in, nil
 }
@@ -982,7 +1001,7 @@ func (s *Service) sendWebhook(ctx context.Context, ch Channel, ev Event) error {
 func (s *Service) doRequest(req *http.Request, provider string) error {
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return err
+		return redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {

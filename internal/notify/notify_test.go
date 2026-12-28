@@ -257,7 +257,7 @@ func TestRichNotificationsDiscordMultipartGotifyAndWebhook(t *testing.T) {
 	require.NoError(t, err)
 
 	svc := notify.NewService(db, srv.Client())
-	svc.SetPublicURL("https://guttarr.tfdn.cloud")
+	svc.SetPublicURL("https://guttarr.example.com")
 
 	_, err = svc.CreateChannel(ctx, notify.Channel{
 		Name: "Discord Thumb", Provider: "discord", URL: srv.URL + "/discord",
@@ -313,7 +313,7 @@ func TestRichNotificationsDiscordMultipartGotifyAndWebhook(t *testing.T) {
 		require.Len(t, embeds, 1)
 		emb := embeds[0].(map[string]any)
 		assert.Equal(t, "Caroline Baldwin — T00", emb["title"])
-		assert.Equal(t, "https://guttarr.tfdn.cloud/series/ser-1", emb["url"])
+		assert.Equal(t, "https://guttarr.example.com/series/ser-1", emb["url"])
 		assert.Equal(t, float64(1096065), emb["color"])
 
 		author := emb["author"].(map[string]any)
@@ -372,7 +372,7 @@ func TestRichNotificationsDiscordMultipartGotifyAndWebhook(t *testing.T) {
 	assert.NotEmpty(t, webhookPayload["message"])
 	serObj := webhookPayload["series"].(map[string]any)
 	assert.Equal(t, "Caroline Baldwin", serObj["title"])
-	assert.Equal(t, "https://guttarr.tfdn.cloud/series/ser-1", serObj["url"])
+	assert.Equal(t, "https://guttarr.example.com/series/ser-1", serObj["url"])
 	fileObj := webhookPayload["file"].(map[string]any)
 	assert.Equal(t, "cbz", fileObj["format"])
 	assert.Equal(t, "cbr", fileObj["source_format"])
@@ -490,7 +490,7 @@ func TestRichNotificationPackImport(t *testing.T) {
 	}
 
 	svc := notify.NewService(db, srv.Client())
-	svc.SetPublicURL("https://guttarr.tfdn.cloud")
+	svc.SetPublicURL("https://guttarr.example.com")
 	_, err = svc.CreateChannel(ctx, notify.Channel{
 		Name: "Discord", Provider: "discord", URL: srv.URL, CoverStyle: "none", OnImport: true, Enabled: true,
 	})
@@ -638,4 +638,78 @@ func TestCodeRabbitHardeningFixes(t *testing.T) {
 		DownloadClient: "qBittorrent",
 	}))
 	assert.Equal(t, int32(0), loopbackCoverHits.Load(), "production cover client must never request loopback hosts")
+}
+
+func TestDiscordWebhookURLMaskingAndErrorRedaction(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "mask.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	var hitPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitPath = r.URL.Path
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	svc := notify.NewService(db, srv.Client())
+
+	rawWebhook := srv.URL + "/api/webhooks/987654321/SuperSecretDiscordWebhookToken_XYZ"
+	created, err := svc.CreateChannel(ctx, notify.Channel{
+		Name:     "Discord Comics",
+		Provider: "discord",
+		URL:      rawWebhook,
+		OnGrab:   true,
+		Enabled:  true,
+	})
+	require.NoError(t, err)
+	assert.NotContains(t, created.URL, "SuperSecretDiscordWebhookToken_XYZ")
+	assert.Equal(t, srv.URL+"/api/webhooks/987654321/••••••••", created.URL)
+	assert.True(t, created.HasToken)
+
+	// ListChannels also returns the masked URL, never the raw webhook secret.
+	listed, err := svc.ListChannels(ctx)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, srv.URL+"/api/webhooks/987654321/••••••••", listed[0].URL)
+	assert.True(t, listed[0].HasToken)
+
+	// Updating other fields while submitting the masked URL preserves the real underlying webhook URL.
+	updated, err := svc.UpdateChannel(ctx, created.ID, notify.Channel{
+		Name:       "Discord Comics Renamed",
+		Provider:   "discord",
+		URL:        listed[0].URL,
+		CoverStyle: "large",
+		OnGrab:     true,
+		Enabled:    true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Discord Comics Renamed", updated.Name)
+	assert.Equal(t, srv.URL+"/api/webhooks/987654321/••••••••", updated.URL)
+
+	// TestChannel still dispatches to the real unmasked Discord webhook path!
+	require.NoError(t, svc.TestChannel(ctx, created.ID))
+	assert.Equal(t, "/api/webhooks/987654321/SuperSecretDiscordWebhookToken_XYZ", hitPath)
+
+	// Close server to provoke a transport *url.Error and verify tokens are redacted in the error string.
+	closedURL := srv.URL
+	srv.Close()
+
+	gotifyCh, err := svc.CreateChannel(ctx, notify.Channel{
+		Name:     "Dead Gotify",
+		Provider: "gotify",
+		URL:      closedURL,
+		Token:    "GOTIFY_RAW_SECRET_999",
+		Enabled:  true,
+	})
+	require.NoError(t, err)
+
+	err = svc.TestChannel(ctx, gotifyCh.ID)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "GOTIFY_RAW_SECRET_999")
+
+	err = svc.TestChannel(ctx, created.ID)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "SuperSecretDiscordWebhookToken_XYZ")
 }

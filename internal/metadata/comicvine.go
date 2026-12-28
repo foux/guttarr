@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/foux/guttarr/internal/redact"
 )
 
 // ComicVineProvider fetches US and international comics metadata via the Comic Vine API.
@@ -398,7 +400,7 @@ func (p *ComicVineProvider) getJSON(ctx context.Context, endpoint string, target
 
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("comic vine request failed: %w", err)
+		return fmt.Errorf("comic vine request failed: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 

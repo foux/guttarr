@@ -54,20 +54,26 @@ func TestFilesystemBrowseEndpointAuthAndSecurity(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	adminCookie := rec.Result().Cookies()[0]
 
-	// 3. Create a non-admin user and verify 403 Forbidden.
+	// 3. Invalid X-Api-Key returns 401; valid X-Api-Key (even on legacy role='user' row) is treated as admin under single-role model.
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/filesystem/browse", nil)
+	req.Header.Set("X-Api-Key", "gtr_live_invalid")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+
 	authSvc := auth.NewService(db)
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO users (id, username, display_name, email, password_hash, role)
 		VALUES ('user-1', 'reader', 'Reader', 'reader@example.com', 'unused', 'user')`)
 	require.NoError(t, err)
-	_, regularKey, err := authSvc.CreateAPIKey(ctx, "user-1", "reader-key")
+	_, apiKey, err := authSvc.CreateAPIKey(ctx, "user-1", "admin-key")
 	require.NoError(t, err)
 
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/filesystem/browse", nil)
-	req.Header.Set("X-Api-Key", regularKey)
+	req.Header.Set("X-Api-Key", apiKey)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
-	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Equal(t, http.StatusOK, rec.Code)
 
 	// 4. Admin can browse default allowed root.
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/filesystem/browse", nil)

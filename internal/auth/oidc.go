@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/foux/guttarr/internal/redact"
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 )
@@ -68,6 +70,9 @@ func (s *Service) GetOIDCConfig(ctx context.Context) (*OIDCConfig, error) {
 			if adminGroup := strings.TrimSpace(os.Getenv("GUTTARR_OIDC_ADMIN_GROUP")); adminGroup != "" {
 				cfg.AdminGroup = adminGroup
 			}
+			if rawAuto := strings.ToLower(strings.TrimSpace(os.Getenv("GUTTARR_OIDC_AUTO_REGISTER"))); rawAuto != "" {
+				cfg.AutoRegister = rawAuto == "1" || rawAuto == "true" || rawAuto == "yes"
+			}
 			cfg.Enabled = cfg.IssuerURL != "" && cfg.ClientID != ""
 		}
 	}
@@ -123,7 +128,7 @@ func (s *Service) TestOIDCDiscovery(ctx context.Context, issuerURL string) (*Dis
 
 	provider, err := oidc.NewProvider(ctx, issuerURL)
 	if err != nil {
-		return nil, fmt.Errorf("oidc discovery failed: %w", err)
+		return nil, fmt.Errorf("oidc discovery failed: %w", redact.Error(err))
 	}
 
 	endpoint := provider.Endpoint()
@@ -134,35 +139,44 @@ func (s *Service) TestOIDCDiscovery(ctx context.Context, issuerURL string) (*Dis
 	}, nil
 }
 
-// BeginOIDCAuth initiates an OIDC Authorization Code flow with PKCE S256.
-func (s *Service) BeginOIDCAuth(ctx context.Context, redirectURI string) (authURL, state, verifier string, err error) {
+// BeginOIDCAuth initiates an OIDC Authorization Code flow with PKCE S256 and a random nonce.
+func (s *Service) BeginOIDCAuth(ctx context.Context, redirectURI string) (authURL, state, verifier, nonce string, err error) {
 	cfg, err := s.GetOIDCConfig(ctx)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	if !cfg.Enabled || cfg.IssuerURL == "" || cfg.ClientID == "" {
-		return "", "", "", errors.New("oidc is not enabled or configured")
+		return "", "", "", "", errors.New("oidc is not enabled or configured")
 	}
 
 	provider, err := oidc.NewProvider(ctx, cfg.IssuerURL)
 	if err != nil {
-		return "", "", "", fmt.Errorf("discover oidc provider: %w", err)
+		return "", "", "", "", fmt.Errorf("discover oidc provider: %w", redact.Error(err))
 	}
 
 	state, err = randomHex(24)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
+	}
+	nonce, err = randomHex(24)
+	if err != nil {
+		return "", "", "", "", err
 	}
 	verifier = oauth2.GenerateVerifier()
 
 	oauthCfg := buildOAuth2Config(cfg, provider, redirectURI)
-	authURL = oauthCfg.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier))
-	return authURL, state, verifier, nil
+	authURL = oauthCfg.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), oidc.Nonce(nonce))
+	return authURL, state, verifier, nonce, nil
 }
 
-// CompleteOIDCAuth exchanges the authorization code, verifies the ID token,
-// provisions/updates the user, and returns a new session token.
-func (s *Service) CompleteOIDCAuth(ctx context.Context, redirectURI, code, verifier, userAgent, ip string) (*User, string, error) {
+// CompleteOIDCAuth exchanges the authorization code, verifies the ID token signature and nonce,
+// enforces optional AdminGroup membership, links (when linkUserID != "") or provisions the user,
+// and returns a new session token.
+func (s *Service) CompleteOIDCAuth(ctx context.Context, redirectURI, code, verifier, expectedNonce, linkUserID, userAgent, ip string) (*User, string, error) {
+	if strings.TrimSpace(expectedNonce) == "" {
+		return nil, "", ErrInvalidOIDCNonce
+	}
+
 	cfg, err := s.GetOIDCConfig(ctx)
 	if err != nil {
 		return nil, "", err
@@ -173,13 +187,13 @@ func (s *Service) CompleteOIDCAuth(ctx context.Context, redirectURI, code, verif
 
 	provider, err := oidc.NewProvider(ctx, cfg.IssuerURL)
 	if err != nil {
-		return nil, "", fmt.Errorf("discover oidc provider: %w", err)
+		return nil, "", fmt.Errorf("discover oidc provider: %w", redact.Error(err))
 	}
 
 	oauthCfg := buildOAuth2Config(cfg, provider, redirectURI)
 	token, err := oauthCfg.Exchange(ctx, code, oauth2.VerifierOption(verifier))
 	if err != nil {
-		return nil, "", fmt.Errorf("exchange oidc code: %w", err)
+		return nil, "", fmt.Errorf("exchange oidc code: %w", redact.Error(err))
 	}
 
 	rawIDToken, ok := token.Extra("id_token").(string)
@@ -192,6 +206,9 @@ func (s *Service) CompleteOIDCAuth(ctx context.Context, redirectURI, code, verif
 	if err != nil {
 		return nil, "", fmt.Errorf("verify id_token: %w", err)
 	}
+	if subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(expectedNonce)) != 1 {
+		return nil, "", ErrInvalidOIDCNonce
+	}
 
 	var claims struct {
 		Subject           string   `json:"sub"`
@@ -203,16 +220,32 @@ func (s *Service) CompleteOIDCAuth(ctx context.Context, redirectURI, code, verif
 	if err := idToken.Claims(&claims); err != nil {
 		return nil, "", fmt.Errorf("decode id_token claims: %w", err)
 	}
-
-	role := "user"
-	if cfg.AdminGroup != "" && slices.Contains(claims.Groups, cfg.AdminGroup) {
-		role = "admin"
+	if strings.TrimSpace(claims.Subject) == "" {
+		return nil, "", errors.New("oidc id_token missing sub claim")
 	}
 
-	user, err := s.findOrProvisionOIDCUser(ctx, cfg, idToken.Issuer, claims.Subject, claims.PreferredUsername, claims.Email, claims.Name, role)
+	// Single-role admin model: when AdminGroup is configured, group membership is mandatory to sign in.
+	if requiredGroup := strings.TrimSpace(cfg.AdminGroup); requiredGroup != "" {
+		if !slices.Contains(claims.Groups, requiredGroup) {
+			return nil, "", ErrOIDCGroupDenied
+		}
+	}
+
+	user, err := s.findOrProvisionOIDCUser(
+		ctx,
+		cfg,
+		idToken.Issuer,
+		claims.Subject,
+		claims.PreferredUsername,
+		claims.Email,
+		claims.Name,
+		strings.TrimSpace(linkUserID),
+	)
 	if err != nil {
 		return nil, "", err
 	}
+
+	_ = s.PurgeExpiredSessions(ctx)
 
 	sessionToken, err := s.createSession(ctx, user.ID, "oidc", userAgent, ip, longSessionDuration)
 	if err != nil {
@@ -222,86 +255,180 @@ func (s *Service) CompleteOIDCAuth(ctx context.Context, redirectURI, code, verif
 	return user, sessionToken, nil
 }
 
-func (s *Service) findOrProvisionOIDCUser(ctx context.Context, cfg *OIDCConfig, issuer, subject, preferredUsername, email, displayName, role string) (*User, error) {
-	var user User
-	err := s.db.QueryRowContext(ctx, `
-		SELECT id, username, display_name, email, role, oidc_issuer, created_at
-		FROM users WHERE oidc_issuer = ? AND oidc_subject = ?`, issuer, subject,
-	).Scan(&user.ID, &user.Username, &user.DisplayName, &user.Email, &user.Role, &user.OIDCIssuer, &user.CreatedAt)
-	if err == nil {
-		// Sync role if admin group is configured.
-		if cfg.AdminGroup != "" && user.Role != role {
-			_, _ = s.db.ExecContext(ctx, "UPDATE users SET role = ?, updated_at = ? WHERE id = ?", role, time.Now().UTC(), user.ID)
-			user.Role = role
+// UnlinkOIDC detaches the OIDC issuer/subject from userID if a local password is already configured.
+func (s *Service) UnlinkOIDC(ctx context.Context, userID string) error {
+	var passwordHash string
+	err := s.db.QueryRowContext(ctx, "SELECT password_hash FROM users WHERE id = ?", userID).Scan(&passwordHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lookup user for oidc unlink: %w", err)
+	}
+	if passwordHash == "" {
+		return ErrCannotUnlinkOnlyAuth
+	}
+
+	_, err = s.db.ExecContext(ctx,
+		"UPDATE users SET oidc_issuer = '', oidc_subject = '', updated_at = ? WHERE id = ?",
+		time.Now().UTC(), userID,
+	)
+	if err != nil {
+		return fmt.Errorf("unlink oidc identity: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) findOrProvisionOIDCUser(
+	ctx context.Context,
+	cfg *OIDCConfig,
+	issuer, subject, preferredUsername, email, displayName, linkUserID string,
+) (*User, error) {
+	now := time.Now().UTC()
+
+	// 1. Explicit linking initiated from an already-authenticated session.
+	if linkUserID != "" {
+		var existingOwnerID string
+		err := s.db.QueryRowContext(ctx,
+			"SELECT id FROM users WHERE oidc_issuer = ? AND oidc_subject = ?",
+			issuer, subject,
+		).Scan(&existingOwnerID)
+		if err == nil && existingOwnerID != linkUserID {
+			return nil, ErrOIDCAlreadyLinked
 		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("check oidc subject ownership: %w", err)
+		}
+
+		res, err := s.db.ExecContext(ctx, `
+			UPDATE users
+			SET oidc_issuer = ?,
+			    oidc_subject = ?,
+			    email = CASE WHEN email = '' THEN ? ELSE email END,
+			    display_name = CASE WHEN display_name = '' THEN ? ELSE display_name END,
+			    role = 'admin',
+			    updated_at = ?
+			WHERE id = ?`,
+			issuer, subject, strings.TrimSpace(email), strings.TrimSpace(displayName), now, linkUserID,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("link oidc identity: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil, ErrNotFound
+		}
+
+		return s.loadUserByID(ctx, linkUserID)
+	}
+
+	// 2. Standard OIDC login: look up strictly by (oidc_issuer, oidc_subject).
+	var user User
+	var passwordHash string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, username, display_name, email, password_hash, oidc_issuer, created_at
+		FROM users WHERE oidc_issuer = ? AND oidc_subject = ?`, issuer, subject,
+	).Scan(&user.ID, &user.Username, &user.DisplayName, &user.Email, &passwordHash, &user.OIDCIssuer, &user.CreatedAt)
+	if err == nil {
+		user.Role = "admin"
+		user.HasPassword = passwordHash != ""
 		return &user, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("lookup oidc user: %w", err)
 	}
 
-	username := strings.TrimSpace(preferredUsername)
-	if username == "" {
-		username = strings.TrimSpace(email)
-	}
-	if username == "" {
-		username = "oidc-" + subject[:min(8, len(subject))]
-	}
-	if displayName == "" {
-		displayName = username
-	}
-
-	// Link to an existing local user with the same username if one exists.
-	err = s.db.QueryRowContext(ctx, `
-		SELECT id, username, display_name, email, role, created_at
-		FROM users WHERE username = ?`, username,
-	).Scan(&user.ID, &user.Username, &user.DisplayName, &user.Email, &user.Role, &user.CreatedAt)
-	if err == nil {
-		_, err = s.db.ExecContext(ctx, `
-			UPDATE users SET oidc_issuer = ?, oidc_subject = ?, email = ?, display_name = ?, updated_at = ?
-			WHERE id = ?`, issuer, subject, email, displayName, time.Now().UTC(), user.ID)
-		if err != nil {
-			return nil, fmt.Errorf("link oidc user: %w", err)
-		}
-		user.OIDCIssuer = issuer
-		user.Email = email
-		user.DisplayName = displayName
-		return &user, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("lookup existing user: %w", err)
-	}
-
+	// Never implicitly link by matching preferred_username/email against existing local accounts!
 	if !cfg.AutoRegister {
 		return nil, ErrUnauthorized
 	}
 
-	// First user ever created via OIDC automatically gets admin role.
-	if needsSetup, _ := s.NeedsSetup(ctx); needsSetup {
-		role = "admin"
+	baseUsername := strings.TrimSpace(preferredUsername)
+	if baseUsername == "" {
+		baseUsername = strings.TrimSpace(email)
+	}
+	if baseUsername == "" {
+		baseUsername = "oidc-" + subject[:min(8, len(subject))]
 	}
 
-	now := time.Now().UTC()
+	username, err := s.allocateUniqueUsername(ctx, baseUsername, subject)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(displayName) == "" {
+		displayName = username
+	}
+
 	user = User{
 		ID:          uuid.NewString(),
 		Username:    username,
-		DisplayName: displayName,
-		Email:       email,
-		Role:        role,
+		DisplayName: strings.TrimSpace(displayName),
+		Email:       strings.TrimSpace(email),
+		Role:        "admin",
+		HasPassword: false,
 		OIDCIssuer:  issuer,
 		CreatedAt:   now,
 	}
 
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO users (id, username, display_name, email, password_hash, role, oidc_issuer, oidc_subject, created_at, updated_at)
-		VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?)`,
-		user.ID, user.Username, user.DisplayName, user.Email, user.Role, issuer, subject, now, now,
+		VALUES (?, ?, ?, ?, '', 'admin', ?, ?, ?, ?)`,
+		user.ID, user.Username, user.DisplayName, user.Email, issuer, subject, now, now,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("provision oidc user: %w", err)
 	}
 
 	return &user, nil
+}
+
+func (s *Service) allocateUniqueUsername(ctx context.Context, base, subject string) (string, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE LOWER(username) = LOWER(?)", base).Scan(&count); err != nil {
+		return "", fmt.Errorf("check username collision: %w", err)
+	}
+	if count == 0 {
+		return base, nil
+	}
+
+	cleanSuffix := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			return r
+		}
+		return -1
+	}, subject)
+	if len(cleanSuffix) > 6 {
+		cleanSuffix = cleanSuffix[:6]
+	}
+	if cleanSuffix != "" {
+		cand := base + "-" + strings.ToLower(cleanSuffix)
+		if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE LOWER(username) = LOWER(?)", cand).Scan(&count); err == nil && count == 0 {
+			return cand, nil
+		}
+	}
+
+	rnd, err := randomHex(3)
+	if err != nil {
+		return "", err
+	}
+	return base + "-" + rnd, nil
+}
+
+func (s *Service) loadUserByID(ctx context.Context, id string) (*User, error) {
+	var u User
+	var passwordHash string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, username, display_name, email, password_hash, oidc_issuer, created_at
+		FROM users WHERE id = ?`, id,
+	).Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &passwordHash, &u.OIDCIssuer, &u.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.Role = "admin"
+	u.HasPassword = passwordHash != ""
+	return &u, nil
 }
 
 func buildOAuth2Config(cfg *OIDCConfig, provider *oidc.Provider, redirectURI string) oauth2.Config {

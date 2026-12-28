@@ -24,7 +24,7 @@ func newTestServer(t *testing.T) *api.Server {
 	return api.NewServer(api.Options{
 		DB:        db,
 		Version:   "0.1.0-test",
-		PublicURL: "https://guttarr.tfdn.cloud",
+		PublicURL: "https://guttarr.example.com",
 	})
 }
 
@@ -50,7 +50,7 @@ func TestPhase1AuthAndRootFoldersFlow(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &status))
 	assert.True(t, status.NeedsSetup)
 	assert.False(t, status.Authenticated)
-	assert.Equal(t, "https://guttarr.tfdn.cloud/api/v1/auth/oidc/callback", status.OIDCRedirectURI)
+	assert.Equal(t, "https://guttarr.example.com/api/v1/auth/oidc/callback", status.OIDCRedirectURI)
 
 	// 3. Setup initial admin account & capture session cookie.
 	setupBody := bytes.NewBufferString(`{"username":"foux","password":"strong-password-123"}`)

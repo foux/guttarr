@@ -37,7 +37,7 @@ describe('App Phase 1 & 2', () => {
           authenticated: false,
           oidc_enabled: true,
           oidc_display_name: 'Authentik',
-          oidc_redirect_uri: 'https://guttarr.tfdn.cloud/api/v1/auth/oidc/callback',
+          oidc_redirect_uri: 'https://guttarr.example.com/api/v1/auth/oidc/callback',
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       ),
@@ -72,7 +72,7 @@ describe('App Phase 1 & 2', () => {
             },
             oidc_enabled: true,
             oidc_display_name: 'Authentik',
-            oidc_redirect_uri: 'https://guttarr.tfdn.cloud/api/v1/auth/oidc/callback',
+            oidc_redirect_uri: 'https://guttarr.example.com/api/v1/auth/oidc/callback',
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -146,7 +146,7 @@ describe('App Phase 1 & 2', () => {
             },
             oidc_enabled: true,
             oidc_display_name: 'Authentik',
-            oidc_redirect_uri: 'https://guttarr.tfdn.cloud/api/v1/auth/oidc/callback',
+            oidc_redirect_uri: 'https://guttarr.example.com/api/v1/auth/oidc/callback',
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );

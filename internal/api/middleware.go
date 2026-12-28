@@ -15,13 +15,30 @@ const (
 	ctxUserKey    ctxKey = "guttarr_user"
 	ctxSessionKey ctxKey = "guttarr_session"
 	ctxReqMetaKey ctxKey = "guttarr_req_meta"
+
+	defaultMaxRequestBodyBytes = 1 << 20  // 1 MiB default JSON payload limit
+	importCBLMaxBodyBytes      = 10 << 20 // 10 MiB limit for large .cbl XML reading lists
 )
 
 type requestMeta struct {
-	UserAgent string
-	RemoteIP  string
-	Scheme    string
-	Host      string
+	UserAgent    string
+	RemoteIP     string
+	Scheme       string
+	Host         string
+	SessionToken string
+}
+
+func maxRequestBodyMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && r.Body != http.NoBody {
+			limit := int64(defaultMaxRequestBodyBytes)
+			if r.URL.Path == "/api/v1/reading-lists/import" {
+				limit = importCBLMaxBodyBytes
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) authContextMiddleware(next http.Handler) http.Handler {
@@ -36,10 +53,10 @@ func (s *Server) authContextMiddleware(next http.Handler) http.Handler {
 			Scheme:    scheme,
 			Host:      r.Host,
 		}
-		ctx := context.WithValue(r.Context(), ctxReqMetaKey, meta)
 
 		// 1. Check X-Api-Key header.
 		if apiKey := strings.TrimSpace(r.Header.Get("X-Api-Key")); apiKey != "" {
+			ctx := context.WithValue(r.Context(), ctxReqMetaKey, meta)
 			if user, err := s.auth.AuthenticateAPIKey(ctx, apiKey); err == nil {
 				ctx = context.WithValue(ctx, ctxUserKey, user)
 				next.ServeHTTP(w, r.WithContext(ctx))
@@ -48,11 +65,20 @@ func (s *Server) authContextMiddleware(next http.Handler) http.Handler {
 		}
 
 		// 2. Check session cookie.
+		var authUser *auth.User
+		var authSess *auth.Session
 		if cookie, err := r.Cookie(auth.SessionCookieName); err == nil && cookie.Value != "" {
-			if user, sess, err := s.auth.AuthenticateSession(ctx, cookie.Value); err == nil {
-				ctx = context.WithValue(ctx, ctxUserKey, user)
-				ctx = context.WithValue(ctx, ctxSessionKey, sess)
+			if user, sess, err := s.auth.AuthenticateSession(r.Context(), cookie.Value); err == nil {
+				authUser = user
+				authSess = sess
+				meta.SessionToken = cookie.Value
 			}
+		}
+
+		ctx := context.WithValue(r.Context(), ctxReqMetaKey, meta)
+		if authUser != nil {
+			ctx = context.WithValue(ctx, ctxUserKey, authUser)
+			ctx = context.WithValue(ctx, ctxSessionKey, authSess)
 		}
 
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -82,15 +108,9 @@ func requireAuth(ctx context.Context) (*auth.User, error) {
 	return u, nil
 }
 
+// requireAdmin enforces authentication under Guttarr's single-role administrator model.
 func requireAdmin(ctx context.Context) (*auth.User, error) {
-	u, err := requireAuth(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if u.Role != "admin" {
-		return nil, huma.Error403Forbidden("admin privileges required")
-	}
-	return u, nil
+	return requireAuth(ctx)
 }
 
 func (s *Server) redirectURIForContext(ctx context.Context) string {

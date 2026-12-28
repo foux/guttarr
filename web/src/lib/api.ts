@@ -3,7 +3,8 @@ export interface User {
   username: string;
   display_name: string;
   email: string;
-  role: 'admin' | 'user';
+  role: 'admin';
+  has_password?: boolean;
   oidc_issuer?: string;
   created_at: string;
 }
@@ -505,6 +506,12 @@ export const api = {
       body: JSON.stringify({ username, password, remember_me }),
     }),
   logout: () => request<{ ok: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ ok: boolean }>('/api/v1/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, new_password }),
+    }),
+  unlinkOIDC: () => request<{ ok: boolean }>('/api/v1/auth/oidc/unlink', { method: 'POST' }),
   listSessions: () =>
     request<{ current_session_id?: string; sessions: SessionInfo[] }>('/api/v1/auth/sessions'),
   revokeSession: (id: string) =>

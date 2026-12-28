@@ -109,8 +109,6 @@ export function App() {
     [navigate],
   );
 
-  // Guard admin-only deep links when signed in as a non-admin user.
-  const isAuthenticatedAdmin = status?.authenticated && status.user?.role === 'admin';
   const isAuthenticatedUser = Boolean(status?.authenticated && status.user);
   useEffect(() => {
     if (!isAuthenticatedUser) {
@@ -132,15 +130,6 @@ export function App() {
       cancelled = true;
     };
   }, [isAuthenticatedUser]);
-  useEffect(() => {
-    if (
-      isAuthenticatedUser &&
-      !isAuthenticatedAdmin &&
-      (section === 'add-series' || section === 'import-library')
-    ) {
-      navigate({ section: 'library' }, { replace: true });
-    }
-  }, [isAuthenticatedUser, isAuthenticatedAdmin, section, navigate]);
 
   async function handleLogout() {
     setMobileMenuOpen(false);
@@ -187,7 +176,7 @@ export function App() {
   }
 
   const currentUser = status.user;
-  const isAdmin = currentUser.role === 'admin';
+  const isAdmin = true;
 
   const navLinkClass = (active: boolean) =>
     `flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-left transition ${

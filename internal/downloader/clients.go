@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/foux/guttarr/internal/redact"
 )
 
 // ClientConfig represents a configured download client.
@@ -81,7 +83,7 @@ func qbitLogin(ctx context.Context, client *http.Client, cfg ClientConfig) error
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("qbittorrent login failed: %w", err)
+		return fmt.Errorf("qbittorrent login failed: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
@@ -102,7 +104,7 @@ func testQBittorrent(ctx context.Context, base *http.Client, cfg ClientConfig) (
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("qbittorrent unreachable: %w", err)
+		return "", fmt.Errorf("qbittorrent unreachable: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
@@ -173,7 +175,7 @@ func addQBittorrentURL(ctx context.Context, c *http.Client, cfg ClientConfig, do
 
 	resp, err := c.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBody, _ := io.ReadAll(resp.Body)
@@ -201,7 +203,7 @@ func fetchTorrentOrMagnet(ctx context.Context, base *http.Client, rawURL string)
 	}
 	resp, err := noMagnetClient.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -247,7 +249,7 @@ func uploadTorrentBytesToQBit(ctx context.Context, client *http.Client, cfg Clie
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBody, _ := io.ReadAll(resp.Body)
@@ -303,7 +305,7 @@ func fetchQBittorrentQueue(ctx context.Context, c *http.Client, cfg ClientConfig
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
@@ -361,7 +363,7 @@ func testSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig) (st
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("sabnzbd unreachable: %w", err)
+		return "", fmt.Errorf("sabnzbd unreachable: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
@@ -389,7 +391,7 @@ func addSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig, down
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var payload struct {
@@ -413,7 +415,7 @@ func queueSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig) ([
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -473,7 +475,7 @@ func callNZBGet(ctx context.Context, client *http.Client, cfg ClientConfig, meth
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("nzbget unreachable: %w", err)
+		return fmt.Errorf("nzbget unreachable: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {

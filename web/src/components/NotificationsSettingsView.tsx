@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, type NotificationChannel, type NotificationCoverStyle } from '../lib/api';
 
 interface Props {
-  isAdmin: boolean;
+  isAdmin?: boolean;
 }
 
 function coverStyleBadgeLabel(style: NotificationCoverStyle | string): string {
@@ -16,7 +16,7 @@ function coverStyleBadgeLabel(style: NotificationCoverStyle | string): string {
   }
 }
 
-export function NotificationsSettingsView({ isAdmin }: Props) {
+export function NotificationsSettingsView({ isAdmin = true }: Props) {
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -118,7 +118,10 @@ export function NotificationsSettingsView({ isAdmin }: Props) {
       setError('Channel name is required.');
       return;
     }
-    if (!trimmedUrl || (!trimmedUrl.startsWith('http://') && !trimmedUrl.startsWith('https://'))) {
+    if (
+      (!trimmedUrl && editingId === null) ||
+      (trimmedUrl && !trimmedUrl.startsWith('http://') && !trimmedUrl.startsWith('https://'))
+    ) {
       setError('Webhook / Server URL must start with http:// or https://.');
       return;
     }
