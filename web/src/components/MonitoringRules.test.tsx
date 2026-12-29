@@ -196,4 +196,96 @@ describe('Monitoring policy UI in AddSeriesView and SeriesDetailView', () => {
     });
     expect(await screen.findByText('Series Override')).toBeInTheDocument();
   });
+
+  it('pre-fills Series Folder Name from series_folder_template and only sends folder_name when customized', async () => {
+    const addedPayloads: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost');
+      if (url.pathname === '/api/v1/root-folders') {
+        return jsonResponse({
+          root_folders: [
+            {
+              id: 'rf-bd',
+              name: 'BD Franco-Belge',
+              path: '/datas/medias/BDs',
+              media_type: 'bd',
+              default_metadata_provider: 'bedetheque',
+              default_naming_template: '{Series Title} - T{Issue:00}.{Ext}',
+              default_monitor_policy: 'main_only',
+              default_monitor_specials: false,
+              default_monitor_omnibuses: false,
+              accessible: true,
+              free_space_bytes: 1000,
+              created_at: '2026-12-27T00:00:00Z',
+              updated_at: '2026-12-27T00:00:00Z',
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/settings/file-management') {
+        return jsonResponse({
+          series_folder_template: '{Series Title} - {Publisher} ({Year})',
+          file_naming_template: '{Series Title} - T{Issue:00} - {Issue Title} ({Year}).{Ext}',
+          use_hardlinks: true,
+          auto_convert_mode: 'cbr_to_cbz',
+          embed_comicinfo: true,
+          auto_sync_comicinfo: false,
+          embed_comicinfo_pages: false,
+          updated_at: '2026-12-27T00:00:00Z',
+        });
+      }
+      if (url.pathname === '/api/v1/metadata/search') {
+        return jsonResponse({
+          results: [
+            {
+              provider: 'bedetheque',
+              external_id: '2753',
+              external_url: 'https://www.bedetheque.com/serie-2753.html',
+              title: 'Iron Man: Titanium!',
+              publisher: 'Marvel',
+              start_year: 2010,
+              issue_count: 1,
+              synopsis: '',
+              cover_url: '',
+              media_type: 'comic',
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/series' && init?.method === 'POST') {
+        addedPayloads.push(JSON.parse(String(init.body)));
+        return jsonResponse({ id: `ser-${addedPayloads.length}` });
+      }
+      return jsonResponse({}, 200);
+    });
+
+    render(<AddSeriesView onAdded={vi.fn()} />);
+
+    fireEvent.change(screen.getByPlaceholderText(/Search series title/i), {
+      target: { value: 'Iron Man' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+    // 1. Untouched folder input shows rendered template preview and omits folder_name on submit
+    fireEvent.click(await screen.findByRole('button', { name: '+ Add to Library' }));
+    const folderInput = screen.getByLabelText(/Series Folder Name/i) as HTMLInputElement;
+    expect(folderInput.value).toBe('Iron Man Titanium! - Marvel (2010)');
+    fireEvent.click(screen.getByRole('button', { name: 'Add to Library' }));
+
+    await waitFor(() => {
+      expect(addedPayloads).toHaveLength(1);
+    });
+    expect(addedPayloads[0].folder_name).toBeUndefined();
+
+    // 2. Customized folder input sends explicit folder_name override
+    fireEvent.click(screen.getByRole('button', { name: '+ Add to Library' }));
+    const folderInput2 = screen.getByLabelText(/Series Folder Name/i) as HTMLInputElement;
+    fireEvent.change(folderInput2, { target: { value: 'Custom Iron Man' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add to Library' }));
+
+    await waitFor(() => {
+      expect(addedPayloads).toHaveLength(2);
+    });
+    expect(addedPayloads[1].folder_name).toBe('Custom Iron Man');
+  });
 });

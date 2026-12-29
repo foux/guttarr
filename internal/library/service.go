@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/foux/guttarr/internal/files"
 	"github.com/foux/guttarr/internal/metadata"
 	"github.com/google/uuid"
 )
@@ -196,6 +197,15 @@ func (s *Service) AddSeries(ctx context.Context, in AddSeriesInput) (*SeriesDeta
 	}
 
 	folderName := sanitizeFolderName(in.FolderName)
+	if folderName == "" {
+		var folderTpl string
+		_ = s.db.QueryRowContext(ctx, "SELECT series_folder_template FROM file_management_settings WHERE id = 1").Scan(&folderTpl)
+		folderName = sanitizeFolderName(files.FormatSeriesFolder(folderTpl, files.SeriesNamingInfo{
+			Title:     details.Title,
+			StartYear: details.StartYear,
+			Publisher: details.Publisher,
+		}))
+	}
 	if folderName == "" {
 		folderName = sanitizeFolderName(details.Title)
 	}

@@ -7,17 +7,44 @@ interface AddSeriesViewProps {
   onAdded: (seriesId: string) => void;
 }
 
+const DEFAULT_SERIES_FOLDER_TEMPLATE = '{Series Title} ({Year})';
+
+function sanitizeFolderSegment(s: string): string {
+  return s
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function formatSeriesFolderPreview(template: string, r: SeriesSearchResult): string {
+  const tpl = template.trim() || DEFAULT_SERIES_FOLDER_TEMPLATE;
+  const yearStr = r.start_year > 0 ? String(r.start_year) : '';
+  const rendered = tpl
+    .replaceAll('{Series Title}', sanitizeFolderSegment(r.title))
+    .replaceAll('{Year}', yearStr)
+    .replaceAll('{Publisher}', sanitizeFolderSegment(r.publisher || ''))
+    .replace(/\(\s*\)|\[\s*\]/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replaceAll(' - - ', ' - ')
+    .trim()
+    .replace(/[\s\-_]+$/, '')
+    .trim();
+  return rendered || sanitizeFolderSegment(r.title);
+}
+
 export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
   const [query, setQuery] = useState('');
   const [provider, setProvider] = useState('all');
   const [results, setResults] = useState<SeriesSearchResult[]>([]);
   const [rootFolders, setRootFolders] = useState<RootFolder[]>([]);
+  const [seriesFolderTemplate, setSeriesFolderTemplate] = useState(DEFAULT_SERIES_FOLDER_TEMPLATE);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [selected, setSelected] = useState<SeriesSearchResult | null>(null);
   const [rootFolderID, setRootFolderID] = useState('');
   const [folderName, setFolderName] = useState('');
+  const [folderNameCustomized, setFolderNameCustomized] = useState(false);
   const [inheritPolicy, setInheritPolicy] = useState(true);
   const [monitorPolicy, setMonitorPolicy] = useState<MonitorPolicy>('main_only');
   const [monitorSpecials, setMonitorSpecials] = useState(false);
@@ -34,7 +61,21 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
         }
       })
       .catch(() => {});
+    api
+      .getFileSettings()
+      .then((cfg) => {
+        if (cfg.series_folder_template?.trim()) {
+          setSeriesFolderTemplate(cfg.series_folder_template.trim());
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (selected && !folderNameCustomized) {
+      setFolderName(formatSeriesFolderPreview(seriesFolderTemplate, selected));
+    }
+  }, [selected, seriesFolderTemplate, folderNameCustomized]);
 
   async function handleSearch(e: FormEvent) {
     e.preventDefault();
@@ -62,7 +103,8 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
 
   function openAddModal(r: SeriesSearchResult) {
     setSelected(r);
-    setFolderName(r.title);
+    setFolderName(formatSeriesFolderPreview(seriesFolderTemplate, r));
+    setFolderNameCustomized(false);
     setInheritPolicy(true);
     syncDraftFromRootFolder(selectedRootFolder);
     setError(null);
@@ -81,17 +123,19 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
     setAdding(true);
     setError(null);
     try {
+      const customFolderName =
+        folderNameCustomized && folderName.trim() !== '' ? folderName.trim() : undefined;
       const payload = inheritPolicy
         ? {
             root_folder_id: rootFolderID,
-            folder_name: folderName,
+            ...(customFolderName ? { folder_name: customFolderName } : {}),
             provider: selected.provider,
             external_id: selected.external_id,
             monitor_policy: 'inherit' as const,
           }
         : {
             root_folder_id: rootFolderID,
-            folder_name: folderName,
+            ...(customFolderName ? { folder_name: customFolderName } : {}),
             provider: selected.provider,
             external_id: selected.external_id,
             monitor_policy: monitorPolicy,
@@ -220,17 +264,50 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
                 </select>
               </div>
               <div>
-                <label htmlFor="add-folder-name" className="mb-1 block font-medium text-zinc-400">
-                  Series Folder Name
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label htmlFor="add-folder-name" className="block font-medium text-zinc-400">
+                    Series Folder Name
+                  </label>
+                  {folderNameCustomized && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFolderNameCustomized(false);
+                        if (selected) {
+                          setFolderName(formatSeriesFolderPreview(seriesFolderTemplate, selected));
+                        }
+                      }}
+                      className="cursor-pointer text-[11px] font-medium text-amber-400 hover:text-amber-300"
+                    >
+                      Reset to template
+                    </button>
+                  )}
+                </div>
                 <input
                   id="add-folder-name"
                   type="text"
-                  required
                   value={folderName}
-                  onChange={(e) => setFolderName(e.target.value)}
+                  placeholder={
+                    selected ? formatSeriesFolderPreview(seriesFolderTemplate, selected) : ''
+                  }
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setFolderName(nextVal);
+                    setFolderNameCustomized(nextVal.trim() !== '');
+                  }}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-sm text-white"
                 />
+                <p className="mt-1 text-[11px] text-zinc-500">
+                  {folderNameCustomized ? (
+                    'Custom folder override.'
+                  ) : (
+                    <>
+                      Auto-formatted from template{' '}
+                      <code className="text-zinc-300">{seriesFolderTemplate}</code> — edit to
+                      override.
+                    </>
+                  )}
+                </p>
               </div>
 
               <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5">
