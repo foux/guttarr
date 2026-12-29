@@ -181,12 +181,13 @@ func (s *Service) loadRSSMatchingContext(ctx context.Context) (
 	grabbedGUIDs = make(map[string]bool)
 	grabbedTitles = make(map[string]bool)
 
-	// 1. Load all series with effective language (explicit series override or metadata provider default)
-	// and configured custom search aliases.
+	// 1. Load all series with effective language (explicit series override or metadata provider default),
+	// publisher, and configured custom search aliases.
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT s.id, COALESCE(NULLIF(s.custom_title, ''), s.title), s.title, s.monitored,
 		       COALESCE(NULLIF(s.language_iso, ''), mp.default_language_iso, ''),
-		       COALESCE(s.search_aliases, '[]')
+		       COALESCE(s.search_aliases, '[]'),
+		       COALESCE(s.publisher, '')
 		FROM series s
 		LEFT JOIN metadata_providers mp ON mp.id = s.primary_metadata_provider`)
 	if err != nil {
@@ -195,47 +196,60 @@ func (s *Service) loadRSSMatchingContext(ctx context.Context) (
 	for rows.Next() {
 		var sm rssSeriesMeta
 		var mon int
-		var provTitle, lang, aliasesRaw string
-		if scanErr := rows.Scan(&sm.id, &sm.title, &provTitle, &mon, &lang, &aliasesRaw); scanErr == nil {
+		var provTitle, lang, aliasesRaw, publisher string
+		if scanErr := rows.Scan(&sm.id, &sm.title, &provTitle, &mon, &lang, &aliasesRaw, &publisher); scanErr == nil {
 			sm.providerTitle = provTitle
 			sm.monitored = mon == 1
 			sm.effectiveLang = strings.ToUpper(strings.TrimSpace(lang))
 			seriesByID[sm.id] = sm
-			seriesCandidates = appendSeriesCandidates(seriesCandidates, sm.id, sm.title, aliasesRaw)
+			seriesCandidates = appendSeriesCandidates(seriesCandidates, sm.id, sm.title, aliasesRaw, publisher)
 			if provTitle != "" && provTitle != sm.title {
-				seriesCandidates = appendSeriesCandidates(seriesCandidates, sm.id, provTitle, "")
+				seriesCandidates = appendSeriesCandidates(seriesCandidates, sm.id, provTitle, "", publisher)
 			}
 		}
 	}
 	_ = rows.Close()
 
-	// Longest normalized series title first so specific titles win over prefixes.
-	sort.SliceStable(seriesCandidates, func(i, j int) bool {
-		return len(seriesCandidates[i].normClean) > len(seriesCandidates[j].normClean)
-	})
-
-	// 2. Load issues for all series.
+	// 2. Load issues for all series (plus writers/artists and non-generic titles for strict matching).
 	iRows, err := s.db.QueryContext(ctx, `
 		SELECT i.id, i.series_id, i.number, i.issue_type, i.title, i.status, i.monitored,
-		       EXISTS(SELECT 1 FROM book_files bf WHERE bf.issue_id = i.id) AS has_file
+		       EXISTS(SELECT 1 FROM book_files bf WHERE bf.issue_id = i.id) AS has_file,
+		       COALESCE(i.writers, ''), COALESCE(i.artists, '')
 		FROM issues i`)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
+	authorsBySeries := make(map[string]map[string]bool)
+	issueTitlesBySeries := make(map[string][]string)
 	for iRows.Next() {
 		var r rssIssueRow
 		var mon, hf int
-		if scanErr := iRows.Scan(&r.id, &r.seriesID, &r.number, &r.issueType, &r.title, &r.status, &mon, &hf); scanErr == nil {
+		var writers, artists string
+		if scanErr := iRows.Scan(&r.id, &r.seriesID, &r.number, &r.issueType, &r.title, &r.status, &mon, &hf, &writers, &artists); scanErr == nil {
 			r.normNum = normalizeIssueKey(r.number)
 			r.monitored = mon == 1
 			r.hasFile = hf == 1
+			if authorsBySeries[r.seriesID] == nil {
+				authorsBySeries[r.seriesID] = make(map[string]bool)
+			}
+			addAuthorTokens(authorsBySeries[r.seriesID], writers)
+			addAuthorTokens(authorsBySeries[r.seriesID], artists)
 			if !indexer.IsGenericIssueTitle(r.title, r.number) {
 				r.foldedName = indexer.FoldForTitleMatch(r.title)
+				if r.foldedName != "" {
+					issueTitlesBySeries[r.seriesID] = append(issueTitlesBySeries[r.seriesID], r.foldedName)
+				}
 			}
 			issuesBySeries[r.seriesID] = append(issuesBySeries[r.seriesID], r)
 		}
 	}
 	_ = iRows.Close()
+
+	populateSeriesContextOnCandidates(seriesCandidates, authorsBySeries, issueTitlesBySeries)
+	// Longest normalized series title first so specific titles win over prefixes.
+	sort.SliceStable(seriesCandidates, func(i, j int) bool {
+		return len(seriesCandidates[i].normClean) > len(seriesCandidates[j].normClean)
+	})
 
 	// 3. Load previously grabbed GUIDs & titles for duplicate prevention.
 	hRows, err := s.db.QueryContext(ctx, `SELECT guid, release_title FROM download_history`)
@@ -373,7 +387,7 @@ func (s *Service) executeRSSSync(ctx context.Context, cfg RSSSyncSettings, dryRu
 			Reason:      "No library series match",
 		}
 
-		seriesID := matchSeriesInText(seriesCandidates, rel.Title)
+		seriesID := matchSeriesStrict(seriesCandidates, rel.Title)
 		if seriesID == "" {
 			decisions[i] = d
 			continue
