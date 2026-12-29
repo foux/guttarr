@@ -72,9 +72,10 @@ type Service struct {
 	notifier    *notify.Service
 	jobs        *jobs.Tracker
 
-	mu      sync.Mutex
-	running map[string]bool
-	watcher *queueWatcher
+	mu                 sync.Mutex
+	running            map[string]bool
+	pendingPostImports map[string]pendingPostImportAction
+	watcher            *queueWatcher
 }
 
 // NewService creates a new automation service.
@@ -98,9 +99,10 @@ func NewService(
 		indexers:    idxSvc,
 		downloaders: dlSvc,
 		notifier:    notSvc,
-		jobs:        jt,
-		running:     make(map[string]bool),
-		watcher:     newQueueWatcher(),
+		jobs:               jt,
+		running:            make(map[string]bool),
+		pendingPostImports: make(map[string]pendingPostImportAction),
+		watcher:            newQueueWatcher(),
 	}
 }
 

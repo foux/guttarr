@@ -60,29 +60,61 @@ export function ManualImportModal({
   const [applyAllSeriesId, setApplyAllSeriesId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [downloadClient, setDownloadClient] = useState<DownloadClientInfo | null>(null);
+  const [clientLookupState, setClientLookupState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [clientLookupError, setClientLookupError] = useState<string | null>(null);
+  const [clientLookupAttempt, setClientLookupAttempt] = useState(0);
   const [applyPostImport, setApplyPostImport] = useState(true);
+  const [postImportTouched, setPostImportTouched] = useState(false);
 
   useEffect(() => {
+    setPostImportTouched(false);
     if (item.isFolder || !item.client_id || !item.id) {
       setDownloadClient(null);
+      setClientLookupState('idle');
+      setClientLookupError(null);
       return;
     }
     let cancelled = false;
+    setClientLookupState('loading');
+    setClientLookupError(null);
     api
       .listDownloadClients()
       .then((res) => {
         if (cancelled) return;
-        const found = res.clients.find((c) => c.id === item.client_id) || null;
+        const list = Array.isArray(res?.clients) ? res.clients : [];
+        const found = list.find((c) => c.id === item.client_id) || null;
         setDownloadClient(found);
-        setApplyPostImport(true);
+        setClientLookupState('ready');
       })
-      .catch(() => {
-        if (!cancelled) setDownloadClient(null);
+      .catch((err) => {
+        if (cancelled) return;
+        setDownloadClient(null);
+        setClientLookupState('error');
+        setClientLookupError(
+          err instanceof Error ? err.message : 'Failed to load download client settings',
+        );
       });
     return () => {
       cancelled = true;
     };
-  }, [item.client_id, item.id, item.isFolder]);
+  }, [item.client_id, item.id, item.isFolder, clientLookupAttempt]);
+
+  const unselectedRemainingCount = useMemo(() => {
+    return rows.filter(
+      (r) =>
+        !r.selected &&
+        !r.candidate.alt_format_skipped &&
+        !r.candidate.already_on_disk &&
+        !r.candidate.already_imported,
+    ).length;
+  }, [rows]);
+
+  // Default post-import checkbox to checked when all remaining eligible files are selected,
+  // and unchecked (with warning) when unselected/unmatched files remain unless the user toggled it.
+  useEffect(() => {
+    if (postImportTouched) return;
+    setApplyPostImport(unselectedRemainingCount === 0);
+  }, [postImportTouched, unselectedRemainingCount]);
 
   const postImportConfig = useMemo(() => {
     if (item.isFolder || !item.client_id || !item.id || !downloadClient) return null;
@@ -586,18 +618,39 @@ export function ManualImportModal({
 
         {/* Footer */}
         <div className="space-y-3 border-t border-zinc-800 bg-zinc-950/70 px-5 py-3.5 text-xs">
+          {clientLookupState === 'error' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-500/35 bg-orange-500/10 px-3 py-2 text-orange-200">
+              <span>
+                Could not load download client post-import settings ({clientLookupError}). Post-import action will be skipped unless retried.
+              </span>
+              <button
+                type="button"
+                onClick={() => setClientLookupAttempt((n) => n + 1)}
+                className="cursor-pointer rounded-lg border border-orange-400/40 bg-orange-500/20 px-2.5 py-1 text-[11px] font-semibold text-orange-100 hover:bg-orange-500/30"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           {postImportConfig && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2">
               <label className="flex cursor-pointer items-center gap-2 font-medium text-amber-100">
                 <input
                   type="checkbox"
                   checked={applyPostImport}
-                  onChange={(e) => setApplyPostImport(e.target.checked)}
+                  onChange={(e) => {
+                    setPostImportTouched(true);
+                    setApplyPostImport(e.target.checked);
+                  }}
                   className="h-4 w-4 accent-amber-500"
                 />
                 <span>{postImportConfig.label}</span>
               </label>
-              <span className="text-[11px] text-zinc-400">{postImportConfig.hint}</span>
+              <span className="text-[11px] text-zinc-400">
+                {unselectedRemainingCount > 0
+                  ? `${unselectedRemainingCount} unselected file(s) remain in this download — check only if you want to clean up now`
+                  : postImportConfig.hint}
+              </span>
             </div>
           )}
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -626,11 +679,20 @@ export function ManualImportModal({
               </button>
               <button
                 type="button"
-                disabled={submitting || stats.readyCount === 0 || stats.blockingIssues > 0}
+                disabled={
+                  submitting ||
+                  clientLookupState === 'loading' ||
+                  stats.readyCount === 0 ||
+                  stats.blockingIssues > 0
+                }
                 onClick={() => void handleSubmit()}
                 className="cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                {submitting ? 'Importing…' : `Import ${stats.readyCount} selected file(s)`}
+                {submitting
+                  ? 'Importing…'
+                  : clientLookupState === 'loading'
+                    ? 'Loading client…'
+                    : `Import ${stats.readyCount} selected file(s)`}
               </button>
             </div>
           </div>

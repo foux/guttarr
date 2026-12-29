@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, type DownloadClientInfo } from '../lib/api';
 
 interface DownloadClientsSettingsViewProps {
@@ -11,7 +11,9 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
   const [showModal, setShowModal] = useState(false);
   const [editingClient, setEditingClient] = useState<DownloadClientInfo | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const modalSessionRef = useRef(0);
 
   const [name, setName] = useState('qBittorrent');
   const [clientType, setClientType] = useState<'qbittorrent' | 'sabnzbd' | 'nzbget'>('qbittorrent');
@@ -27,13 +29,26 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
   const load = useCallback(async () => {
     const res = await api.listDownloadClients();
     setClients(res.clients);
+    setPageError(null);
   }, []);
 
   useEffect(() => {
-    void load();
+    void load().catch((err) => {
+      setPageError(err instanceof Error ? err.message : 'Failed to load download clients');
+    });
   }, [load]);
 
+  function closeModal() {
+    if (saving) return;
+    modalSessionRef.current += 1;
+    setShowModal(false);
+    setEditingClient(null);
+    setFormError(null);
+  }
+
   function openAddModal() {
+    if (saving) return;
+    modalSessionRef.current += 1;
     setEditingClient(null);
     setFormError(null);
     setClientType('qbittorrent');
@@ -50,6 +65,8 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
   }
 
   function openEditModal(client: DownloadClientInfo) {
+    if (saving) return;
+    modalSessionRef.current += 1;
     setEditingClient(client);
     setFormError(null);
     setClientType(client.client_type);
@@ -86,11 +103,15 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
+    if (saving) return;
+    const sessionId = modalSessionRef.current;
     setFormError(null);
+    setPageError(null);
     setSaving(true);
     try {
+      let saved: DownloadClientInfo;
       if (editingClient) {
-        await api.updateDownloadClient(editingClient.id, {
+        saved = await api.updateDownloadClient(editingClient.id, {
           name,
           url,
           username,
@@ -103,7 +124,7 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
           enabled: editingClient.enabled,
         });
       } else {
-        await api.createDownloadClient({
+        saved = await api.createDownloadClient({
           name,
           client_type: clientType,
           url,
@@ -117,15 +138,32 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
           enabled: true,
         });
       }
+      if (modalSessionRef.current !== sessionId) return;
+      setClients((prev) =>
+        editingClient
+          ? prev.map((c) => (c.id === saved.id ? saved : c))
+          : [...prev, saved],
+      );
       setShowModal(false);
       setEditingClient(null);
       setPassword('');
       setApiKey('');
-      await load();
+      try {
+        await load();
+      } catch (refreshErr) {
+        setPageError(
+          refreshErr instanceof Error
+            ? `Saved client, but failed to refresh list: ${refreshErr.message}`
+            : 'Saved client, but failed to refresh list',
+        );
+      }
     } catch (err) {
+      if (modalSessionRef.current !== sessionId) return;
       setFormError(err instanceof Error ? err.message : 'Failed to save download client');
     } finally {
-      setSaving(false);
+      if (modalSessionRef.current === sessionId) {
+        setSaving(false);
+      }
     }
   }
 
@@ -158,13 +196,20 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
         {isAdmin && (
           <button
             type="button"
+            disabled={saving}
             onClick={openAddModal}
-            className="cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
+            className="cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
           >
             + Add Download Client
           </button>
         )}
       </div>
+
+      {pageError && (
+        <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+          {pageError}
+        </div>
+      )}
 
       {clients.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 p-10 text-center text-xs text-zinc-400">
@@ -223,8 +268,9 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
                   <div className="flex items-center gap-3">
                     <button
                       type="button"
+                      disabled={saving}
                       onClick={() => openEditModal(c)}
-                      className="cursor-pointer text-zinc-300 hover:text-white hover:underline"
+                      className="cursor-pointer text-zinc-300 hover:text-white hover:underline disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       Edit
                     </button>
@@ -250,7 +296,12 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
               <h2 className="text-base font-semibold text-white">
                 {editingClient ? `Edit ${editingClient.name}` : 'Add Download Client'}
               </h2>
-              <button type="button" onClick={() => setShowModal(false)} className="cursor-pointer text-xs text-zinc-400">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={closeModal}
+                className="cursor-pointer text-xs text-zinc-400 disabled:cursor-not-allowed disabled:opacity-40"
+              >
                 Close ✕
               </button>
             </div>
@@ -374,7 +425,12 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
               </div>
 
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowModal(false)} className="cursor-pointer rounded-lg border border-zinc-700 px-3 py-1.5 text-zinc-300">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={closeModal}
+                  className="cursor-pointer rounded-lg border border-zinc-700 px-3 py-1.5 text-zinc-300 disabled:cursor-not-allowed disabled:opacity-40"
+                >
                   Cancel
                 </button>
                 <button
