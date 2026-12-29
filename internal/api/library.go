@@ -127,6 +127,9 @@ func (s *Server) registerLibraryRoutes() {
 		if errors.Is(err, library.ErrConflict) {
 			return nil, huma.Error409Conflict(err.Error())
 		}
+		if errors.Is(err, metadata.ErrSeriesNotFound) {
+			return nil, huma.Error404NotFound(err.Error())
+		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to add series", err)
 		}

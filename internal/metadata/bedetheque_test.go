@@ -2,6 +2,7 @@ package metadata_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -460,4 +461,90 @@ func TestBedethequeAuthorNormalizationAndMultiAuthorDL(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Jean Roba, Maurice Rosy", detail.Writers, "reprint <dl> must not pollute primary issue writers")
 	assert.Equal(t, "Studio Leonardo", detail.Colorists, "reprint <dl> must not pollute primary issue colorists")
+}
+
+func TestBedethequeSoft404ReturnsErrSeriesNotFound(t *testing.T) {
+	soft404HTML := `<html><head>
+		<title>Bedetheque - BD, Manga, Comics</title>
+		<meta property="og:title" content="Bedetheque - BD, Manga, Comics" />
+	</head><body>
+		<h2>Connexion</h2>
+		<h3>Bedetheque</h3>
+	</body></html>`
+
+	mux := http.NewServeMux()
+	// Deleted/merged series: both ___10000 and fallback _ return generic HTTP 200 shell.
+	mux.HandleFunc("/serie-100669-BD-___10000.html", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(soft404HTML))
+	})
+	mux.HandleFunc("/serie-100669-BD-_.html", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(soft404HTML))
+	})
+
+	// Empty heading prefix with no albums: also a soft-404.
+	mux.HandleFunc("/serie-100671-BD-___10000.html", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<html><body><h1><span class="bdt-ah-type">Série :</span></h1></body></html>`))
+	})
+	mux.HandleFunc("/serie-100671-BD-_.html", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(soft404HTML))
+	})
+
+	// ___10000 returns soft-404, but fallback _.html returns the real series.
+	mux.HandleFunc("/serie-100670-BD-___10000.html", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(soft404HTML))
+	})
+	mux.HandleFunc("/serie-100670-BD-_.html", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<html><body>
+			<section class="bdt-ah bdt-ah--serie">
+				<h1><span class="bdt-ah-type">Série :</span><a href="/serie-100670-BD-L-Incal.html">L'incal</a></h1>
+			</section>
+			<article class="bdt-edition">
+				<a itemprop="url" href="/BD-L-incal-Tome-1-L-Incal-Noir-13464.html"><span itemprop="name">1. L'Incal Noir</span></a>
+			</article>
+		</body></html>`))
+	})
+
+	// Legitimate upcoming series with a heading and 0 albums yet.
+	mux.HandleFunc("/serie-100672-BD-___10000.html", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<html><body>
+			<section class="bdt-ah bdt-ah--serie">
+				<h1><span class="bdt-ah-type">Série :</span><a href="/serie-100672-BD-Nouvelle-Serie.html">Nouvelle Série</a></h1>
+			</section>
+		</body></html>`))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	provider := metadata.NewBedethequeProvider(srv.Client())
+	cfg := metadata.ProviderConfig{ID: "bedetheque", Enabled: true, BaseURL: srv.URL}
+
+	t.Run("deleted or merged series returns ErrSeriesNotFound", func(t *testing.T) {
+		details, err := provider.GetSeries(context.Background(), cfg, "100669")
+		require.Error(t, err)
+		assert.Nil(t, details)
+		assert.True(t, errors.Is(err, metadata.ErrSeriesNotFound), "expected ErrSeriesNotFound, got: %v", err)
+	})
+
+	t.Run("empty heading without albums returns ErrSeriesNotFound", func(t *testing.T) {
+		details, err := provider.GetSeries(context.Background(), cfg, "100671")
+		require.Error(t, err)
+		assert.Nil(t, details)
+		assert.True(t, errors.Is(err, metadata.ErrSeriesNotFound), "expected ErrSeriesNotFound, got: %v", err)
+	})
+
+	t.Run("falls back to canonical _.html when ___10000 returns soft-404", func(t *testing.T) {
+		details, err := provider.GetSeries(context.Background(), cfg, "100670")
+		require.NoError(t, err)
+		assert.Equal(t, "L'incal", details.Title)
+		require.Len(t, details.Issues, 1)
+		assert.Equal(t, "13464", details.Issues[0].ExternalID)
+	})
+
+	t.Run("series with valid heading and zero albums succeeds", func(t *testing.T) {
+		details, err := provider.GetSeries(context.Background(), cfg, "100672")
+		require.NoError(t, err)
+		assert.Equal(t, "Nouvelle Série", details.Title)
+		assert.Empty(t, details.Issues)
+	})
 }

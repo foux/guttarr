@@ -595,19 +595,31 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var latestCustomTitle string
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(custom_title, '') FROM series WHERE id = ?", id).Scan(&latestCustomTitle); err != nil {
+	var latestTitle, latestCustomTitle string
+	if err := tx.QueryRowContext(ctx, "SELECT title, COALESCE(custom_title, '') FROM series WHERE id = ?", id).Scan(&latestTitle, &latestCustomTitle); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
-		return nil, fmt.Errorf("reload custom_title during refresh: %w", err)
+		return nil, fmt.Errorf("reload series title during refresh: %w", err)
+	}
+
+	nextTitle := strings.TrimSpace(details.Title)
+	if nextTitle == "" {
+		nextTitle = latestTitle
+	}
+	nextStatus := ""
+	if strings.TrimSpace(details.Status) != "" {
+		nextStatus = normalizeStatus(details.Status)
 	}
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE series
-		SET title = ?, sort_title = ?, status = ?, publisher = ?,
+		SET title = ?, sort_title = ?,
+		    status = COALESCE(NULLIF(?, ''), status),
+		    publisher = COALESCE(NULLIF(?, ''), publisher),
 		    imprint = COALESCE(NULLIF(?, ''), imprint),
-		    start_year = ?, synopsis = COALESCE(NULLIF(?, ''), synopsis),
+		    start_year = CASE WHEN ? > 0 THEN ? ELSE start_year END,
+		    synopsis = COALESCE(NULLIF(?, ''), synopsis),
 		    cover_url = COALESCE(NULLIF(?, ''), cover_url),
 		    genres = COALESCE(NULLIF(?, ''), genres),
 		    tags = COALESCE(NULLIF(?, ''), tags),
@@ -616,8 +628,8 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 		    community_rating = CASE WHEN ? > 0 THEN ? ELSE community_rating END,
 		    updated_at = ?
 		WHERE id = ?`,
-		details.Title, computeSortTitle(effectiveSeriesTitle(details.Title, latestCustomTitle)), normalizeStatus(details.Status),
-		details.Publisher, details.Imprint, details.StartYear, details.Synopsis, details.CoverURL,
+		nextTitle, computeSortTitle(effectiveSeriesTitle(nextTitle, latestCustomTitle)), nextStatus,
+		details.Publisher, details.Imprint, details.StartYear, details.StartYear, details.Synopsis, details.CoverURL,
 		details.Genres, details.Tags, details.AgeRating, details.SeriesGroup,
 		details.CommunityRating, details.CommunityRating,
 		now, id,
@@ -649,7 +661,7 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 		replaceCreators := boolToInt(hasIssueCreators(iss))
 		res, err := s.db.ExecContext(ctx, `
 			UPDATE issues
-			SET title = ?,
+			SET title = COALESCE(NULLIF(?, ''), title),
 			    summary = COALESCE(NULLIF(?, ''), summary),
 			    release_date = COALESCE(NULLIF(?, ''), release_date),
 			    isbn = COALESCE(NULLIF(?, ''), isbn),
