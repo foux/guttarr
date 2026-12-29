@@ -6,8 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/foux/guttarr/internal/files"
 	"github.com/google/uuid"
@@ -21,14 +24,26 @@ type ScanResult struct {
 }
 
 var (
-	reSpecial    = regexp.MustCompile(`(?i)\b(?:HS|Hors[- ]?S[eé]rie)\s*#?0*(\d+(?:\.\d+)?)?\b`)
-	reOmnibus    = regexp.MustCompile(`(?i)\b(?:INT|Int[eé]grale|Omnibus)\s*#?0*(\d+(?:\.\d+)?)?\b`)
-	reTomeNum    = regexp.MustCompile(`(?i)(?:\bT(?:ome)?\.?\s*|\bVol(?:ume)?\.?\s*|\bv|#)\s*0*(\d+(?:\.\d+)?)\b`)
-	reBracketYr  = regexp.MustCompile(`[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]`)
-	reBareNum    = regexp.MustCompile(`\b0*(\d+(?:\.\d+)?)\b`)
+	// Use Unicode-aware boundaries ((?:^|[^\p{L}\p{N}]) / (?:[^\p{L}\p{N}]|$)) instead of ASCII \b,
+	// because Go's RE2 treats accented letters (e.g. "è" in "intègres") as non-word characters.
+	// Group 1 captures the matched token itself (for positional precedence), group 2 captures the optional number.
+	reSpecial   = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((?:(?-i:THS)|HS|Hors[- .]?S[eé]rie)(?:[\s._]*(?:T(?:ome)?\.?|Vol(?:ume)?\.?|#)?\s*0*(\d{1,3}(?:\.\d{1,2})?))?)(?:[^\p{L}\p{N}]|$)`)
+	reOmnibus   = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((?:(?-i:TINT)|INT|Int[eé]grale|Omnibus)(?:[\s._]*(?:T(?:ome)?\.?|Vol(?:ume)?\.?|#)?\s*0*(\d{1,3}(?:\.\d{1,2})?))?)(?:[^\p{L}\p{N}]|$)`)
+	reTomeNum   = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((?:T(?:ome)?\.?\s*|Vol(?:ume)?\.?\s*|v|#)\s*0*(\d+(?:\.\d+)?))(?:[^\p{L}\p{N}]|$)`)
+	reHashNum   = regexp.MustCompile(`(#\s*0*(\d+(?:\.\d+)?))(?:[^\p{L}\p{N}]|$)`)
+	reBracketYr = regexp.MustCompile(`[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]`)
+	reBareNum   = regexp.MustCompile(`0*(\d+(?:\.\d+)?)`)
 )
 
+type existingBookFile struct {
+	id      string
+	issueID string
+}
+
 // ScanSeries scans a single series directory on disk and matches archive files to issues.
+// Files already assigned to a valid issue slot are never reassigned; only newly discovered or
+// currently unmatched files are matched by filename. Missing files are pruned and orphan
+// 'downloaded' issues without any attached file are reconciled back to wanted/unmonitored.
 func (s *Service) ScanSeries(ctx context.Context, seriesID string) (*ScanResult, error) {
 	detail, err := s.GetSeries(ctx, seriesID)
 	if err != nil {
@@ -43,10 +58,34 @@ func (s *Service) ScanSeries(ctx context.Context, seriesID string) (*ScanResult,
 		return result, nil
 	}
 
+	// Load existing book_files before walking (and close rows before issuing further queries).
+	existingByPath := make(map[string]existingBookFile)
+	fRows, err := s.db.QueryContext(ctx, `
+		SELECT id, COALESCE(issue_id, ''), relative_path
+		FROM book_files WHERE series_id = ?`, seriesID)
+	if err != nil {
+		return nil, err
+	}
+	for fRows.Next() {
+		var id, issueID, relPath string
+		if scanErr := fRows.Scan(&id, &issueID, &relPath); scanErr != nil {
+			_ = fRows.Close()
+			return nil, scanErr
+		}
+		existingByPath[filepath.ToSlash(relPath)] = existingBookFile{id: id, issueID: issueID}
+	}
+	if err := fRows.Err(); err != nil {
+		_ = fRows.Close()
+		return nil, err
+	}
+	_ = fRows.Close()
+
 	// Build lookup maps for issues: key = "type|normalizedNumber" and fallback "normalizedNumber".
+	validIssueIDs := make(map[string]bool, len(detail.Issues))
 	issueByTypeAndNum := make(map[string]string, len(detail.Issues))
 	issueByNum := make(map[string]string, len(detail.Issues))
 	for _, iss := range detail.Issues {
+		validIssueIDs[iss.ID] = true
 		normNum := normalizeIssueNumber(iss.Number)
 		issueByTypeAndNum[iss.IssueType+"|"+normNum] = iss.ID
 		if iss.IssueType == "volume" || iss.IssueType == "issue" {
@@ -55,8 +94,20 @@ func (s *Service) ScanSeries(ctx context.Context, seriesID string) (*ScanResult,
 	}
 
 	now := time.Now().UTC()
+	seenPaths := make(map[string]bool, len(existingByPath))
+	hadWalkErr := false
+
 	err = filepath.WalkDir(seriesDir, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() || !d.Type().IsRegular() {
+		if walkErr != nil {
+			hadWalkErr = true
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			// Symlinks or special entries may represent untraversed folders/files; skip pruning.
+			hadWalkErr = true
 			return nil
 		}
 
@@ -69,14 +120,34 @@ func (s *Service) ScanSeries(ctx context.Context, seriesID string) (*ScanResult,
 
 		relPath, err := filepath.Rel(seriesDir, path)
 		if err != nil {
+			hadWalkErr = true
 			return nil
 		}
 		fi, err := d.Info()
 		if err != nil {
+			hadWalkErr = true
 			return nil
 		}
 
+		relSlash := filepath.ToSlash(relPath)
+		seenPaths[relSlash] = true
 		result.FilesFound++
+
+		detectedFormat := files.DetectArchiveFormat(path)
+
+		// Preserve existing valid slot assignments: never reassign an already-matched file on rescan.
+		if ex, exists := existingByPath[relSlash]; exists && ex.issueID != "" && validIssueIDs[ex.issueID] {
+			result.FilesMatched++
+			if _, err := s.db.ExecContext(ctx, `
+				UPDATE book_files SET format = ?, size_bytes = ?
+				WHERE id = ?`, detectedFormat, fi.Size(), ex.id); err != nil {
+				return err
+			}
+			_, _ = s.db.ExecContext(ctx, `
+				UPDATE issues SET status = 'downloaded', updated_at = ?
+				WHERE id = ? AND status != 'downloaded'`, now, ex.issueID)
+			return nil
+		}
 
 		base := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))
 		matchedIssueID := matchFilenameToIssue(base, issueByTypeAndNum, issueByNum)
@@ -87,16 +158,14 @@ func (s *Service) ScanSeries(ctx context.Context, seriesID string) (*ScanResult,
 			result.FilesMatched++
 		}
 
-		detectedFormat := files.DetectArchiveFormat(path)
-
 		_, err = s.db.ExecContext(ctx, `
 			INSERT INTO book_files (id, series_id, issue_id, relative_path, format, size_bytes, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(series_id, relative_path) DO UPDATE SET
-				issue_id = excluded.issue_id,
+				issue_id = COALESCE(book_files.issue_id, excluded.issue_id),
 				format = excluded.format,
 				size_bytes = excluded.size_bytes`,
-			uuid.NewString(), seriesID, issueIDArg, filepath.ToSlash(relPath), detectedFormat, fi.Size(), now,
+			uuid.NewString(), seriesID, issueIDArg, relSlash, detectedFormat, fi.Size(), now,
 		)
 		if err != nil {
 			return err
@@ -105,13 +174,36 @@ func (s *Service) ScanSeries(ctx context.Context, seriesID string) (*ScanResult,
 		if matchedIssueID != "" {
 			_, _ = s.db.ExecContext(ctx, `
 				UPDATE issues SET status = 'downloaded', updated_at = ?
-				WHERE id = ?`, now, matchedIssueID)
+				WHERE id = ? AND status != 'downloaded'`, now, matchedIssueID)
 		}
 
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if !hadWalkErr {
+		for relSlash, ex := range existingByPath {
+			if !seenPaths[relSlash] {
+				if _, err := s.db.ExecContext(ctx, "DELETE FROM book_files WHERE id = ? AND relative_path = ?", ex.id, relSlash); err != nil {
+					return nil, err
+				}
+			}
+		}
+
+		// Reconcile any issue stuck in 'downloaded' status without an attached file.
+		if _, err := s.db.ExecContext(ctx, `
+			UPDATE issues
+			SET status = CASE WHEN monitored = 1 THEN 'wanted' ELSE 'unmonitored' END,
+			    updated_at = ?
+			WHERE series_id = ?
+			  AND status = 'downloaded'
+			  AND NOT EXISTS (SELECT 1 FROM book_files bf WHERE bf.issue_id = issues.id)`,
+			now, seriesID,
+		); err != nil {
+			return nil, err
+		}
 	}
 
 	return result, nil
@@ -136,45 +228,132 @@ func (s *Service) ScanAll(ctx context.Context) (*ScanResult, error) {
 	return total, nil
 }
 
+type tokenCandidate struct {
+	kind  string // "special" | "omnibus" | "volume"
+	start int
+	prio  int
+	num   string
+}
+
+func findTokenCandidate(re *regexp.Regexp, s, kind string, prio int) (tokenCandidate, bool) {
+	loc := re.FindStringSubmatchIndex(s)
+	if len(loc) < 4 || loc[2] < 0 {
+		return tokenCandidate{}, false
+	}
+	num := ""
+	if len(loc) >= 6 && loc[4] >= 0 {
+		num = s[loc[4]:loc[5]]
+	}
+	return tokenCandidate{kind: kind, start: loc[2], prio: prio, num: num}, true
+}
+
+func isUnicodeWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+func hasUnicodeWordBoundaries(s string, start, end int) bool {
+	if start > 0 {
+		r, _ := utf8.DecodeLastRuneInString(s[:start])
+		if isUnicodeWordRune(r) {
+			return false
+		}
+	}
+	if end < len(s) {
+		r, _ := utf8.DecodeRuneInString(s[end:])
+		if isUnicodeWordRune(r) {
+			return false
+		}
+	}
+	return true
+}
+
 func matchFilenameToIssue(filename string, byTypeAndNum, byNum map[string]string) string {
-	if m := reSpecial.FindStringSubmatch(filename); len(m) >= 1 {
-		num := m[1]
-		if num == "" {
-			num = "1"
-		}
-		if id, ok := byTypeAndNum["special|hs"+normalizeIssueNumber(num)]; ok {
-			return id
-		}
-		if id, ok := byTypeAndNum["special|"+normalizeIssueNumber(num)]; ok {
-			return id
-		}
+	candidates := make([]tokenCandidate, 0, 4)
+	if c, ok := findTokenCandidate(reSpecial, filename, "special", 0); ok {
+		candidates = append(candidates, c)
+	}
+	if c, ok := findTokenCandidate(reOmnibus, filename, "omnibus", 1); ok {
+		candidates = append(candidates, c)
+	}
+	if c, ok := findTokenCandidate(reTomeNum, filename, "volume", 2); ok {
+		candidates = append(candidates, c)
+	}
+	if c, ok := findTokenCandidate(reHashNum, filename, "volume", 2); ok {
+		candidates = append(candidates, c)
 	}
 
-	if m := reOmnibus.FindStringSubmatch(filename); len(m) >= 1 {
-		num := m[1]
-		if id, ok := byTypeAndNum["omnibus|int"+normalizeIssueNumber(num)]; ok {
-			return id
+	// Evaluate earlier explicit markers first so a leading "T32" / "Vol. 12" is never overridden
+	// by words like "Intégrale" or "Hors-Série" appearing later in the album title, while
+	// "Intégrale T01" / "Hors-Série T01" still start earlier and match as omnibus/special.
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].start != candidates[j].start {
+			return candidates[i].start < candidates[j].start
 		}
-		if id, ok := byTypeAndNum["omnibus|"+normalizeIssueNumber(num)]; ok {
-			return id
-		}
-		if id, ok := byTypeAndNum["omnibus|int"]; ok {
-			return id
-		}
-	}
+		return candidates[i].prio < candidates[j].prio
+	})
 
-	if m := reTomeNum.FindStringSubmatch(filename); len(m) >= 2 {
-		if id, ok := byNum[normalizeIssueNumber(m[1])]; ok {
-			return id
+	for _, c := range candidates {
+		switch c.kind {
+		case "special":
+			if c.num == "" {
+				if id, ok := byTypeAndNum["special|hs"]; ok {
+					return id
+				}
+				if id, ok := byTypeAndNum["special|hs1"]; ok {
+					return id
+				}
+				if id, ok := byTypeAndNum["special|1"]; ok {
+					return id
+				}
+			} else {
+				norm := normalizeIssueNumber(c.num)
+				if id, ok := byTypeAndNum["special|hs"+norm]; ok {
+					return id
+				}
+				if id, ok := byTypeAndNum["special|"+norm]; ok {
+					return id
+				}
+			}
+		case "omnibus":
+			if c.num != "" {
+				norm := normalizeIssueNumber(c.num)
+				if id, ok := byTypeAndNum["omnibus|int"+norm]; ok {
+					return id
+				}
+				if id, ok := byTypeAndNum["omnibus|"+norm]; ok {
+					return id
+				}
+			}
+			if id, ok := byTypeAndNum["omnibus|int"]; ok {
+				return id
+			}
+		case "volume":
+			norm := normalizeIssueNumber(c.num)
+			if id, ok := byNum[norm]; ok {
+				return id
+			}
+			// Handle dot-separated scene release year like "T06.2020" -> "6".
+			if dot := strings.IndexByte(norm, '.'); dot > 0 {
+				frac := norm[dot+1:]
+				if len(frac) == 4 && (strings.HasPrefix(frac, "19") || strings.HasPrefix(frac, "20")) {
+					if id, ok := byNum[norm[:dot]]; ok {
+						return id
+					}
+				}
+			}
 		}
 	}
 
 	// Strip parenthesized/bracketed years like "(1994)" before extracting bare issue numbers
 	// so "Aldebaran 001 (1994)" matches "1" rather than "1994".
 	withoutYears := reBracketYr.ReplaceAllString(filename, " ")
-	if matches := reBareNum.FindAllStringSubmatch(withoutYears, -1); len(matches) > 0 {
-		for i := len(matches) - 1; i >= 0; i-- {
-			if id, ok := byNum[normalizeIssueNumber(matches[i][1])]; ok {
+	if locs := reBareNum.FindAllStringSubmatchIndex(withoutYears, -1); len(locs) > 0 {
+		for i := len(locs) - 1; i >= 0; i-- {
+			loc := locs[i]
+			if !hasUnicodeWordBoundaries(withoutYears, loc[0], loc[1]) {
+				continue
+			}
+			if id, ok := byNum[normalizeIssueNumber(withoutYears[loc[2]:loc[3]])]; ok {
 				return id
 			}
 		}
