@@ -2,6 +2,7 @@ package automation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -134,23 +135,47 @@ type seriesCandidateRow struct {
 	normClean string
 }
 
+func appendSeriesCandidates(out []seriesCandidateRow, id, title, aliasesRaw string) []seriesCandidateRow {
+	add := func(label string) {
+		normRaw := normalizeForMatch(label)
+		normClean := normalizeForMatch(indexer.NormalizeSearchTitle(label))
+		if normRaw == "" && normClean == "" {
+			return
+		}
+		out = append(out, seriesCandidateRow{
+			id:        id,
+			title:     label,
+			normRaw:   normRaw,
+			normClean: normClean,
+		})
+	}
+	add(title)
+	if trimmed := strings.TrimSpace(aliasesRaw); trimmed != "" && trimmed != "[]" {
+		var aliases []string
+		if err := json.Unmarshal([]byte(trimmed), &aliases); err == nil {
+			for _, a := range aliases {
+				add(a)
+			}
+		}
+	}
+	return out
+}
+
 func (s *Service) loadAllSeriesForMatch(ctx context.Context) []seriesCandidateRow {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, title FROM series")
+	rows, err := s.db.QueryContext(ctx, "SELECT id, title, COALESCE(search_aliases, '[]') FROM series")
 	if err != nil {
 		return nil
 	}
 	var out []seriesCandidateRow
 	for rows.Next() {
-		var sr seriesCandidateRow
-		if err := rows.Scan(&sr.id, &sr.title); err == nil {
-			sr.normRaw = normalizeForMatch(sr.title)
-			sr.normClean = normalizeForMatch(indexer.NormalizeSearchTitle(sr.title))
-			out = append(out, sr)
+		var id, title, aliasesRaw string
+		if err := rows.Scan(&id, &title, &aliasesRaw); err == nil {
+			out = appendSeriesCandidates(out, id, title, aliasesRaw)
 		}
 	}
 	_ = rows.Close()
 
-	// Longest normalized series title first so more specific series win over prefixes.
+	// Longest normalized series title/alias first so more specific names win over prefixes.
 	sort.SliceStable(out, func(i, j int) bool {
 		return len(out[i].normClean) > len(out[j].normClean)
 	})

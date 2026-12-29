@@ -3,12 +3,14 @@ package library
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/foux/guttarr/internal/files"
 	"github.com/foux/guttarr/internal/metadata"
@@ -111,6 +113,7 @@ type Series struct {
 	MonitorPolicyInherited     bool         `json:"monitor_policy_inherited"`
 	HaveCount                  int          `json:"have_count"`
 	TotalCount                 int          `json:"total_count"`
+	SearchAliases              []string     `json:"search_aliases"`
 	ExternalIDs                []ExternalID `json:"external_ids"`
 	CreatedAt                  time.Time    `json:"created_at"`
 	UpdatedAt                  time.Time    `json:"updated_at"`
@@ -325,6 +328,7 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 		       s.synopsis, s.cover_url, s.language_iso, COALESCE(mp.default_language_iso, ''),
 		       s.genres, s.tags, s.age_rating, s.series_group, s.community_rating,
 		       s.monitored, s.monitor_policy, s.monitor_specials, s.monitor_omnibuses,
+		       COALESCE(s.search_aliases, '[]'),
 		       rf.default_monitor_policy, rf.default_monitor_specials, rf.default_monitor_omnibuses,
 		       s.created_at, s.updated_at,
 		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id AND i.status = 'downloaded') AS have_count,
@@ -360,7 +364,7 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 	for rows.Next() {
 		var sr Series
 		var mon int
-		var sPolicy, rfPolicy string
+		var sPolicy, rfPolicy, aliasesRaw string
 		var sSpec, sOmni sql.NullInt64
 		var rfSpec, rfOmni int
 		if err := rows.Scan(
@@ -370,12 +374,13 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 			&sr.LanguageISO, &sr.ProviderDefaultLanguageISO,
 			&sr.Genres, &sr.Tags, &sr.AgeRating, &sr.SeriesGroup, &sr.CommunityRating,
 			&mon,
-			&sPolicy, &sSpec, &sOmni, &rfPolicy, &rfSpec, &rfOmni,
+			&sPolicy, &sSpec, &sOmni, &aliasesRaw, &rfPolicy, &rfSpec, &rfOmni,
 			&sr.CreatedAt, &sr.UpdatedAt,
 			&sr.HaveCount, &sr.TotalCount,
 		); err != nil {
 			return nil, err
 		}
+		sr.SearchAliases = parseSearchAliases(aliasesRaw)
 		sr.Monitored = mon == 1
 		sr.ProviderDefaultLanguageISO = resolveProviderDefaultLanguage(sr.PrimaryMetadataProvider, sr.ProviderDefaultLanguageISO)
 		sr.EffectiveLanguageISO = resolveEffectiveLanguage(sr.LanguageISO, sr.ProviderDefaultLanguageISO)
@@ -404,7 +409,7 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, error) {
 	var detail SeriesDetail
 	var mon int
-	var sPolicy, rfPolicy string
+	var sPolicy, rfPolicy, aliasesRaw string
 	var sSpec, sOmni sql.NullInt64
 	var rfSpec, rfOmni int
 	err := s.db.QueryRowContext(ctx, `
@@ -413,6 +418,7 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 		       s.synopsis, s.cover_url, s.language_iso, COALESCE(mp.default_language_iso, ''),
 		       s.genres, s.tags, s.age_rating, s.series_group, s.community_rating,
 		       s.monitored, s.monitor_policy, s.monitor_specials, s.monitor_omnibuses,
+		       COALESCE(s.search_aliases, '[]'),
 		       rf.default_monitor_policy, rf.default_monitor_specials, rf.default_monitor_omnibuses,
 		       s.created_at, s.updated_at
 		FROM series s
@@ -426,7 +432,7 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 		&detail.LanguageISO, &detail.ProviderDefaultLanguageISO,
 		&detail.Genres, &detail.Tags, &detail.AgeRating, &detail.SeriesGroup, &detail.CommunityRating,
 		&mon,
-		&sPolicy, &sSpec, &sOmni, &rfPolicy, &rfSpec, &rfOmni,
+		&sPolicy, &sSpec, &sOmni, &aliasesRaw, &rfPolicy, &rfSpec, &rfOmni,
 		&detail.CreatedAt, &detail.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -435,6 +441,7 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 	if err != nil {
 		return nil, fmt.Errorf("get series: %w", err)
 	}
+	detail.SearchAliases = parseSearchAliases(aliasesRaw)
 	detail.Monitored = mon == 1
 	detail.ProviderDefaultLanguageISO = resolveProviderDefaultLanguage(detail.PrimaryMetadataProvider, detail.ProviderDefaultLanguageISO)
 	detail.EffectiveLanguageISO = resolveEffectiveLanguage(detail.LanguageISO, detail.ProviderDefaultLanguageISO)
@@ -1246,6 +1253,64 @@ func (s *Service) loadExternalIDs(ctx context.Context, seriesID string) ([]Exter
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+const (
+	maxSeriesSearchAliases  = 10
+	maxSeriesSearchAliasLen = 120
+)
+
+func parseSearchAliases(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" {
+		return []string{}
+	}
+	var parsed []string
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return []string{}
+	}
+	out := make([]string, 0, len(parsed))
+	for _, a := range parsed {
+		if s := strings.TrimSpace(a); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func normalizeSearchAliases(raw []string) ([]string, error) {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		cleaned := strings.Join(strings.Fields(strings.TrimSpace(item)), " ")
+		if cleaned == "" {
+			continue
+		}
+		if utf8.RuneCountInString(cleaned) > maxSeriesSearchAliasLen {
+			return nil, fmt.Errorf("%w: search alias must be at most %d characters", ErrValidation, maxSeriesSearchAliasLen)
+		}
+		key := strings.ToLower(cleaned)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, cleaned)
+		if len(out) > maxSeriesSearchAliases {
+			return nil, fmt.Errorf("%w: at most %d search aliases are allowed per series", ErrValidation, maxSeriesSearchAliases)
+		}
+	}
+	return out, nil
+}
+
+func marshalSearchAliases(aliases []string) string {
+	if len(aliases) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(aliases)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
 }
 
 func computeSortTitle(title string) string {

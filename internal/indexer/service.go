@@ -383,11 +383,11 @@ type manualIndexerRow struct {
 // SearchSmart executes either an explicit manual query or up to 3 parallel normalized queries
 // (by issue number, by album title, and series-wide for packs), deduplicates results, and ranks matches.
 func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchResult, error) {
-	var seriesTitle, issueTitle string
+	var seriesTitle, aliasesRaw, issueTitle string
 	targetNum := strings.TrimSpace(opts.IssueNumber)
 
 	if strings.TrimSpace(opts.SeriesID) != "" {
-		_ = s.db.QueryRowContext(ctx, "SELECT title FROM series WHERE id = ?", opts.SeriesID).Scan(&seriesTitle)
+		_ = s.db.QueryRowContext(ctx, "SELECT title, COALESCE(search_aliases, '[]') FROM series WHERE id = ?", opts.SeriesID).Scan(&seriesTitle, &aliasesRaw)
 	}
 	if strings.TrimSpace(opts.IssueID) != "" {
 		var dbNum, dbTitle, dbSeriesID string
@@ -399,14 +399,19 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 			}
 			issueTitle = dbTitle
 			if seriesTitle == "" && dbSeriesID != "" {
-				_ = s.db.QueryRowContext(ctx, "SELECT title FROM series WHERE id = ?", dbSeriesID).Scan(&seriesTitle)
+				_ = s.db.QueryRowContext(ctx, "SELECT title, COALESCE(search_aliases, '[]') FROM series WHERE id = ?", dbSeriesID).Scan(&seriesTitle, &aliasesRaw)
 			}
 		}
 	}
 
+	var seriesAliases []string
+	if trimmed := strings.TrimSpace(aliasesRaw); trimmed != "" && trimmed != "[]" {
+		_ = json.Unmarshal([]byte(trimmed), &seriesAliases)
+	}
+
 	var queries []SearchQuery
 	if opts.Smart && seriesTitle != "" {
-		queries = BuildSearchQueries(seriesTitle, targetNum, issueTitle)
+		queries = BuildSearchQueries(seriesTitle, targetNum, issueTitle, seriesAliases...)
 	} else {
 		q := strings.TrimSpace(opts.Query)
 		if q != "" {

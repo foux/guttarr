@@ -192,6 +192,7 @@ export interface Series {
   monitor_policy_inherited: boolean;
   have_count: number;
   total_count: number;
+  search_aliases?: string[];
   external_ids: ExternalID[];
   created_at: string;
   updated_at: string;
@@ -660,6 +661,7 @@ export const api = {
       monitor_omnibuses?: boolean;
       apply_to_existing?: boolean;
       language_iso?: string;
+      search_aliases?: string[];
     },
   ) =>
     request<SeriesDetail>(`/api/v1/series/${encodeURIComponent(id)}`, {

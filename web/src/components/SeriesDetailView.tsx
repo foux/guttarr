@@ -57,6 +57,9 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     mode: 'single' | 'bulk';
     issues: Issue[];
   } | null>(null);
+  const [addingAlias, setAddingAlias] = useState(false);
+  const [aliasDraft, setAliasDraft] = useState('');
+  const [savingAliases, setSavingAliases] = useState(false);
 
   const loadSeries = useCallback(async (silent = false) => {
     if (!silent) {
@@ -241,6 +244,59 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     } finally {
       setBusy(false);
     }
+  }
+
+  async function saveSearchAliases(nextAliases: string[], feedback: string) {
+    if (!detail) return;
+    setSavingAliases(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const updated = await api.updateSeriesMonitoring(detail.id, { search_aliases: nextAliases });
+      setDetail(updated);
+      setMessage(feedback);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update search aliases');
+    } finally {
+      setSavingAliases(false);
+    }
+  }
+
+  async function handleAddAliases(e: FormEvent) {
+    e.preventDefault();
+    if (!detail) return;
+    const current = detail.search_aliases ?? [];
+    const parts = aliasDraft
+      .split(',')
+      .map((s) => s.trim().replace(/\s+/g, ' '))
+      .filter(Boolean);
+    if (parts.length === 0) return;
+
+    const existingLower = new Set(current.map((a) => a.toLowerCase()));
+    const toAdd: string[] = [];
+    for (const p of parts) {
+      if (existingLower.has(p.toLowerCase())) continue;
+      if (current.length + toAdd.length >= 10) {
+        setError('At most 10 search aliases are allowed per series.');
+        return;
+      }
+      existingLower.add(p.toLowerCase());
+      toAdd.push(p);
+    }
+    if (toAdd.length === 0) {
+      setError('Alias already exists.');
+      return;
+    }
+    const next = [...current, ...toAdd];
+    setAliasDraft('');
+    setAddingAlias(false);
+    await saveSearchAliases(next, `Added ${toAdd.length} search alias(es).`);
+  }
+
+  async function handleRemoveAlias(aliasToRemove: string) {
+    if (!detail) return;
+    const next = (detail.search_aliases ?? []).filter((a) => a !== aliasToRemove);
+    await saveSearchAliases(next, `Removed search alias "${aliasToRemove}".`);
   }
 
   async function handleRefresh() {
@@ -881,6 +937,94 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
               </span>
             </div>
           </div>
+
+          {/* Per-series Custom Search Aliases (#23) */}
+          {(isAdmin || (detail.search_aliases && detail.search_aliases.length > 0)) && (() => {
+            const aliases = detail.search_aliases ?? [];
+            return (
+              <div className="space-y-2 border-t border-zinc-800 pt-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-zinc-400">
+                    Search Aliases{' '}
+                    {isAdmin && (
+                      <span className="font-mono font-normal text-zinc-500">
+                        ({aliases.length} / 10)
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[11px] text-zinc-500">
+                    Used in Smart Search, RSS Sync &amp; Auto/Manual Import matching
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {aliases.length === 0 && !addingAlias && (
+                    <span className="text-[11px] text-zinc-500">No custom aliases yet.</span>
+                  )}
+                  {aliases.map((alias) => (
+                    <span
+                      key={alias}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-0.5 text-[11px] font-medium text-amber-200"
+                    >
+                      <span>{alias}</span>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          disabled={savingAliases}
+                          aria-label={`Remove alias ${alias}`}
+                          onClick={() => void handleRemoveAlias(alias)}
+                          className="cursor-pointer rounded-full px-0.5 text-amber-400 hover:bg-amber-500/25 hover:text-white disabled:opacity-50"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                  {isAdmin && !addingAlias && aliases.length < 10 && (
+                    <button
+                      type="button"
+                      disabled={savingAliases}
+                      onClick={() => setAddingAlias(true)}
+                      className="cursor-pointer rounded-full border border-dashed border-zinc-700 px-2.5 py-0.5 text-[11px] text-zinc-400 hover:border-amber-500/60 hover:text-amber-300 disabled:opacity-50"
+                    >
+                      + Add alias
+                    </button>
+                  )}
+                </div>
+
+                {isAdmin && addingAlias && (
+                  <form onSubmit={handleAddAliases} className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      aria-label="Add search alias"
+                      autoFocus
+                      value={aliasDraft}
+                      onChange={(e) => setAliasDraft(e.target.value)}
+                      placeholder="e.g. Shingeki no Kyojin, Attack on Titan (comma-separated)"
+                      className="min-w-[200px] max-w-sm flex-1 rounded-lg border border-amber-500/40 bg-zinc-950 px-2.5 py-1 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingAliases || !aliasDraft.trim()}
+                      className="cursor-pointer rounded-lg bg-amber-500 px-3 py-1 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+                    >
+                      Add
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddingAlias(false);
+                        setAliasDraft('');
+                      }}
+                      className="cursor-pointer rounded-lg border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+                    >
+                      Cancel
+                    </button>
+                  </form>
+                )}
+              </div>
+            );
+          })()}
 
           {message && <p className="text-xs font-medium text-emerald-400">{message}</p>}
           {error && (

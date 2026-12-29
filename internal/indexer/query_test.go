@@ -186,3 +186,71 @@ func TestSearchSmartMultiQueryDeduplicationAndRanking(t *testing.T) {
 	assert.Equal(t, "", res.Releases[3].MatchKind)
 	assert.False(t, res.Releases[3].MatchesTarget)
 }
+
+func TestBuildSearchQueriesWithAliasesAndSmartSearch(t *testing.T) {
+	qs := indexer.BuildSearchQueries("L'Attaque des Titans", "34", "Tome 34", "Shingeki no Kyojin", "Attack on Titan", "shingeki no kyojin")
+	got := make([]string, len(qs))
+	for i, q := range qs {
+		got[i] = q.Query
+	}
+	assert.Equal(t, []string{
+		"Attaque des Titans 34",
+		"Attaque des Titans",
+		"Shingeki no Kyojin 34",
+		"Shingeki no Kyojin",
+		"Attack on Titan 34",
+		"Attack on Titan",
+	}, got)
+
+	// Integration test: SearchSmart loads search_aliases from SQLite and executes them in parallel.
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "alias_search.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, default_naming_template, created_at, updated_at)
+		VALUES ('rf-m', 'Mangas', ?, 'manga', 'bedetheque', '{Series Title} - T{Issue:00}.{Ext}', ?, ?)`, tmp, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, search_aliases, created_at, updated_at)
+		VALUES ('ser-aot', 'rf-m', 'Attaque des Titans', 'L''Attaque des Titans', 'attaque des titans', 'manga', 'bedetheque', 'ended', 'Pika', 2013, 1, '["Shingeki no Kyojin"]', ?, ?)`, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-34', 'ser-aot', '34', 34, 'volume', 'Tome 34', '2021-10-13', 1, 'wanted', ?, ?)`, now, now)
+	require.NoError(t, err)
+
+	prowlarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		var resp []map[string]any
+		if q == "Shingeki no Kyojin 34" {
+			resp = []map[string]any{
+				{
+					"guid": "snk-34", "title": "Shingeki.no.Kyojin.T34.FRENCH.CBZ",
+					"indexer": "YGG", "protocol": "torrent", "downloadUrl": "http://dl/snk34", "seeders": 15, "size": 95000,
+				},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer prowlarr.Close()
+
+	svc := indexer.NewService(db, prowlarr.Client())
+	_, err = svc.UpdateProwlarrConfig(ctx, true, prowlarr.URL, "api-key", "7030")
+	require.NoError(t, err)
+
+	res, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID:    "ser-aot",
+		IssueID:     "iss-34",
+		IssueNumber: "34",
+		Smart:       true,
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Releases, 1)
+	assert.Equal(t, "snk-34", res.Releases[0].GUID)
+	assert.Equal(t, "Shingeki no Kyojin 34", res.Releases[0].MatchedQuery)
+	assert.True(t, res.Releases[0].MatchesTarget)
+}

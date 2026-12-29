@@ -29,6 +29,7 @@ type UpdateSeriesMonitoringInput struct {
 	MonitorOmnibuses *bool
 	ApplyToExisting  bool
 	LanguageISO      *string
+	SearchAliases    *[]string
 }
 
 func resolvePolicyInput(
@@ -199,21 +200,31 @@ func (s *Service) UpdateSeriesMonitoring(ctx context.Context, id string, in Upda
 	var rfPolicy string
 	var rfSpec, rfOmni int
 	var curMon int
-	var curPolicy, curLang string
+	var curPolicy, curLang, curAliasesRaw string
 	var curSpec, curOmni sql.NullInt64
 
 	err := s.db.QueryRowContext(ctx, `
 		SELECT s.monitored, s.monitor_policy, s.monitor_specials, s.monitor_omnibuses, s.language_iso,
+		       COALESCE(s.search_aliases, '[]'),
 		       rf.default_monitor_policy, rf.default_monitor_specials, rf.default_monitor_omnibuses
 		FROM series s
 		JOIN root_folders rf ON rf.id = s.root_folder_id
 		WHERE s.id = ?`, id,
-	).Scan(&curMon, &curPolicy, &curSpec, &curOmni, &curLang, &rfPolicy, &rfSpec, &rfOmni)
+	).Scan(&curMon, &curPolicy, &curSpec, &curOmni, &curLang, &curAliasesRaw, &rfPolicy, &rfSpec, &rfOmni)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("load series monitoring state: %w", err)
+	}
+
+	nextAliasesRaw := curAliasesRaw
+	if in.SearchAliases != nil {
+		normAliases, aliasErr := normalizeSearchAliases(*in.SearchAliases)
+		if aliasErr != nil {
+			return nil, aliasErr
+		}
+		nextAliasesRaw = marshalSearchAliases(normAliases)
 	}
 
 	nextLang := curLang
@@ -279,9 +290,9 @@ func (s *Service) UpdateSeriesMonitoring(ctx context.Context, id string, in Upda
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE series
-		SET monitored = ?, monitor_policy = ?, monitor_specials = ?, monitor_omnibuses = ?, language_iso = ?, updated_at = ?
+		SET monitored = ?, monitor_policy = ?, monitor_specials = ?, monitor_omnibuses = ?, language_iso = ?, search_aliases = ?, updated_at = ?
 		WHERE id = ?`,
-		boolToInt(nextMon), nextPolicy, nextSpec, nextOmni, nextLang, now, id,
+		boolToInt(nextMon), nextPolicy, nextSpec, nextOmni, nextLang, nextAliasesRaw, now, id,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update series monitoring: %w", err)

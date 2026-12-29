@@ -42,8 +42,9 @@ type PatchSeriesInput struct {
 		MonitorPolicy    string  `json:"monitor_policy,omitempty"`
 		MonitorSpecials  *bool   `json:"monitor_specials,omitempty"`
 		MonitorOmnibuses *bool   `json:"monitor_omnibuses,omitempty"`
-		ApplyToExisting  bool    `json:"apply_to_existing,omitempty"`
-		LanguageISO      *string `json:"language_iso,omitempty"`
+		ApplyToExisting  bool      `json:"apply_to_existing,omitempty"`
+		LanguageISO      *string   `json:"language_iso,omitempty"`
+		SearchAliases    *[]string `json:"search_aliases,omitempty"`
 	}
 }
 
@@ -169,6 +170,7 @@ func (s *Server) registerLibraryRoutes() {
 			MonitorOmnibuses: in.Body.MonitorOmnibuses,
 			ApplyToExisting:  in.Body.ApplyToExisting,
 			LanguageISO:      in.Body.LanguageISO,
+			SearchAliases:    in.Body.SearchAliases,
 		})
 		if errors.Is(err, library.ErrNotFound) {
 			return nil, huma.Error404NotFound("series not found")

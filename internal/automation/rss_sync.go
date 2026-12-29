@@ -180,10 +180,12 @@ func (s *Service) loadRSSMatchingContext(ctx context.Context) (
 	grabbedGUIDs = make(map[string]bool)
 	grabbedTitles = make(map[string]bool)
 
-	// 1. Load all series with effective language (explicit series override or metadata provider default).
+	// 1. Load all series with effective language (explicit series override or metadata provider default)
+	// and configured custom search aliases.
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT s.id, s.title, s.monitored,
-		       COALESCE(NULLIF(s.language_iso, ''), mp.default_language_iso, '')
+		       COALESCE(NULLIF(s.language_iso, ''), mp.default_language_iso, ''),
+		       COALESCE(s.search_aliases, '[]')
 		FROM series s
 		LEFT JOIN metadata_providers mp ON mp.id = s.primary_metadata_provider`)
 	if err != nil {
@@ -192,17 +194,12 @@ func (s *Service) loadRSSMatchingContext(ctx context.Context) (
 	for rows.Next() {
 		var sm rssSeriesMeta
 		var mon int
-		var lang string
-		if scanErr := rows.Scan(&sm.id, &sm.title, &mon, &lang); scanErr == nil {
+		var lang, aliasesRaw string
+		if scanErr := rows.Scan(&sm.id, &sm.title, &mon, &lang, &aliasesRaw); scanErr == nil {
 			sm.monitored = mon == 1
 			sm.effectiveLang = strings.ToUpper(strings.TrimSpace(lang))
 			seriesByID[sm.id] = sm
-			seriesCandidates = append(seriesCandidates, seriesCandidateRow{
-				id:        sm.id,
-				title:     sm.title,
-				normRaw:   normalizeForMatch(sm.title),
-				normClean: normalizeForMatch(indexer.NormalizeSearchTitle(sm.title)),
-			})
+			seriesCandidates = appendSeriesCandidates(seriesCandidates, sm.id, sm.title, aliasesRaw)
 		}
 	}
 	_ = rows.Close()
