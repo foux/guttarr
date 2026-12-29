@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.0](https://github.com/foux/guttarr/compare/v0.2.0...v0.3.0) (2026-12-29)
+
+
+### Features
+
+* **docker:** support PUID, PGID, and UMASK runtime configuration ([#62](https://github.com/foux/guttarr/issues/62)) ([f8f5360](https://github.com/foux/guttarr/commit/f8f53602d73ec81397611a0369ad80b36a7a0aeb))
+* **library:** add per-series custom display, naming, and ComicInfo title override ([#75](https://github.com/foux/guttarr/issues/75)) ([9805647](https://github.com/foux/guttarr/commit/98056477aeabb3f826fc29602869a58c64088d5b))
+* **library:** allow deleting series and issue files from disk ([#72](https://github.com/foux/guttarr/issues/72)) ([bbfa0c9](https://github.com/foux/guttarr/commit/bbfa0c956089b42b8b9fca683c02859ac097c421))
+* **search:** add per-series custom search aliases ([#73](https://github.com/foux/guttarr/issues/73)) ([38effa8](https://github.com/foux/guttarr/commit/38effa88e57a789274e541fbcbbadac0b90a95a4))
+
+
+### Bug Fixes
+
+* **downloader:** include SABnzbd and NZBGet history in queue and trigger fast Usenet auto-import ([#65](https://github.com/foux/guttarr/issues/65)) ([fb939e9](https://github.com/foux/guttarr/commit/fb939e902d48c2609b9b90f8ad679ec55b77c239))
+* **library:** apply series_folder_template when adding a new series ([#71](https://github.com/foux/guttarr/issues/71)) ([89588fe](https://github.com/foux/guttarr/commit/89588fe24e2da0aa10b2e24973da5db31fcb447b))
+* **library:** preserve assigned file slots on scan and use Unicode-safe matching ([#68](https://github.com/foux/guttarr/issues/68)) ([f6ad7c8](https://github.com/foux/guttarr/commit/f6ad7c875b78a7b9b7e925819922cc9d66eb18f1))
+* **metadata:** normalize Bedetheque author names for ComicInfo.xml ([#77](https://github.com/foux/guttarr/issues/77)) ([7c8b9bd](https://github.com/foux/guttarr/commit/7c8b9bd3d3a1e81be6a0aba26271c794697b791a))
+
 ## [0.2.0](https://github.com/foux/guttarr/compare/v0.1.0...v0.2.0) (2026-12-29)
 
 
