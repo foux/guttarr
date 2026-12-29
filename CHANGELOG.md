@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.2.0](https://github.com/foux/guttarr/compare/v0.1.0...v0.2.0) (2026-12-29)
+
+
+### Features
+
+* **automation:** Sonarr/Radarr-style RSS Sync with per-series language filter, pack policies, and dry-run preview ([#45](https://github.com/foux/guttarr/issues/45)) ([3fb3b4c](https://github.com/foux/guttarr/commit/3fb3b4ce41f0e19c62898f5e66ce11accdf9ba9a))
+* **import:** add Manual Import from arbitrary local folder via FolderBrowserModal ([#49](https://github.com/foux/guttarr/issues/49)) ([5720f6a](https://github.com/foux/guttarr/commit/5720f6a08be44e521e3bd2f19a72f9c3cd3cd654))
+* **notify:** rich Notifiarr-style Discord embeds, cover uploads, and channel editing ([#51](https://github.com/foux/guttarr/issues/51)) ([3c29f92](https://github.com/foux/guttarr/commit/3c29f928395c439f89c73f5db64972ef5f2de9e2))
+* **security:** encrypt SQLite secrets at rest, run Docker non-root, and add CI scans ([#59](https://github.com/foux/guttarr/issues/59)) ([1a1644a](https://github.com/foux/guttarr/commit/1a1644a7d7ef2804d9f884177bfe4fab7961e237))
+
+
+### Bug Fixes
+
+* **automation:** reconcile stale downloading issue status on import, queue removal, and unmonitor ([#48](https://github.com/foux/guttarr/issues/48)) ([f62ba9e](https://github.com/foux/guttarr/commit/f62ba9e1c42d8e2155dcc77c6c2e369cc8ec58cc))
+* **deps:** update module github.com/nwaples/rardecode/v2 to v2.4.7 ([#61](https://github.com/foux/guttarr/issues/61)) ([86dc191](https://github.com/foux/guttarr/commit/86dc191e2a2b7c7f0ab11df5606dae626cfbd8a3))
+* **security:** enforce browse-root confinement, symlink checks, safe naming templates, and archive quotas ([#57](https://github.com/foux/guttarr/issues/57)) ([bb9cd37](https://github.com/foux/guttarr/commit/bb9cd3711eb98bacfe629c9bd05e01417b6fdc63))
+* **security:** harden HTTP headers, CSRF, OpenAPI exposure, and outbound HTTP limits ([#58](https://github.com/foux/guttarr/issues/58)) ([7bf79ac](https://github.com/foux/guttarr/commit/7bf79ac1c208e8555d470d5cc82b86157f789efa))
+* **security:** harden OIDC linking, single-role admin auth, login rate limiting, and secret redaction ([#56](https://github.com/foux/guttarr/issues/56)) ([6b3d8c7](https://github.com/foux/guttarr/commit/6b3d8c701b8ae2e78045996975a6b43363066a90))
+
 ## 0.1.0 (2026-12-28)
 
 
