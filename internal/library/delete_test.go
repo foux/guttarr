@@ -237,3 +237,97 @@ func TestDeleteIssueFilesDeletesOnDiskAndResetsStatus(t *testing.T) {
 	_, statErr = os.Stat(outsideFile)
 	assert.NoError(t, statErr, "outside file must never be deleted")
 }
+
+func TestDeleteSeriesRejectsOverlappingRootFolderOrNestedSeries(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "del-overlap.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	parentDir := t.TempDir()
+	nestedRoot := filepath.Join(parentDir, "SeriesA")
+	nestedSeriesDir := filepath.Join(nestedRoot, "SeriesB")
+	require.NoError(t, os.MkdirAll(nestedSeriesDir, 0o755))
+	nestedFile := filepath.Join(nestedSeriesDir, "B - T01.cbz")
+	require.NoError(t, os.WriteFile(nestedFile, []byte("nested-b"), 0o644))
+
+	rfSvc := rootfolder.NewService(db)
+	rfParent, err := rfSvc.Create(ctx, rootfolder.CreateInput{Name: "Parent", Path: parentDir, MediaType: "comic"})
+	require.NoError(t, err)
+	rfNested, err := rfSvc.Create(ctx, rootfolder.CreateInput{Name: "Nested", Path: nestedRoot, MediaType: "comic"})
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, status, monitored, start_year, publisher, primary_metadata_provider, created_at, updated_at)
+		VALUES
+			('ser-a', ?, 'SeriesA', 'Series A', 'series a', 'comic', 'continuing', 1, 2020, 'Marvel', 'comicvine', ?, ?),
+			('ser-b', ?, 'SeriesB', 'Series B', 'series b', 'comic', 'continuing', 1, 2021, 'Marvel', 'comicvine', ?, ?)`,
+		rfParent.ID, now, now, rfNested.ID, now, now)
+	require.NoError(t, err)
+
+	libSvc := library.NewService(db, metadata.NewManager(db, nil))
+	err = libSvc.DeleteSeries(ctx, "ser-a", true)
+	assert.ErrorIs(t, err, library.ErrValidation)
+
+	// Nested series directory and file must remain untouched.
+	_, statErr := os.Stat(nestedFile)
+	assert.NoError(t, statErr, "nested series file must not be deleted")
+}
+
+func TestDeleteIssueFilesPreservesDownloadingFilelessIssueAndGetSeriesExposesAllFiles(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "del-multi.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	rootDir := t.TempDir()
+	seriesDir := filepath.Join(rootDir, "Hulk (2014)")
+	require.NoError(t, os.MkdirAll(seriesDir, 0o755))
+	rf, err := rootfolder.NewService(db).Create(ctx, rootfolder.CreateInput{Name: "Comics", Path: rootDir, MediaType: "comic"})
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, status, monitored, start_year, publisher, primary_metadata_provider, created_at, updated_at)
+		VALUES ('ser-m', ?, 'Hulk (2014)', 'Hulk', 'hulk', 'comic', 'ended', 1, 2014, 'Marvel', 'comicvine', ?, ?)`,
+		rf.ID, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, title, issue_type, release_date, monitored, status, created_at, updated_at)
+		VALUES
+			('iss-multi', 'ser-m', '1', 1, 'Issue 1', 'volume', '2014-04-16', 1, 'downloaded', ?, ?),
+			('iss-dl', 'ser-m', '2', 2, 'Issue 2', 'volume', '2014-05-07', 1, 'downloading', ?, ?)`,
+		now, now, now, now)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(filepath.Join(seriesDir, "Hulk - T01.cbz"), []byte("12345"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(seriesDir, "Hulk - T01.pdf"), []byte("1234567"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(seriesDir, "Extras.cbz"), []byte("123"), 0o644))
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO book_files (id, series_id, issue_id, relative_path, format, size_bytes, created_at)
+		VALUES
+			('bf-cbz', 'ser-m', 'iss-multi', 'Hulk - T01.cbz', 'cbz', 5, ?),
+			('bf-pdf', 'ser-m', 'iss-multi', 'Hulk - T01.pdf', 'pdf', 7, ?),
+			('bf-unassigned', 'ser-m', NULL, 'Extras.cbz', 'cbz', 3, ?)`,
+		now, now, now)
+	require.NoError(t, err)
+
+	libSvc := library.NewService(db, metadata.NewManager(db, nil))
+
+	// GetSeries must expose all attached files on iss-multi and total tracked files/bytes including unassigned files.
+	detail, err := libSvc.GetSeries(ctx, "ser-m")
+	require.NoError(t, err)
+	assert.Equal(t, 3, detail.TrackedFileCount)
+	assert.Equal(t, int64(15), detail.TrackedFileBytes)
+	require.Len(t, detail.Issues[0].Files, 2)
+
+	// Batch deleting iss-dl (fileless, downloading) must skip it and keep status = 'downloading'.
+	bulkRes, err := libSvc.DeleteIssuesFiles(ctx, []string{"iss-dl"})
+	require.NoError(t, err)
+	assert.Equal(t, 0, bulkRes.Deleted)
+	assert.Equal(t, 1, bulkRes.Skipped)
+	var dlStatus string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT status FROM issues WHERE id = 'iss-dl'").Scan(&dlStatus))
+	assert.Equal(t, "downloading", dlStatus, "fileless downloading issue must not be reset to wanted")
+}

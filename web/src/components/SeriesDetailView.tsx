@@ -3,6 +3,7 @@ import {
   api,
   formatBytes,
   type BackgroundJob,
+  type BookFile,
   type BulkAction,
   type Issue,
   type MonitorPolicy,
@@ -362,39 +363,49 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     }
   }
 
+  const getIssueFiles = (iss: Issue): BookFile[] =>
+    iss.files && iss.files.length > 0 ? iss.files : iss.file ? [iss.file] : [];
+
   async function handleConfirmDeleteIssueFiles() {
     if (!detail || !deleteIssueModal || deleteIssueModal.issues.length === 0) return;
     setBusy(true);
     setError(null);
     setMessage(null);
     const { mode, issues: targets } = deleteIssueModal;
+    let nextMessage: string | null = null;
+    let nextError: string | null = null;
     try {
       if (mode === 'single') {
         const target = targets[0];
         await api.deleteIssueFile(target.id);
-        setMessage(
-          `Deleted file for #${target.number} — status reset to ${target.monitored ? 'Wanted' : 'Unmonitored'}.`,
-        );
+        nextMessage = `Deleted file(s) for #${target.number} — status reset to ${target.monitored ? 'Wanted' : 'Unmonitored'}.`;
       } else {
         const res = await api.bulkDeleteIssueFiles(targets.map((i) => i.id));
         if (res.errors && res.errors.length > 0) {
-          setError(`Deleted ${res.deleted} file(s), with ${res.errors.length} error(s): ${res.errors[0]}`);
+          nextError = `Deleted ${res.deleted} file(s), with ${res.errors.length} error(s): ${res.errors[0]}`;
         } else {
-          setMessage(`Deleted ${res.deleted} file(s) from disk${res.skipped > 0 ? `, ${res.skipped} skipped` : ''}.`);
+          nextMessage = `Deleted ${res.deleted} file(s) from disk${res.skipped > 0 ? `, ${res.skipped} skipped` : ''}.`;
         }
       }
-      setSelectedIssueIds((prev) => {
-        if (prev.size === 0) return prev;
-        const next = new Set(prev);
-        for (const t of targets) {
-          next.delete(t.id);
-        }
-        return next;
-      });
+      if (!nextError) {
+        setSelectedIssueIds((prev) => {
+          if (prev.size === 0) return prev;
+          const next = new Set(prev);
+          for (const t of targets) {
+            next.delete(t.id);
+          }
+          return next;
+        });
+      }
       setDeleteIssueModal(null);
       await loadSeries(true);
       if (bulkMode) {
         await loadBulkFileIndicators();
+      }
+      if (nextError) {
+        setError(nextError);
+      } else if (nextMessage) {
+        setMessage(nextMessage);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete issue file(s)');
@@ -1310,8 +1321,11 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
 
       {/* Confirm Remove Series Modal */}
       {showDeleteSeriesModal && (() => {
-        const trackedFiles = detail.issues.filter((i) => Boolean(i.file));
-        const totalBytes = trackedFiles.reduce((acc, i) => acc + (i.file?.size_bytes ?? 0), 0);
+        const fallbackFiles = detail.issues.flatMap((i) => getIssueFiles(i));
+        const trackedFileCount = detail.tracked_file_count ?? fallbackFiles.length;
+        const totalBytes =
+          detail.tracked_file_bytes ??
+          fallbackFiles.reduce((acc, f) => acc + (f.size_bytes ?? 0), 0);
         const targetPath = `${detail.root_folder_path}/${detail.folder_name}`;
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
@@ -1357,8 +1371,8 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                 </div>
                 <p className={`text-[11px] ${deleteSeriesFiles ? 'text-red-300' : 'text-zinc-400'}`}>
                   {deleteSeriesFiles
-                    ? `⚠️ ${trackedFiles.length} tracked file(s) (${formatBytes(totalBytes)}) and the series folder will be permanently deleted from disk.`
-                    : `${trackedFiles.length} tracked file(s) (${formatBytes(totalBytes)}) on disk will remain untouched unless checked.`}
+                    ? `⚠️ ${trackedFileCount} tracked file(s) (${formatBytes(totalBytes)}) and the series folder will be permanently deleted from disk.`
+                    : `${trackedFileCount} tracked file(s) (${formatBytes(totalBytes)}) on disk will remain untouched unless checked.`}
                 </p>
                 <p className="text-[11px] text-zinc-500">
                   Hardlink-safe: unlinking hardlinked files leaves seeded torrent copies untouched.
@@ -1398,8 +1412,10 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
 
       {/* Confirm Delete Issue File(s) Modal (Single or Bulk) */}
       {deleteIssueModal && (() => {
-        const targets = deleteIssueModal.issues.filter((i) => Boolean(i.file));
+        const targets = deleteIssueModal.issues.filter((i) => getIssueFiles(i).length > 0);
+        const allFiles = targets.flatMap((t) => getIssueFiles(t));
         const isBulk = targets.length > 1;
+        const multipleFiles = allFiles.length > 1;
         const monCount = targets.filter((i) => i.monitored).length;
         const unmonCount = targets.length - monCount;
         return (
@@ -1412,8 +1428,8 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
               <div className="flex items-start justify-between gap-3">
                 <h2 className="text-base font-semibold text-white">
                   {isBulk
-                    ? `Delete ${targets.length} Files from Disk?`
-                    : `Delete File for #${targets[0]?.number ?? ''}${targets[0]?.title ? ` — ${targets[0].title}` : ''}?`}
+                    ? `Delete ${allFiles.length} Files from Disk?`
+                    : `Delete ${multipleFiles ? `${allFiles.length} Files` : 'File'} for #${targets[0]?.number ?? ''}${targets[0]?.title ? ` — ${targets[0].title}` : ''}?`}
                 </h2>
                 <button
                   type="button"
@@ -1424,22 +1440,22 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                 </button>
               </div>
               <p className="text-xs text-zinc-400">
-                {isBulk
+                {multipleFiles
                   ? 'The following comic archives will be permanently deleted from the series folder:'
                   : 'This comic archive will be permanently deleted from the series folder:'}
               </p>
 
               <div className="max-h-48 space-y-1.5 overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-950 p-3">
-                {targets.map((t) => (
+                {allFiles.map((f) => (
                   <div
-                    key={t.id}
+                    key={f.id}
                     className="flex items-center justify-between gap-3 border-b border-zinc-900 pb-1.5 text-[11px] last:border-b-0 last:pb-0"
                   >
                     <span className="break-all font-mono text-zinc-200">
-                      {t.file?.relative_path}
+                      {f.relative_path}
                     </span>
                     <span className="shrink-0 font-mono text-zinc-500">
-                      {formatBytes(t.file?.size_bytes ?? 0)}
+                      {formatBytes(f.size_bytes ?? 0)}
                     </span>
                   </div>
                 ))}
@@ -1469,11 +1485,15 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                 </button>
                 <button
                   type="button"
-                  disabled={busy || targets.length === 0}
+                  disabled={busy || allFiles.length === 0}
                   onClick={() => void handleConfirmDeleteIssueFiles()}
                   className="cursor-pointer rounded-lg bg-red-600 px-4 py-2 font-semibold text-white hover:bg-red-500 disabled:opacity-50"
                 >
-                  {busy ? 'Deleting…' : isBulk ? `Delete ${targets.length} Files` : 'Delete File'}
+                  {busy
+                    ? 'Deleting…'
+                    : multipleFiles
+                      ? `Delete ${allFiles.length} Files`
+                      : 'Delete File'}
                 </button>
               </div>
             </div>

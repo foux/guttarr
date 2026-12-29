@@ -158,6 +158,7 @@ export interface Issue {
   status: 'wanted' | 'downloading' | 'downloaded' | 'unmonitored';
   enriched_at?: string;
   file?: BookFile;
+  files?: BookFile[];
 }
 
 export interface Series {
@@ -200,6 +201,8 @@ export interface SeriesDetail extends Series {
   root_folder_monitor_policy: MonitorPolicy;
   root_folder_monitor_specials: boolean;
   root_folder_monitor_omnibuses: boolean;
+  tracked_file_count?: number;
+  tracked_file_bytes?: number;
   issues: Issue[];
 }
 

@@ -237,4 +237,70 @@ describe('SeriesDetailView file and series deletion modals (#66)', () => {
       });
     });
   });
+
+  it('lists all attached files for multi-file issues, uses tracked_file_count, and preserves bulk errors across reload', async () => {
+    const base = makeSeriesDetail();
+    const multiDetail = {
+      ...base,
+      tracked_file_count: 4,
+      tracked_file_bytes: 200_000_000,
+      issues: [
+        {
+          ...base.issues[0],
+          files: [
+            base.issues[0].file!,
+            {
+              id: 'bf-1-pdf',
+              series_id: 'ser-hulk',
+              issue_id: 'iss-1',
+              relative_path: 'Hulk - T01 - Banner D.O.A. (2014).pdf',
+              format: 'pdf' as const,
+              size_bytes: 12_000_000,
+              page_count: 32,
+              is_hardlinked: false,
+              created_at: '2026-12-27T00:00:00Z',
+            },
+          ],
+        },
+        ...base.issues.slice(1),
+      ],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost');
+      const method = init?.method || 'GET';
+      if (url.pathname === '/api/v1/series/ser-hulk' && method === 'GET') {
+        return jsonResponse(multiDetail);
+      }
+      if (url.pathname === '/api/v1/issues/delete-files' && method === 'POST') {
+        return jsonResponse({ deleted: 1, skipped: 0, errors: ['iss-2: permission denied'] });
+      }
+      return jsonResponse({}, 200);
+    });
+
+    render(<SeriesDetailView seriesId="ser-hulk" isAdmin={true} onBack={vi.fn()} />);
+    expect(await screen.findByRole('heading', { name: 'Hulk' })).toBeInTheDocument();
+
+    // Remove Series modal shows tracked_file_count (4, including unassigned/multi-file rows).
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    const removeDialog = screen.getByRole('dialog');
+    expect(within(removeDialog).getByText(/4 tracked file\(s\)/i)).toBeInTheDocument();
+    fireEvent.click(within(removeDialog).getByRole('button', { name: 'Cancel' }));
+
+    // Single issue modal lists BOTH files for iss-1.
+    fireEvent.click(screen.getByRole('button', { name: 'Delete file for 1' }));
+    const issueDialog = screen.getByRole('dialog');
+    expect(within(issueDialog).getByText('Hulk - T01 - Banner D.O.A. (2014).cbz')).toBeInTheDocument();
+    expect(within(issueDialog).getByText('Hulk - T01 - Banner D.O.A. (2014).pdf')).toBeInTheDocument();
+    expect(within(issueDialog).getByRole('button', { name: 'Delete 2 Files' })).toBeInTheDocument();
+    fireEvent.click(within(issueDialog).getByRole('button', { name: 'Cancel' }));
+
+    // Bulk deletion error remains visible after loadSeries(true) reload.
+    fireEvent.click(screen.getByRole('button', { name: /Bulk Select/i }));
+    fireEvent.click(screen.getByLabelText('Select issue 2'));
+    fireEvent.click(screen.getByRole('button', { name: /Delete Files \(1\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete File' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/permission denied/i);
+  });
 });
