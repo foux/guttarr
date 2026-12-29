@@ -10,13 +10,21 @@ export function sanitizeFolderSegment(s: string): string {
 export function formatSeriesFolderPreview(
   template: string,
   info: { title: string; publisher?: string; start_year?: number },
+  options?: { preserveMissingTokens?: boolean },
 ): string {
   const tpl = template.trim() || DEFAULT_SERIES_FOLDER_TEMPLATE;
-  const yearStr = info.start_year && info.start_year > 0 ? String(info.start_year) : '';
+  const keepMissing = Boolean(options?.preserveMissingTokens);
+  const yearStr =
+    info.start_year && info.start_year > 0 ? String(info.start_year) : keepMissing ? '{Year}' : '';
+  const pubStr = info.publisher?.trim()
+    ? sanitizeFolderSegment(info.publisher)
+    : keepMissing
+      ? '{Publisher}'
+      : '';
   const rendered = tpl
     .replaceAll('{Series Title}', sanitizeFolderSegment(info.title))
     .replaceAll('{Year}', yearStr)
-    .replaceAll('{Publisher}', sanitizeFolderSegment(info.publisher || ''))
+    .replaceAll('{Publisher}', pubStr)
     .replace(/\(\s*\)|\[\s*\]/g, '')
     .replace(/\s{2,}/g, ' ')
     .replaceAll(' - - ', ' - ')

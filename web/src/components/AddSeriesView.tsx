@@ -56,11 +56,15 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
     if (selected && !folderNameCustomized) {
       const effectiveTitle = customTitle.trim() || selected.title;
       setFolderName(
-        formatSeriesFolderPreview(seriesFolderTemplate, {
-          title: effectiveTitle,
-          publisher: selected.publisher,
-          start_year: selected.start_year,
-        }),
+        formatSeriesFolderPreview(
+          seriesFolderTemplate,
+          {
+            title: effectiveTitle,
+            publisher: selected.publisher,
+            start_year: selected.start_year,
+          },
+          { preserveMissingTokens: true },
+        ),
       );
     }
   }, [selected, customTitle, seriesFolderTemplate, folderNameCustomized]);
@@ -92,7 +96,9 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
   function openAddModal(r: SeriesSearchResult) {
     setSelected(r);
     setCustomTitle('');
-    setFolderName(formatSeriesFolderPreview(seriesFolderTemplate, r));
+    setFolderName(
+      formatSeriesFolderPreview(seriesFolderTemplate, r, { preserveMissingTokens: true }),
+    );
     setFolderNameCustomized(false);
     setInheritPolicy(true);
     syncDraftFromRootFolder(selectedRootFolder);
@@ -310,11 +316,15 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
                         setFolderNameCustomized(false);
                         if (selected) {
                           setFolderName(
-                            formatSeriesFolderPreview(seriesFolderTemplate, {
-                              title: customTitle.trim() || selected.title,
-                              publisher: selected.publisher,
-                              start_year: selected.start_year,
-                            }),
+                            formatSeriesFolderPreview(
+                              seriesFolderTemplate,
+                              {
+                                title: customTitle.trim() || selected.title,
+                                publisher: selected.publisher,
+                                start_year: selected.start_year,
+                              },
+                              { preserveMissingTokens: true },
+                            ),
                           );
                         }
                       }}
@@ -330,11 +340,15 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
                   value={folderName}
                   placeholder={
                     selected
-                      ? formatSeriesFolderPreview(seriesFolderTemplate, {
-                          title: customTitle.trim() || selected.title,
-                          publisher: selected.publisher,
-                          start_year: selected.start_year,
-                        })
+                      ? formatSeriesFolderPreview(
+                          seriesFolderTemplate,
+                          {
+                            title: customTitle.trim() || selected.title,
+                            publisher: selected.publisher,
+                            start_year: selected.start_year,
+                          },
+                          { preserveMissingTokens: true },
+                        )
                       : ''
                   }
                   onChange={(e) => {
@@ -347,13 +361,24 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
                 <p className="mt-1 text-[11px] text-zinc-500">
                   {folderNameCustomized ? (
                     'Custom folder override.'
-                  ) : (
-                    <>
-                      Auto-formatted from template{' '}
-                      <code className="text-zinc-300">{seriesFolderTemplate}</code> — edit to
-                      override.
-                    </>
-                  )}
+                  ) : (() => {
+                    const pendingTokens: string[] = [];
+                    if (!selected.publisher?.trim() && seriesFolderTemplate.includes('{Publisher}')) {
+                      pendingTokens.push('{Publisher}');
+                    }
+                    if (!(selected.start_year > 0) && seriesFolderTemplate.includes('{Year}')) {
+                      pendingTokens.push('{Year}');
+                    }
+                    return (
+                      <>
+                        Auto-formatted from template{' '}
+                        <code className="text-zinc-300">{seriesFolderTemplate}</code>
+                        {pendingTokens.length > 0
+                          ? ` — ${pendingTokens.join(' & ')} will be resolved from ${selected.provider} on add.`
+                          : ' — edit to override.'}
+                      </>
+                    );
+                  })()}
                 </p>
               </div>
 

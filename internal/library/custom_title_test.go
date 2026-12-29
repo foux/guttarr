@@ -124,4 +124,26 @@ func TestSeriesCustomTitleLifecycleNamingAndComicInfo(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, fPrev.NeedsRename)
 	assert.Equal(t, "Boule et Bill -02- (Nouvelle édition) - Dupuis (1999)", fPrev.TargetFolder)
+
+	// 6. AddSeries expands template tokens if FolderName override includes {Publisher}/{Year}.
+	stub.details = &metadata.SeriesDetails{
+		Provider:    "bedetheque",
+		ExternalID:  "9901",
+		ExternalURL: "https://www.bedetheque.com/serie-9901.html",
+		Title:       "Garfield (1980)",
+		Publisher:   "Dargaud",
+		StartYear:   1980,
+		Status:      "continuing",
+		MediaType:   "bd",
+		LanguageISO: "fr",
+	}
+	withTokens, err := libSvc.AddSeries(ctx, library.AddSeriesInput{
+		RootFolderID: rf.ID,
+		Provider:     "bedetheque",
+		ExternalID:   "9901",
+		CustomTitle:  "Garfield",
+		FolderName:   "Garfield Classic - {Publisher} ({Year})",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Garfield Classic - Dargaud (1980)", withTokens.FolderName)
 }

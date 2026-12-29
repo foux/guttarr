@@ -220,4 +220,75 @@ describe('Custom Series Title UI (#74)', () => {
     });
     expect(addedPayloads[0].folder_name).toBeUndefined();
   });
+
+  it('preserves unresolved {Publisher} and {Year} tokens in AddSeriesView folder preview when search result omits them', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost');
+      if (url.pathname === '/api/v1/root-folders') {
+        return jsonResponse({
+          root_folders: [
+            {
+              id: 'rf-bd',
+              name: 'BDs',
+              path: '/datas/medias/BDs',
+              media_type: 'bd',
+              default_metadata_provider: 'bedetheque',
+              default_naming_template: '{Series Title} - T{Issue:00}.{Ext}',
+              default_monitor_policy: 'main_only',
+              default_monitor_specials: false,
+              default_monitor_omnibuses: false,
+              accessible: true,
+              free_space_bytes: 1000,
+              created_at: '2026-12-27T00:00:00Z',
+              updated_at: '2026-12-27T00:00:00Z',
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/settings/file-management') {
+        return jsonResponse({
+          series_folder_template: '{Series Title} - {Publisher} ({Year})',
+          file_naming_template: '{Series Title} - T{Issue:00}.{Ext}',
+          use_hardlinks: true,
+          auto_convert_mode: 'cbr_to_cbz',
+          embed_comicinfo: true,
+          auto_sync_comicinfo: false,
+          embed_comicinfo_pages: false,
+          updated_at: '2026-12-27T00:00:00Z',
+        });
+      }
+      if (url.pathname === '/api/v1/metadata/search') {
+        return jsonResponse({
+          results: [
+            {
+              provider: 'bedetheque',
+              external_id: '5511',
+              external_url: 'https://www.bedetheque.com/serie-5511.html',
+              title: 'Garfield (1980)',
+              publisher: '',
+              start_year: 0,
+              issue_count: 0,
+              synopsis: '',
+              cover_url: '',
+              media_type: 'bd',
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 200);
+    });
+
+    render(<AddSeriesView onAdded={vi.fn()} />);
+    fireEvent.change(screen.getByPlaceholderText(/Search series title/i), { target: { value: 'Garfield' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.click(await screen.findByRole('button', { name: '+ Add to Library' }));
+
+    const dialog = screen.getByRole('dialog');
+    const folderInput = within(dialog).getByLabelText(/Series Folder Name/i) as HTMLInputElement;
+    expect(folderInput.value).toBe('Garfield (1980) - {Publisher} ({Year})');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Suggest clean/i }));
+    expect(folderInput.value).toBe('Garfield - {Publisher} ({Year})');
+    expect(within(dialog).getByText(/will be resolved from bedetheque on add/i)).toBeInTheDocument();
+  });
 });

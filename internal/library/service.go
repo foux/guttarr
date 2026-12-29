@@ -212,7 +212,17 @@ func (s *Service) AddSeries(ctx context.Context, in AddSeriesInput) (*SeriesDeta
 	}
 	effectiveTitle := effectiveSeriesTitle(details.Title, customTitle)
 
-	folderName := sanitizeFolderName(in.FolderName)
+	rawFolderName := strings.TrimSpace(in.FolderName)
+	if strings.Contains(rawFolderName, "{Series Title}") ||
+		strings.Contains(rawFolderName, "{Publisher}") ||
+		strings.Contains(rawFolderName, "{Year}") {
+		rawFolderName = files.FormatSeriesFolder(rawFolderName, files.SeriesNamingInfo{
+			Title:     effectiveTitle,
+			StartYear: details.StartYear,
+			Publisher: details.Publisher,
+		})
+	}
+	folderName := sanitizeFolderName(rawFolderName)
 	if folderName == "" {
 		var folderTpl string
 		_ = s.db.QueryRowContext(ctx, "SELECT series_folder_template FROM file_management_settings WHERE id = 1").Scan(&folderTpl)
