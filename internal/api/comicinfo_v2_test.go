@@ -71,8 +71,9 @@ func TestComicInfoV2APIEndpoints(t *testing.T) {
 			<article class="bdt-album">
 				<a itemprop="url" href="https://www.bedetheque.com/BD-Aldebaran-Tome-1-27141.html"><span itemprop="name">1. La catastrophe</span></a>
 				<dl class="bdt-sheet">
-					<dt>Scénario</dt><dd><span itemprop="author">Leo</span></dd>
-					<dt>Couleurs</dt><dd>Leo, Scarlett</dd>
+					<dt>Scénario</dt><dd><a href="/auteur-105.html"><span itemprop="author">Martin, Jacques</span></a></dd>
+					<dt>Couleurs</dt><dd><a href="/auteur-1.html">Leo</a></dd>
+					<dt></dt><dd><a href="/auteur-2.html">Scarlett</a></dd>
 					<dt>Editeur</dt><dd><span itemprop="publisher">Dargaud</span></dd>
 				</dl>
 				<p class="bdt-album-synopsis">Résumé du tome 1.</p>
@@ -168,6 +169,7 @@ func TestComicInfoV2APIEndpoints(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &preview))
 	assert.False(t, preview.UsingSeriesSynopsis)
 	assert.Contains(t, preview.XML, "<LanguageISO>de</LanguageISO>")
+	assert.Contains(t, preview.XML, "<Writer>Jacques Martin</Writer>")
 	assert.Contains(t, preview.XML, "<Colorist>Leo, Scarlett</Colorist>")
 	assert.Contains(t, preview.XML, "<Summary>Résumé du tome 1.</Summary>")
 	assert.Contains(t, preview.XML, "<AgeRating>Everyone</AgeRating>")

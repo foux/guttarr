@@ -340,15 +340,15 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 			case itemprop == "isbn" && currentIssue != nil && currentIssue.ISBN == "":
 				currentIssue.ISBN = cleanWhitespace(nodeText(n))
 			case itemprop == "author" && currentIssue != nil:
-				if w := cleanBedethequeValue(nodeText(n)); w != "" {
+				if w := normalizeBedethequeAuthor(nodeText(n)); w != "" {
 					currentIssue.Writers = AppendUniqueCSV(currentIssue.Writers, w)
 				}
 			case itemprop == "illustrator" && currentIssue != nil:
-				if a := cleanBedethequeValue(nodeText(n)); a != "" {
+				if a := normalizeBedethequeAuthor(nodeText(n)); a != "" {
 					currentIssue.Artists = AppendUniqueCSV(currentIssue.Artists, a)
 				}
 			case itemprop == "colorist" && currentIssue != nil:
-				if c := cleanBedethequeValue(nodeText(n)); c != "" {
+				if c := normalizeBedethequeAuthor(nodeText(n)); c != "" {
 					currentIssue.Colorists = AppendUniqueCSV(currentIssue.Colorists, c)
 				}
 			case n.Data == "img" && itemprop == "image" && currentIssue != nil && currentIssue.CoverURL == "":
@@ -448,6 +448,7 @@ func (p *BedethequeProvider) GetIssue(ctx context.Context, cfg ProviderConfig, e
 		ExternalID: externalID,
 	}
 	dummySeries := &SeriesDetails{}
+	parsedDL := false
 
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
@@ -466,7 +467,11 @@ func (p *BedethequeProvider) GetIssue(ctx context.Context, cfg ProviderConfig, e
 					iss.CommunityRating = r
 				}
 			case n.Data == "dl":
+				if parsedDL {
+					return
+				}
 				if parseBedethequeDL(n, dummySeries, iss) {
+					parsedDL = true
 					return
 				}
 			}
@@ -526,7 +531,9 @@ func parseBedethequeDL(dl *html.Node, details *SeriesDetails, currentIssue *Issu
 		}
 		switch c.Data {
 		case "dt":
-			currentLabel = foldAccents(strings.TrimRight(cleanWhitespace(nodeText(c)), " :"))
+			if lbl := foldAccents(strings.TrimRight(cleanWhitespace(nodeText(c)), " :")); lbl != "" {
+				currentLabel = lbl
+			}
 		case "dd":
 			extractBedethequeDDMicrodata(c, details, currentIssue)
 			if hasClass(getAttr(c, "class"), "bdt-sh-eval") || strings.Contains(currentLabel, "evaluation") {
@@ -540,6 +547,12 @@ func parseBedethequeDL(dl *html.Node, details *SeriesDetails, currentIssue *Issu
 				continue
 			}
 			if currentLabel == "" {
+				continue
+			}
+			if currentIssue != nil && isBedethequeCreatorLabel(currentLabel) {
+				for _, author := range extractBedethequeAuthors(c) {
+					applyBedethequeIssueField(currentIssue, currentLabel, author)
+				}
 				continue
 			}
 			rawVal := cleanWhitespace(nodeText(c))
@@ -691,6 +704,80 @@ func cleanBedethequeReleaseDate(raw string) string {
 		return ""
 	}
 	return s
+}
+
+// isBedethequeCreatorLabel reports whether a folded <dt> label maps to a person/creator role.
+func isBedethequeCreatorLabel(label string) bool {
+	return strings.Contains(label, "scenario") ||
+		strings.Contains(label, "dessin") ||
+		strings.Contains(label, "encrage") ||
+		strings.Contains(label, "couleur") || strings.Contains(label, "coloriste") ||
+		strings.Contains(label, "lettrage") ||
+		strings.Contains(label, "couverture") ||
+		strings.Contains(label, "direction") || strings.Contains(label, "editorial") || strings.Contains(label, "directeur") ||
+		strings.Contains(label, "traduction") || strings.Contains(label, "traducteur")
+}
+
+// extractBedethequeAuthors extracts and normalizes individual creator names from a <dd> node.
+// When <a> links are present, each link is normalized independently so multiple creators inside
+// a single <dd> do not collide on their internal "Last, First" commas.
+func extractBedethequeAuthors(dd *html.Node) []string {
+	var authors []string
+	foundLink := false
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "a" {
+			foundLink = true
+			if name := normalizeBedethequeAuthor(nodeText(n)); name != "" {
+				authors = append(authors, name)
+			}
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(dd)
+	if foundLink {
+		return authors
+	}
+	if name := normalizeBedethequeAuthor(nodeText(dd)); name != "" {
+		return []string{name}
+	}
+	return nil
+}
+
+// normalizeBedethequeAuthor converts Bedetheque's "Last, First" author strings into "First Last"
+// so ComicInfo.xml comma-separated creator lists are not split mid-name, and strips Bedetheque
+// placeholders like "<Quadrichromie>" or "<N&B>".
+func normalizeBedethequeAuthor(raw string) string {
+	cleaned := cleanWhitespace(raw)
+	if cleaned == "" {
+		return ""
+	}
+	if strings.HasPrefix(cleaned, "<") && strings.HasSuffix(cleaned, ">") {
+		return ""
+	}
+	parts := strings.Split(cleaned, ",")
+	if len(parts) == 1 {
+		return cleaned
+	}
+	nonEmpty := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if tok := cleanWhitespace(p); tok != "" {
+			nonEmpty = append(nonEmpty, tok)
+		}
+	}
+	if len(nonEmpty) == 0 {
+		return ""
+	}
+	if len(nonEmpty) == 1 {
+		return nonEmpty[0]
+	}
+	reordered := make([]string, 0, len(nonEmpty))
+	reordered = append(reordered, nonEmpty[1], nonEmpty[0])
+	reordered = append(reordered, nonEmpty[2:]...)
+	return strings.Join(reordered, " ")
 }
 
 // cleanBedethequeValue strips Bedetheque placeholders like "<Quadrichromie>", "<N&B>", "<Indéterminé>".
