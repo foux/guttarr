@@ -132,3 +132,99 @@ func TestRefreshIssueAndLanguageOverridePreservedAcrossSeriesRefresh(t *testing.
 	assert.Equal(t, "Alana, Marko, Hazel", refreshed.Issues[0].Characters)
 	assert.Equal(t, "Saga Book One", refreshed.Issues[0].StoryArc)
 }
+
+type stubBedethequeCreatorRefreshProvider struct{}
+
+func (stubBedethequeCreatorRefreshProvider) ID() string          { return "bedetheque" }
+func (stubBedethequeCreatorRefreshProvider) DisplayName() string { return "Bedetheque" }
+func (stubBedethequeCreatorRefreshProvider) SearchSeries(_ context.Context, _ metadata.ProviderConfig, _ string) ([]metadata.SeriesSearchResult, error) {
+	return nil, nil
+}
+func (stubBedethequeCreatorRefreshProvider) TestConnection(_ context.Context, _ metadata.ProviderConfig) (*metadata.TestResult, error) {
+	return &metadata.TestResult{OK: true}, nil
+}
+func (stubBedethequeCreatorRefreshProvider) GetSeries(_ context.Context, _ metadata.ProviderConfig, id string) (*metadata.SeriesDetails, error) {
+	return &metadata.SeriesDetails{
+		Provider:    "bedetheque",
+		ExternalID:  id,
+		Title:       "Alix",
+		Publisher:   "Lombard",
+		Status:      "continuing",
+		MediaType:   "bd",
+		LanguageISO: "fr",
+		Issues: []metadata.IssueMetadata{
+			{
+				ExternalID: "27141",
+				Number:     "1",
+				SortOrder:  1,
+				IssueType:  "volume",
+				Title:      "Alix l'intrépide",
+				Writers:    "Jacques Martin",
+				Artists:    "Jacques Martin",
+				// Colorists and CoverArtists intentionally empty (e.g. <Quadrichromie> stripped).
+			},
+		},
+	}, nil
+}
+func (stubBedethequeCreatorRefreshProvider) GetIssue(_ context.Context, _ metadata.ProviderConfig, extID string) (*metadata.IssueMetadata, error) {
+	return &metadata.IssueMetadata{
+		ExternalID: extID,
+		Writers:    "Jacques Martin",
+		Artists:    "Jacques Martin",
+	}, nil
+}
+
+func TestRefreshClearsStaleCreatorRolesWhenProviderSuppliesCreators(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "lib-creators.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	rfSvc := rootfolder.NewService(db)
+	rf, err := rfSvc.Create(ctx, rootfolder.CreateInput{
+		Name:      "BDs",
+		Path:      t.TempDir(),
+		MediaType: "bd",
+	})
+	require.NoError(t, err)
+
+	metaMgr := metadata.NewManager(db, nil)
+	metaMgr.Register(stubBedethequeCreatorRefreshProvider{})
+	libSvc := library.NewService(db, metaMgr)
+
+	sr, err := libSvc.AddSeries(ctx, library.AddSeriesInput{
+		RootFolderID: rf.ID,
+		Provider:     "bedetheque",
+		ExternalID:   "186",
+	})
+	require.NoError(t, err)
+	require.Len(t, sr.Issues, 1)
+
+	// Simulate legacy stale/polluted creator roles from an older scrape before the fix.
+	_, err = db.ExecContext(ctx, `
+		UPDATE issues
+		SET writers = 'Martin, Jacques',
+		    artists = 'Martin, Jacques',
+		    colorists = 'Martin, Jacques',
+		    cover_artists = 'Jailloux, Marc'
+		WHERE id = ?`, sr.Issues[0].ID)
+	require.NoError(t, err)
+
+	refreshed, err := libSvc.RefreshSeries(ctx, sr.ID)
+	require.NoError(t, err)
+	require.Len(t, refreshed.Issues, 1)
+	assert.Equal(t, "Jacques Martin", refreshed.Issues[0].Writers)
+	assert.Equal(t, "Jacques Martin", refreshed.Issues[0].Artists)
+	assert.Empty(t, refreshed.Issues[0].Colorists, "stale colorists must be cleared when series refresh returns authoritative creators")
+	assert.Empty(t, refreshed.Issues[0].CoverArtists, "stale cover_artists must be cleared when series refresh returns authoritative creators")
+
+	// Also verify RefreshIssue clears stale creator roles.
+	_, err = db.ExecContext(ctx, `UPDATE issues SET colorists = 'Martin, Jacques', cover_artists = 'Jailloux, Marc' WHERE id = ?`, sr.Issues[0].ID)
+	require.NoError(t, err)
+
+	enriched, err := libSvc.RefreshIssue(ctx, sr.Issues[0].ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Jacques Martin", enriched.Writers)
+	assert.Empty(t, enriched.Colorists, "stale colorists must be cleared on RefreshIssue")
+	assert.Empty(t, enriched.CoverArtists, "stale cover_artists must be cleared on RefreshIssue")
+}

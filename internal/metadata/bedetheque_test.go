@@ -122,7 +122,8 @@ func TestBedethequeEnrichedComicInfoMetadata(t *testing.T) {
 					<dt>Scénario</dt><dd><span itemprop="author">Leo</span></dd>
 					<dt>Dessin</dt><dd><span itemprop="illustrator">Leo</span></dd>
 					<dt>Encrage</dt><dd>Jean Dupont</dd>
-					<dt>Couleurs</dt><dd>Leo, Scarlett</dd>
+					<dt>Couleurs</dt><dd><a href="/auteur-1.html">Leo</a></dd>
+					<dt></dt><dd><a href="/auteur-2.html">Scarlett</a></dd>
 					<dt>Lettrage</dt><dd>Marc Lettre</dd>
 					<dt>Couverture</dt><dd>Leo</dd>
 					<dt>Direction</dt><dd>Dargaud Editorial</dd>
@@ -267,9 +268,9 @@ func TestBedethequeRealModernMarkupAndGetIssue(t *testing.T) {
 	assert.Equal(t, "Personnage de l'antiquité créé par J. Martin en 1948.", details.Synopsis)
 	assert.InDelta(t, 4.0, details.CommunityRating, 0.001)
 	require.Len(t, details.Issues, 1)
-	assert.Equal(t, "Martin, Jacques", details.Issues[0].Writers)
-	assert.Equal(t, "Martin, Jacques", details.Issues[0].Artists, "Colorist with itemprop=illustrator must not pollute Artists")
-	assert.Equal(t, "Wesel, Bruno", details.Issues[0].Colorists)
+	assert.Equal(t, "Jacques Martin", details.Issues[0].Writers)
+	assert.Equal(t, "Jacques Martin", details.Issues[0].Artists, "Colorist with itemprop=illustrator must not pollute Artists")
+	assert.Equal(t, "Bruno Wesel", details.Issues[0].Colorists)
 	assert.Equal(t, "Collection du Lombard", details.Issues[0].Imprint)
 	assert.InDelta(t, 4.0, details.Issues[0].CommunityRating, 0.001)
 
@@ -353,7 +354,7 @@ func TestBedethequeSkipsPendingEditionsDeduplicatesAndSanitizesNullDate(t *testi
 	assert.Equal(t, "18736", details.Issues[0].ExternalID)
 	assert.Equal(t, "Le dictateur et le champignon", details.Issues[0].Title)
 	assert.Equal(t, "1956-01-01", details.Issues[0].ReleaseDate)
-	assert.Equal(t, "Franquin, André", details.Issues[0].Artists)
+	assert.Equal(t, "André Franquin", details.Issues[0].Artists)
 
 	// Volume 8 must prefer the EO #32825 over an earlier non-EO reprint.
 	assert.Equal(t, "8", details.Issues[1].Number)
@@ -364,4 +365,99 @@ func TestBedethequeSkipsPendingEditionsDeduplicatesAndSanitizesNullDate(t *testi
 	// Volume 9 must sanitize literal "NULL" datePublished to empty string.
 	assert.Equal(t, "9", details.Issues[2].Number)
 	assert.Empty(t, details.Issues[2].ReleaseDate)
+}
+
+func TestBedethequeAuthorNormalizationAndMultiAuthorDL(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/serie-5927-BD-___10000.html", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<html><body>
+			<section class="bdt-ah bdt-ah--serie">
+				<h1><span class="bdt-ah-type">Série :</span><a href="/serie-5927-BD-Boule-et-Bill.html">Boule et Bill</a></h1>
+			</section>
+			<article class="bdt-edition bdt-edition--detail" id="ed-178991">
+				<a itemprop="url" href="https://www.bedetheque.com/BD-Boule-et-Bill-Tome-34-Un-amour-de-cocker-178991.html"><span itemprop="name">34. Un amour de cocker</span></a>
+				<span class="bdt-badge">EO</span>
+				<dl class="bdt-sheet bdt-sheet--compact">
+					<dt>Scénario</dt>
+					<dd><a href="/auteur-594.html"><span itemprop="author">Veys, Pierre</span></a></dd>
+					<dt></dt>
+					<dd><a href="/auteur-6055.html"><span itemprop="author">Aranega, Diego</span></a></dd>
+					<dt></dt>
+					<dd><a href="/auteur-19881.html"><span itemprop="author">Cric</span></a></dd>
+					<dt>Dessin</dt>
+					<dd><a href="/auteur-1460.html"><span itemprop="illustrator">Verron, Laurent</span></a></dd>
+					<dt>Couleurs</dt>
+					<dd><a href="/auteur-10776.html"><span itemprop="illustrator">Ducasse, Julien</span></a></dd>
+					<dt></dt>
+					<dd><a href="/auteur-2691.html"><span itemprop="illustrator">Ducasse, Anne-Marie</span></a></dd>
+					<dt>Lettrage</dt>
+					<dd><a href="/auteur-550.html">D&#039;Authenay, Anne-Marie</a></dd>
+					<dt>Couverture</dt>
+					<dd><a href="/auteur-700.html">Le Moëne, Olivia</a>, <a href="/auteur-701.html">Van Hamme, Jean</a></dd>
+					<dt>Encrage</dt>
+					<dd><a href="/auteur-7691.html">&lt; Quadrichromie &gt;</a></dd>
+				</dl>
+			</article>
+			<article class="bdt-edition bdt-edition--detail" id="ed-178992">
+				<a itemprop="url" href="https://www.bedetheque.com/BD-Boule-et-Bill-Tome-35-Test-178992.html"><span itemprop="name">35. Test Legacy Microdata</span></a>
+				<dl class="bdt-sheet bdt-sheet--compact">
+					<dd><span itemprop="author">Morvan, Jean-David</span></dd>
+					<dd><span itemprop="illustrator">Studio Leonardo</span></dd>
+					<dd><span itemprop="colorist">&lt;N&amp;B&gt;</span></dd>
+				</dl>
+			</article>
+		</body></html>`))
+	})
+	mux.HandleFunc("/BD-_-178991.html", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<html><head>
+			<link rel="canonical" href="https://www.bedetheque.com/BD-Boule-et-Bill-Tome-34-Un-amour-de-cocker-178991.html" />
+		</head><body>
+			<article class="bdt-edition bdt-edition--detail" id="ed-178991">
+				<dl class="bdt-sheet bdt-sheet--compact">
+					<dt>Scénario</dt>
+					<dd><a href="/auteur-4623.html">Roba, Jean</a></dd>
+					<dt></dt>
+					<dd><a href="/auteur-500.html">Rosy, Maurice</a></dd>
+					<dt>Couleurs</dt>
+					<dd><a href="/auteur-547.html">Studio Leonardo</a></dd>
+				</dl>
+			</article>
+			<article class="bdt-edition bdt-edition--detail" id="ed-339682">
+				<dl class="bdt-sheet bdt-sheet--compact">
+					<dt>Scénario</dt>
+					<dd><a href="/auteur-9999.html">Cazenove, Christophe</a></dd>
+					<dt>Couleurs</dt>
+					<dd><a href="/auteur-8888.html">Perdriset, Luc</a></dd>
+				</dl>
+			</article>
+		</body></html>`))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	provider := metadata.NewBedethequeProvider(srv.Client())
+	cfg := metadata.ProviderConfig{ID: "bedetheque", Enabled: true, BaseURL: srv.URL}
+
+	details, err := provider.GetSeries(context.Background(), cfg, "5927")
+	require.NoError(t, err)
+	require.Len(t, details.Issues, 2)
+
+	iss34 := details.Issues[0]
+	assert.Equal(t, "Pierre Veys, Diego Aranega, Cric", iss34.Writers)
+	assert.Equal(t, "Laurent Verron", iss34.Artists)
+	assert.Equal(t, "Julien Ducasse, Anne-Marie Ducasse", iss34.Colorists)
+	assert.Equal(t, "Anne-Marie D'Authenay", iss34.Letterers)
+	assert.Equal(t, "Olivia Le Moëne, Jean Van Hamme", iss34.CoverArtists)
+	assert.Empty(t, iss34.Inkers, "spaced placeholder < Quadrichromie > should be stripped")
+
+	iss35 := details.Issues[1]
+	assert.Equal(t, "Jean-David Morvan", iss35.Writers)
+	assert.Equal(t, "Studio Leonardo", iss35.Artists)
+	assert.Empty(t, iss35.Colorists, "placeholder <N&B> should be stripped")
+
+	detail, err := provider.GetIssue(context.Background(), cfg, "178991")
+	require.NoError(t, err)
+	assert.Equal(t, "Jean Roba, Maurice Rosy", detail.Writers, "reprint <dl> must not pollute primary issue writers")
+	assert.Equal(t, "Studio Leonardo", detail.Colorists, "reprint <dl> must not pollute primary issue colorists")
 }
