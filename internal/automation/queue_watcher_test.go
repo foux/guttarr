@@ -306,3 +306,105 @@ func TestQueueWatcherSilentStallDetectionAndDisabledAutoImport(t *testing.T) {
 	assert.Equal(t, 0, fileCount, "expected no instant auto-import while import_completed is disabled")
 	assert.Empty(t, jt.List(), "expected no import background job while import_completed is disabled")
 }
+
+func TestQueueWatcherFastUsenetCompletionTriggersInstantAutoImport(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	tmpDir := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmpDir, "watcher-sab-fast.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	rfPath := filepath.Join(tmpDir, "library")
+	dlDir := filepath.Join(tmpDir, "downloads", "nzb", "completed", "guttarr", "Gaston.T23")
+	require.NoError(t, os.MkdirAll(rfPath, 0o755))
+	gastonFile := filepath.Join(dlDir, "Gaston.T23.cbz")
+	createWatcherTestCBZ(t, gastonFile)
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, default_naming_template, created_at, updated_at)
+		VALUES ('rf-1', 'BDs', ?, 'bd', 'bedetheque', '{Series Title} - T{Issue Number:02} - {Issue Title}.{ext}', ?, ?)`,
+		rfPath, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
+		VALUES ('ser-gaston', 'rf-1', 'Gaston', 'Gaston', 'gaston', 'bd', 'bedetheque', 'continuing', 'Dupuis', 1957, 1, ?, ?)`,
+		now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, status, monitored, created_at, updated_at)
+		VALUES ('iss-23', 'ser-gaston', '23', 23, 'volume', 'Des boum et des paf', 'wanted', 1, ?, ?)`,
+		now, now)
+	require.NoError(t, err)
+
+	var hMu sync.Mutex
+	historySlots := []map[string]any{}
+
+	sabSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("mode") {
+		case "queue":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"queue": map[string]any{"slots": []any{}},
+			})
+		case "history":
+			hMu.Lock()
+			defer hMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"history": map[string]any{"slots": historySlots},
+			})
+		}
+	}))
+	defer sabSrv.Close()
+
+	jt := jobs.NewTracker()
+	dlSvc := downloader.NewService(db, sabSrv.Client())
+	_, err = dlSvc.CreateClient(ctx, downloader.ClientConfig{
+		Name: "SABnzbd", ClientType: "sabnzbd", URL: sabSrv.URL,
+		APIKey: "sab-key", Category: "guttarr", Priority: 1, Enabled: true,
+	})
+	require.NoError(t, err)
+
+	autoSvc := automation.NewService(db, library.NewService(db, nil), files.NewService(db, jt), indexer.NewService(db, nil), dlSvc, notify.NewService(db, nil), jt)
+	autoSvc.SetWatcherConfig(automation.WatcherConfig{
+		ActiveInterval:  25 * time.Millisecond,
+		CooldownBackoff: []time.Duration{25 * time.Millisecond},
+		GraceWindow:     10 * time.Second,
+		StallTimeout:    80 * time.Millisecond,
+	})
+	go autoSvc.StartQueueWatcher(ctx)
+
+	// Wait for initial boot baseline poll to settle in IDLE.
+	snap, err := autoSvc.CheckQueueSnapshot(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, snap.Items)
+	assert.Equal(t, automation.WatcherStateIdle, snap.Watcher.State)
+
+	// Simulate an instant (<2s) Usenet download: it finishes directly in SABnzbd history
+	// without ever being observed in mode=queue.
+	hMu.Lock()
+	historySlots = append(historySlots, map[string]any{
+		"nzo_id":    "sab-fast-23",
+		"name":      "Gaston.T23",
+		"category":  "guttarr",
+		"status":    "Completed",
+		"bytes":     1024,
+		"storage":   dlDir,
+		"completed": time.Now().UTC().Unix(),
+	})
+	hMu.Unlock()
+	autoSvc.NotifyGrab()
+
+	// Instant auto-import must trigger automatically and import Gaston T23!
+	require.Eventually(t, func() bool {
+		var count int
+		_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM book_files WHERE issue_id = 'iss-23'").Scan(&count)
+		return count == 1
+	}, 3*time.Second, 25*time.Millisecond, "expected instant auto-import for fast Usenet download completing directly in history")
+
+	// Watcher must exit the long 10s grace window early and return to idle.
+	require.Eventually(t, func() bool {
+		return autoSvc.WatcherStatus().State == automation.WatcherStateIdle
+	}, 2*time.Second, 20*time.Millisecond, "expected watcher to settle back to idle after fast Usenet completion")
+}

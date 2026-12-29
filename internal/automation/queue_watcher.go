@@ -65,6 +65,7 @@ type queueWatcher struct {
 	itemsState          map[string]*itemProgressState
 	graceUntil          time.Time
 	seenActiveSinceGrab bool
+	hasBaseline         bool
 	pendingImport       bool
 	cooldownStep        int
 	lastSig             string
@@ -290,6 +291,7 @@ func (s *Service) pollQueue(ctx context.Context, advanceCooldown bool) (*QueueSn
 	activeCount := 0
 	stalledCount := 0
 	newlyCompleted := false
+	newlyArrivedCompleted := false
 
 	for i := range items {
 		it := &items[i]
@@ -341,6 +343,14 @@ func (s *Service) pollQueue(ctx context.Context, advanceCooldown bool) (*QueueSn
 		} else {
 			if prev != nil && prev.wasIncomplete && it.ImportState != "imported" {
 				newlyCompleted = true
+			} else if prev == nil && inGrace && w.hasBaseline {
+				// Fast downloads (e.g. Usenet/SABnzbd finishing in <2s) may appear directly
+				// in client history as completed before any in-progress poll observed them.
+				if it.ImportState == "pending_import" || it.ImportState == "partial" {
+					newlyCompleted = true
+				} else if it.ImportState == "needs_manual_import" {
+					newlyArrivedCompleted = true
+				}
 			}
 			if prev == nil {
 				w.itemsState[key] = &itemProgressState{
@@ -381,13 +391,14 @@ func (s *Service) pollQueue(ctx context.Context, advanceCooldown bool) (*QueueSn
 
 	if activeCount > 0 {
 		w.seenActiveSinceGrab = true
-	} else if w.seenActiveSinceGrab || newlyCompleted {
+	} else if w.seenActiveSinceGrab || newlyCompleted || newlyArrivedCompleted {
 		// The grabbed download already appeared and finished (or completed directly),
 		// so end the post-grab grace window early and transition straight into cooldown.
 		w.graceUntil = time.Time{}
 		w.seenActiveSinceGrab = false
 		inGrace = false
 	}
+	w.hasBaseline = true
 
 	prevState := w.status.State
 	prevPollMs := w.status.PollIntervalMs
