@@ -53,7 +53,7 @@ func (s *Service) ListWanted(ctx context.Context, filter WantedFilter) (*WantedL
 	today := time.Now().UTC().Format("2006-01-02")
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT i.id, i.series_id, s.title, s.media_type, s.root_folder_id, COALESCE(rf.name, ''),
+		SELECT i.id, i.series_id, COALESCE(NULLIF(s.custom_title, ''), s.title), s.media_type, s.root_folder_id, COALESCE(rf.name, ''),
 		       i.number, i.sort_order, i.title, i.issue_type, COALESCE(i.release_date, ''), i.status
 		FROM issues i
 		JOIN series s ON s.id = i.series_id

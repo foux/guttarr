@@ -387,7 +387,7 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 	targetNum := strings.TrimSpace(opts.IssueNumber)
 
 	if strings.TrimSpace(opts.SeriesID) != "" {
-		_ = s.db.QueryRowContext(ctx, "SELECT title, COALESCE(search_aliases, '[]') FROM series WHERE id = ?", opts.SeriesID).Scan(&seriesTitle, &aliasesRaw)
+		_ = s.db.QueryRowContext(ctx, "SELECT COALESCE(NULLIF(custom_title, ''), title), COALESCE(search_aliases, '[]') FROM series WHERE id = ?", opts.SeriesID).Scan(&seriesTitle, &aliasesRaw)
 	}
 	if strings.TrimSpace(opts.IssueID) != "" {
 		var dbNum, dbTitle, dbSeriesID string
@@ -399,7 +399,7 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 			}
 			issueTitle = dbTitle
 			if seriesTitle == "" && dbSeriesID != "" {
-				_ = s.db.QueryRowContext(ctx, "SELECT title, COALESCE(search_aliases, '[]') FROM series WHERE id = ?", dbSeriesID).Scan(&seriesTitle, &aliasesRaw)
+				_ = s.db.QueryRowContext(ctx, "SELECT COALESCE(NULLIF(custom_title, ''), title), COALESCE(search_aliases, '[]') FROM series WHERE id = ?", dbSeriesID).Scan(&seriesTitle, &aliasesRaw)
 			}
 		}
 	}

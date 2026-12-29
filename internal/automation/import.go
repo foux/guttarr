@@ -162,15 +162,18 @@ func appendSeriesCandidates(out []seriesCandidateRow, id, title, aliasesRaw stri
 }
 
 func (s *Service) loadAllSeriesForMatch(ctx context.Context) []seriesCandidateRow {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, title, COALESCE(search_aliases, '[]') FROM series")
+	rows, err := s.db.QueryContext(ctx, "SELECT id, COALESCE(NULLIF(custom_title, ''), title), title, COALESCE(search_aliases, '[]') FROM series")
 	if err != nil {
 		return nil
 	}
 	var out []seriesCandidateRow
 	for rows.Next() {
-		var id, title, aliasesRaw string
-		if err := rows.Scan(&id, &title, &aliasesRaw); err == nil {
-			out = appendSeriesCandidates(out, id, title, aliasesRaw)
+		var id, effTitle, provTitle, aliasesRaw string
+		if err := rows.Scan(&id, &effTitle, &provTitle, &aliasesRaw); err == nil {
+			out = appendSeriesCandidates(out, id, effTitle, aliasesRaw)
+			if provTitle != "" && provTitle != effTitle {
+				out = appendSeriesCandidates(out, id, provTitle, "")
+			}
 		}
 	}
 	_ = rows.Close()

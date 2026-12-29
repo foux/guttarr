@@ -132,6 +132,51 @@ func (s *Server) registerFileRoutes() {
 	})
 
 	huma.Register(s.api, huma.Operation{
+		OperationID: "rename-series-folder",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/series/{id}/rename-folder",
+		Summary:     "Rename a series directory on disk according to series_folder_template (admin)",
+		Tags:        []string{"Files"},
+	}, func(ctx context.Context, in *struct {
+		ID string `path:"id"`
+	}) (*struct {
+		Body struct {
+			Renamed    bool   `json:"renamed"`
+			FolderName string `json:"folder_name"`
+		}
+	}, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		renamed, err := s.files.RenameSeriesFolder(ctx, in.ID)
+		if errors.Is(err, files.ErrNotFound) {
+			return nil, huma.Error404NotFound("series not found")
+		}
+		if errors.Is(err, files.ErrValidation) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if errors.Is(err, files.ErrConflict) {
+			return nil, huma.Error409Conflict(err.Error())
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to rename series folder", err)
+		}
+		detail, err := s.library.GetSeries(ctx, in.ID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to reload series after folder rename", err)
+		}
+		out := &struct {
+			Body struct {
+				Renamed    bool   `json:"renamed"`
+				FolderName string `json:"folder_name"`
+			}
+		}{}
+		out.Body.Renamed = renamed
+		out.Body.FolderName = detail.FolderName
+		return out, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
 		OperationID: "sync-series-metadata",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/series/{id}/sync-metadata",

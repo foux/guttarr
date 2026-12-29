@@ -16,6 +16,7 @@ import (
 var (
 	ErrNotFound   = errors.New("not found")
 	ErrValidation = errors.New("validation error")
+	ErrConflict   = errors.New("conflict")
 )
 
 // FileManagementSettings holds global naming, hardlink, conversion, and tagging preferences.
@@ -189,7 +190,7 @@ type seriesContext struct {
 func (s *Service) loadSeriesHeader(ctx context.Context, seriesID string) (*seriesContext, error) {
 	var sc seriesContext
 	err := s.db.QueryRowContext(ctx, `
-		SELECT s.id, s.title, s.publisher, s.imprint, s.start_year, s.synopsis,
+		SELECT s.id, COALESCE(NULLIF(s.custom_title, ''), s.title), s.publisher, s.imprint, s.start_year, s.synopsis,
 		       s.media_type, s.primary_metadata_provider, s.language_iso,
 		       COALESCE(mp.default_language_iso, ''),
 		       COALESCE(se.external_url, ''),
@@ -692,7 +693,7 @@ func (s *Service) RenameSeriesFolder(ctx context.Context, seriesID string) (bool
 		return false, nil
 	}
 	if prev.CollisionReason != "" {
-		return false, errors.New(prev.CollisionReason)
+		return false, fmt.Errorf("%w: %s", ErrConflict, prev.CollisionReason)
 	}
 
 	sc, err := s.loadSeriesHeader(ctx, seriesID)
@@ -708,16 +709,23 @@ func (s *Service) RenameSeriesFolder(ctx context.Context, seriesID string) (bool
 		return false, fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 
+	movedOnDisk := false
 	if _, statErr := os.Stat(oldAbs); statErr == nil {
 		if err := os.Rename(oldAbs, newAbs); err != nil {
 			return false, fmt.Errorf("rename folder %s -> %s: %w", prev.CurrentFolder, prev.TargetFolder, err)
 		}
+		movedOnDisk = true
 	}
 
 	if _, err := s.db.ExecContext(ctx,
 		"UPDATE series SET folder_name = ?, updated_at = ? WHERE id = ?",
 		prev.TargetFolder, time.Now().UTC(), seriesID,
 	); err != nil {
+		if movedOnDisk {
+			if rbErr := os.Rename(newAbs, oldAbs); rbErr != nil {
+				return false, fmt.Errorf("update series folder_name: %w (rollback rename also failed: %v)", err, rbErr)
+			}
+		}
 		return false, fmt.Errorf("update series folder_name: %w", err)
 	}
 	return true, nil

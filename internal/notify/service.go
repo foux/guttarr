@@ -667,7 +667,7 @@ func (s *Service) enrichEvent(ctx context.Context, ev *Event) {
 	if ev.SeriesID != "" {
 		var title, folderName, publisher, provider, coverURL, libName string
 		err := s.db.QueryRowContext(ctx, `
-			SELECT s.title, s.folder_name, s.publisher, s.primary_metadata_provider, s.cover_url, COALESCE(rf.name, '')
+			SELECT COALESCE(NULLIF(s.custom_title, ''), s.title), s.folder_name, s.publisher, s.primary_metadata_provider, s.cover_url, COALESCE(rf.name, '')
 			FROM series s
 			LEFT JOIN root_folders rf ON rf.id = s.root_folder_id
 			WHERE s.id = ?`, ev.SeriesID).
