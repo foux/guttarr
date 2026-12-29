@@ -646,20 +646,21 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 
 	for _, iss := range details.Issues {
 		issueType := normalizeIssueType(iss.IssueType)
+		replaceCreators := boolToInt(hasIssueCreators(iss))
 		res, err := s.db.ExecContext(ctx, `
 			UPDATE issues
 			SET title = ?,
 			    summary = COALESCE(NULLIF(?, ''), summary),
 			    release_date = COALESCE(NULLIF(?, ''), release_date),
 			    isbn = COALESCE(NULLIF(?, ''), isbn),
-			    writers = COALESCE(NULLIF(?, ''), writers),
-			    artists = COALESCE(NULLIF(?, ''), artists),
-			    inkers = COALESCE(NULLIF(?, ''), inkers),
-			    colorists = COALESCE(NULLIF(?, ''), colorists),
-			    letterers = COALESCE(NULLIF(?, ''), letterers),
-			    cover_artists = COALESCE(NULLIF(?, ''), cover_artists),
-			    editors = COALESCE(NULLIF(?, ''), editors),
-			    translators = COALESCE(NULLIF(?, ''), translators),
+			    writers = CASE WHEN ? = 1 THEN ? ELSE writers END,
+			    artists = CASE WHEN ? = 1 THEN ? ELSE artists END,
+			    inkers = CASE WHEN ? = 1 THEN ? ELSE inkers END,
+			    colorists = CASE WHEN ? = 1 THEN ? ELSE colorists END,
+			    letterers = CASE WHEN ? = 1 THEN ? ELSE letterers END,
+			    cover_artists = CASE WHEN ? = 1 THEN ? ELSE cover_artists END,
+			    editors = CASE WHEN ? = 1 THEN ? ELSE editors END,
+			    translators = CASE WHEN ? = 1 THEN ? ELSE translators END,
 			    imprint = COALESCE(NULLIF(?, ''), imprint),
 			    genres = COALESCE(NULLIF(?, ''), genres),
 			    tags = COALESCE(NULLIF(?, ''), tags),
@@ -674,8 +675,15 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 			    sort_order = ?, updated_at = ?
 			WHERE series_id = ? AND issue_type = ? AND number = ?`,
 			iss.Title, iss.Summary, iss.ReleaseDate, iss.ISBN,
-			iss.Writers, iss.Artists, iss.Inkers, iss.Colorists, iss.Letterers,
-			iss.CoverArtists, iss.Editors, iss.Translators, iss.Imprint,
+			replaceCreators, iss.Writers,
+			replaceCreators, iss.Artists,
+			replaceCreators, iss.Inkers,
+			replaceCreators, iss.Colorists,
+			replaceCreators, iss.Letterers,
+			replaceCreators, iss.CoverArtists,
+			replaceCreators, iss.Editors,
+			replaceCreators, iss.Translators,
+			iss.Imprint,
 			iss.Genres, iss.Tags, iss.AgeRating, iss.Characters, iss.Teams, iss.Locations,
 			iss.StoryArc, iss.StoryArcNumber, iss.CommunityRating, iss.CommunityRating,
 			iss.CoverURL, iss.SortOrder, now,
@@ -770,20 +778,21 @@ func (s *Service) RefreshIssue(ctx context.Context, issueID string) (*Issue, err
 	}
 
 	now := time.Now().UTC()
+	replaceCreators := boolToInt(hasIssueCreators(*issMeta))
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE issues
 		SET title = COALESCE(NULLIF(?, ''), title),
 		    summary = COALESCE(NULLIF(?, ''), summary),
 		    release_date = COALESCE(NULLIF(?, ''), release_date),
 		    isbn = COALESCE(NULLIF(?, ''), isbn),
-		    writers = COALESCE(NULLIF(?, ''), writers),
-		    artists = COALESCE(NULLIF(?, ''), artists),
-		    inkers = COALESCE(NULLIF(?, ''), inkers),
-		    colorists = COALESCE(NULLIF(?, ''), colorists),
-		    letterers = COALESCE(NULLIF(?, ''), letterers),
-		    cover_artists = COALESCE(NULLIF(?, ''), cover_artists),
-		    editors = COALESCE(NULLIF(?, ''), editors),
-		    translators = COALESCE(NULLIF(?, ''), translators),
+		    writers = CASE WHEN ? = 1 THEN ? ELSE writers END,
+		    artists = CASE WHEN ? = 1 THEN ? ELSE artists END,
+		    inkers = CASE WHEN ? = 1 THEN ? ELSE inkers END,
+		    colorists = CASE WHEN ? = 1 THEN ? ELSE colorists END,
+		    letterers = CASE WHEN ? = 1 THEN ? ELSE letterers END,
+		    cover_artists = CASE WHEN ? = 1 THEN ? ELSE cover_artists END,
+		    editors = CASE WHEN ? = 1 THEN ? ELSE editors END,
+		    translators = CASE WHEN ? = 1 THEN ? ELSE translators END,
 		    imprint = COALESCE(NULLIF(?, ''), imprint),
 		    genres = COALESCE(NULLIF(?, ''), genres),
 		    tags = COALESCE(NULLIF(?, ''), tags),
@@ -799,8 +808,15 @@ func (s *Service) RefreshIssue(ctx context.Context, issueID string) (*Issue, err
 		    updated_at = ?
 		WHERE id = ?`,
 		issMeta.Title, issMeta.Summary, issMeta.ReleaseDate, issMeta.ISBN,
-		issMeta.Writers, issMeta.Artists, issMeta.Inkers, issMeta.Colorists, issMeta.Letterers,
-		issMeta.CoverArtists, issMeta.Editors, issMeta.Translators, issMeta.Imprint,
+		replaceCreators, issMeta.Writers,
+		replaceCreators, issMeta.Artists,
+		replaceCreators, issMeta.Inkers,
+		replaceCreators, issMeta.Colorists,
+		replaceCreators, issMeta.Letterers,
+		replaceCreators, issMeta.CoverArtists,
+		replaceCreators, issMeta.Editors,
+		replaceCreators, issMeta.Translators,
+		issMeta.Imprint,
 		issMeta.Genres, issMeta.Tags, issMeta.AgeRating, issMeta.Characters, issMeta.Teams, issMeta.Locations,
 		issMeta.StoryArc, issMeta.StoryArcNumber, issMeta.CommunityRating, issMeta.CommunityRating,
 		issMeta.CoverURL, now, now, issueID,
@@ -1404,4 +1420,13 @@ func normalizeIssueType(t string) string {
 	default:
 		return "volume"
 	}
+}
+
+// hasIssueCreators reports whether a provider payload carries any creator credits for an issue.
+// When true, all creator columns are replaced atomically so stale/polluted roles (e.g. old
+// placeholder or reprint credits) are cleared; when false (e.g. Comic Vine's volume listing),
+// previously enriched per-issue credits are preserved.
+func hasIssueCreators(iss metadata.IssueMetadata) bool {
+	return iss.Writers != "" || iss.Artists != "" || iss.Inkers != "" || iss.Colorists != "" ||
+		iss.Letterers != "" || iss.CoverArtists != "" || iss.Editors != "" || iss.Translators != ""
 }
