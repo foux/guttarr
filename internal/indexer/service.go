@@ -383,11 +383,11 @@ type manualIndexerRow struct {
 // SearchSmart executes either an explicit manual query or up to 3 parallel normalized queries
 // (by issue number, by album title, and series-wide for packs), deduplicates results, and ranks matches.
 func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchResult, error) {
-	var seriesTitle, aliasesRaw, issueTitle string
+	var seriesTitle, providerTitle, aliasesRaw, issueTitle string
 	targetNum := strings.TrimSpace(opts.IssueNumber)
 
 	if strings.TrimSpace(opts.SeriesID) != "" {
-		_ = s.db.QueryRowContext(ctx, "SELECT COALESCE(NULLIF(custom_title, ''), title), COALESCE(search_aliases, '[]') FROM series WHERE id = ?", opts.SeriesID).Scan(&seriesTitle, &aliasesRaw)
+		_ = s.db.QueryRowContext(ctx, "SELECT COALESCE(NULLIF(custom_title, ''), title), title, COALESCE(search_aliases, '[]') FROM series WHERE id = ?", opts.SeriesID).Scan(&seriesTitle, &providerTitle, &aliasesRaw)
 	}
 	if strings.TrimSpace(opts.IssueID) != "" {
 		var dbNum, dbTitle, dbSeriesID string
@@ -399,7 +399,7 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 			}
 			issueTitle = dbTitle
 			if seriesTitle == "" && dbSeriesID != "" {
-				_ = s.db.QueryRowContext(ctx, "SELECT COALESCE(NULLIF(custom_title, ''), title), COALESCE(search_aliases, '[]') FROM series WHERE id = ?", dbSeriesID).Scan(&seriesTitle, &aliasesRaw)
+				_ = s.db.QueryRowContext(ctx, "SELECT COALESCE(NULLIF(custom_title, ''), title), title, COALESCE(search_aliases, '[]') FROM series WHERE id = ?", dbSeriesID).Scan(&seriesTitle, &providerTitle, &aliasesRaw)
 			}
 		}
 	}
@@ -511,6 +511,11 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 	}
 
 	// Rank matches (exact number > album title match > covering pack > others).
+	// When searching in the context of a known series, require the release title to contain
+	// the series title or one of its configured aliases as a whole phrase so stemmed false
+	// positives from indexers (e.g. "Marque.Pages.Disney...T2" for "Marqués") are never
+	// boosted or badged as target matches.
+	seriesCandidates := buildFoldedSeriesCandidates(seriesTitle, providerTitle, seriesAliases)
 	wantNum := normalizeIssueNumKey(targetNum)
 	wantTitleFold := ""
 	if !IsGenericIssueTitle(issueTitle, targetNum) {
@@ -519,6 +524,9 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 
 	for i := range releases {
 		r := &releases[i]
+		if len(seriesCandidates) > 0 && !releaseMatchesFoldedSeries(r.Title, seriesCandidates) {
+			continue
+		}
 		parsedNum := normalizeIssueNumKey(r.Parsed.IssueNumber)
 
 		switch {
@@ -550,6 +558,41 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 		Releases: releases,
 		Queries:  queries,
 	}, nil
+}
+
+func buildFoldedSeriesCandidates(seriesTitle, providerTitle string, aliases []string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(label string) {
+		for _, v := range []string{FoldForTitleMatch(label), FoldForTitleMatch(NormalizeSearchTitle(label))} {
+			if v != "" && !seen[v] {
+				seen[v] = true
+				out = append(out, v)
+			}
+		}
+	}
+	add(seriesTitle)
+	if providerTitle != "" && providerTitle != seriesTitle {
+		add(providerTitle)
+	}
+	for _, a := range aliases {
+		add(a)
+	}
+	return out
+}
+
+func releaseMatchesFoldedSeries(releaseTitle string, candidates []string) bool {
+	folded := FoldForTitleMatch(releaseTitle)
+	if folded == "" {
+		return false
+	}
+	padded := " " + folded + " "
+	for _, c := range candidates {
+		if strings.Contains(padded, " "+c+" ") {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeIssueNumKey(raw string) string {

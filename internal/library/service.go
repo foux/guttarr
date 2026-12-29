@@ -1254,6 +1254,14 @@ func (s *Service) DeleteIssueFiles(ctx context.Context, issueID string) (*Issue,
 		return nil, 0, fmt.Errorf("reset issue status: %w", err)
 	}
 
+	// Mark previously imported download_history rows for this issue as 'deleted' so
+	// auto-import never re-imports the same seeding torrent after the user deletes the file.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE download_history SET status = 'deleted'
+		WHERE issue_id = ? AND status = 'imported'`, issueID); err != nil {
+		return nil, 0, fmt.Errorf("mark download history deleted: %w", err)
+	}
+
 	if err := tx.Commit(); err != nil {
 		return nil, 0, fmt.Errorf("commit file delete tx: %w", err)
 	}

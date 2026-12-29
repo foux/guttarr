@@ -695,9 +695,19 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 	if s.indexers == nil || s.downloaders == nil {
 		return "0 grabbed", nil
 	}
+	rssCfg, err := s.GetRSSSettings(ctx)
+	if err != nil {
+		return "", err
+	}
+	// Load series candidates, languages, and grab history upfront (all rows closed before network I/O!).
+	seriesCandidates, seriesByID, _, grabbedGUIDs, grabbedTitles, err := s.loadRSSMatchingContext(ctx)
+	if err != nil {
+		return "", err
+	}
+
 	today := time.Now().UTC().Format("2006-01-02")
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT i.id, i.series_id, COALESCE(NULLIF(s.custom_title, ''), s.title), i.number
+		SELECT i.id, i.series_id, COALESCE(NULLIF(s.custom_title, ''), s.title), i.number, i.issue_type
 		FROM issues i
 		JOIN series s ON s.id = i.series_id
 		WHERE s.monitored = 1
@@ -709,11 +719,11 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	type wanted struct{ issueID, seriesID, seriesTitle, number string }
+	type wanted struct{ issueID, seriesID, seriesTitle, number, issueType string }
 	var items []wanted
 	for rows.Next() {
 		var w wanted
-		if err := rows.Scan(&w.issueID, &w.seriesID, &w.seriesTitle, &w.number); err == nil {
+		if err := rows.Scan(&w.issueID, &w.seriesID, &w.seriesTitle, &w.number, &w.issueType); err == nil {
 			items = append(items, w)
 		}
 	}
@@ -730,12 +740,47 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 		if err != nil || searchRes == nil || len(searchRes.Releases) == 0 {
 			continue
 		}
-		releases := searchRes.Releases
+		sm := seriesByID[w.seriesID]
+		wantNum := normalizeIssueKey(w.number)
+
 		var best *indexer.Release
-		for i := range releases {
-			if strings.EqualFold(releases[i].Parsed.IssueNumber, w.number) {
-				best = &releases[i]
-				break
+		bestScore := -1
+		for i := range searchRes.Releases {
+			rel := &searchRes.Releases[i]
+			if rel.Parsed.IsPack || strings.TrimSpace(rel.DownloadURL) == "" {
+				continue
+			}
+			// Enforce strict series prefix matching to reject stemmed/unrelated tracker results.
+			if !matchesSeriesStrictForID(seriesCandidates, w.seriesID, rel.Title) {
+				continue
+			}
+			// Exact issue number and issue type match (volume vs special vs omnibus).
+			if normalizeIssueKey(rel.Parsed.IssueNumber) != wantNum || !issueTypeMatchesRelease(w.issueType, rel.Parsed.IssueType) {
+				continue
+			}
+			// Duplicate prevention against download_history.
+			if g := strings.TrimSpace(rel.GUID); g != "" && grabbedGUIDs[g] {
+				continue
+			}
+			if nt := normalizeForMatch(rel.Title); nt != "" && grabbedTitles[nt] {
+				continue
+			}
+			// Hard per-series language filter matching RSS Sync.
+			relLang := strings.ToUpper(strings.TrimSpace(rel.Parsed.Language))
+			if relLang != "" && relLang != "MULTI" && sm.effectiveLang != "" && relLang != sm.effectiveLang {
+				continue
+			}
+			if rel.Protocol == "torrent" && rel.Seeders < rssCfg.MinSeeders {
+				continue
+			}
+
+			effScore := rel.Parsed.Score
+			if sm.effectiveLang != "" && strings.EqualFold(rel.Parsed.Language, sm.effectiveLang) {
+				effScore += 5
+			}
+			if best == nil || effScore > bestScore || (effScore == bestScore && rel.Seeders > best.Seeders) {
+				best = rel
+				bestScore = effScore
 			}
 		}
 		if best == nil {
@@ -744,6 +789,7 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 		clientName, err := s.downloaders.GrabRelease(ctx, downloader.GrabInput{
 			SeriesID:    w.seriesID,
 			IssueID:     w.issueID,
+			GUID:        best.GUID,
 			Title:       best.Title,
 			Indexer:     best.Indexer,
 			Protocol:    best.Protocol,
@@ -751,6 +797,12 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 		})
 		if err != nil {
 			continue
+		}
+		if g := strings.TrimSpace(best.GUID); g != "" {
+			grabbedGUIDs[g] = true
+		}
+		if nt := normalizeForMatch(best.Title); nt != "" {
+			grabbedTitles[nt] = true
 		}
 		grabbed++
 		s.NotifyGrab()

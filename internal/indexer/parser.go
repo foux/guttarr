@@ -32,6 +32,9 @@ var (
 	reRelNumber    = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((?:T(?:ome)?\.?\s*|Vol(?:ume)?\.?\s*|v|#)\s*0*(\d+(?:\.\d{1,2})?))(?:[^\p{L}\p{N}]|$)`)
 	reRelHashNum   = regexp.MustCompile(`(#\s*0*(\d+(?:\.\d{1,2})?))(?:[^\p{L}\p{N}]|$)`)
 	reRelYear      = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])(19\d{2}|20\d{2})(?:[^\p{L}\p{N}]|$)`)
+	reRelLeadTag   = regexp.MustCompile(`^(?:\s*(?:\[[^\]]{1,24}\]|\([^)]{1,24}\))\s*)+`)
+	reRelExt       = regexp.MustCompile(`(?i)\.(?:cbz|cbr|pdf|epub)$`)
+	reRelStandaloneIssue = regexp.MustCompile(`(?:[^\p{L}\p{N}])0*(\d{1,3}(?:\.\d{1,2})?)(?:[^\p{L}\p{N}]|$)`)
 	reRelCBZ   = regexp.MustCompile(`(?i)\bCBZ\b`)
 	reRelCBR   = regexp.MustCompile(`(?i)\bCBR\b`)
 	reRelPDF   = regexp.MustCompile(`(?i)\bPDF\b`)
@@ -234,4 +237,67 @@ func (p ParsedRelease) CoversIssue(targetNum string) bool {
 		return false
 	}
 	return n >= p.PackStart && n <= p.PackEnd
+}
+
+// ExtractSeriesPrefix returns the portion of a release title appearing before the earliest
+// issue, pack, special/omnibus, or year marker (after stripping trailing file extensions and
+// leading non-issue bracket tags such as [FR] or (BD)).
+func ExtractSeriesPrefix(title string) (prefix string, hasMarker bool) {
+	s := strings.TrimSpace(reRelExt.ReplaceAllString(strings.TrimSpace(title), ""))
+	if s == "" {
+		return "", false
+	}
+
+	// Strip leading bracketed/parenthesized tags (e.g. "[FR] ", "(BD) ") unless the tag itself
+	// contains an explicit issue/pack/omnibus/special marker (e.g. "[INTEGRALE]").
+	for {
+		loc := reRelLeadTag.FindStringIndex(s)
+		if loc == nil || loc[0] != 0 || loc[1] <= 0 {
+			break
+		}
+		tag := s[:loc[1]]
+		if reRelPackRange.MatchString(tag) || reRelSpecial.MatchString(tag) || reRelOmnibus.MatchString(tag) || reRelNumber.MatchString(tag) || reRelHashNum.MatchString(tag) {
+			break
+		}
+		rest := strings.TrimLeft(s[loc[1]:], " .-_:")
+		if rest == "" {
+			break
+		}
+		s = rest
+	}
+
+	trimPrefix := func(raw string) string {
+		return strings.TrimRight(strings.TrimSpace(raw), " .-_:[({–—/")
+	}
+
+	// 1. Prefer explicit comic issue/pack/special/omnibus markers so digits inside series titles
+	//    (e.g. "Terminus 1 - T01") or disambiguation years (e.g. "Gaston (2018) - T23") stay intact.
+	earliest := -1
+	consider := func(idx int) {
+		if idx > 0 && (earliest < 0 || idx < earliest) {
+			earliest = idx
+		}
+	}
+	for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelNumber, reRelHashNum} {
+		if loc := re.FindStringIndex(s); loc != nil {
+			consider(loc[0])
+		}
+	}
+	if earliest > 0 {
+		return trimPrefix(s[:earliest]), true
+	}
+
+	// 2. Fallback when no explicit marker exists: earliest standalone 1-3 digit issue number
+	//    (e.g. "Chronosquad-6-...", "Saga 067 (2026)") or 4-digit year (e.g. "...Bonhomme.2026...").
+	if loc := reRelStandaloneIssue.FindStringIndex(s); loc != nil {
+		consider(loc[0])
+	}
+	if loc := reRelYear.FindStringIndex(s); loc != nil {
+		consider(loc[0])
+	}
+	if earliest > 0 {
+		return trimPrefix(s[:earliest]), true
+	}
+
+	return trimPrefix(s), false
 }

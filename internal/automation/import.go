@@ -39,6 +39,7 @@ type ImportFileCandidate struct {
 	SeriesID         string `json:"series_id,omitempty"`
 	IssueID          string `json:"issue_id,omitempty"`
 	AlreadyOnDisk    bool   `json:"already_on_disk"`
+	AlreadyImported  bool   `json:"already_imported,omitempty"`
 	AltFormatSkipped bool   `json:"alt_format_skipped"`
 	DefaultSelected  bool   `json:"default_selected"`
 	Note             string `json:"note,omitempty"`
@@ -129,13 +130,17 @@ func titlesOverlap(a, b string) bool {
 }
 
 type seriesCandidateRow struct {
-	id        string
-	title     string
-	normRaw   string
-	normClean string
+	id            string
+	title         string
+	normRaw       string
+	normClean     string
+	normPublisher string
+	authorTokens  map[string]bool
+	issueTitles   []string
 }
 
-func appendSeriesCandidates(out []seriesCandidateRow, id, title, aliasesRaw string) []seriesCandidateRow {
+func appendSeriesCandidates(out []seriesCandidateRow, id, title, aliasesRaw, publisher string) []seriesCandidateRow {
+	normPub := normalizeForMatch(publisher)
 	add := func(label string) {
 		normRaw := normalizeForMatch(label)
 		normClean := normalizeForMatch(indexer.NormalizeSearchTitle(label))
@@ -143,10 +148,11 @@ func appendSeriesCandidates(out []seriesCandidateRow, id, title, aliasesRaw stri
 			return
 		}
 		out = append(out, seriesCandidateRow{
-			id:        id,
-			title:     label,
-			normRaw:   normRaw,
-			normClean: normClean,
+			id:            id,
+			title:         label,
+			normRaw:       normRaw,
+			normClean:     normClean,
+			normPublisher: normPub,
 		})
 	}
 	add(title)
@@ -161,22 +167,59 @@ func appendSeriesCandidates(out []seriesCandidateRow, id, title, aliasesRaw stri
 	return out
 }
 
+func populateSeriesContextOnCandidates(candidates []seriesCandidateRow, authorsBySeries map[string]map[string]bool, issueTitlesBySeries map[string][]string) {
+	for i := range candidates {
+		candidates[i].authorTokens = authorsBySeries[candidates[i].id]
+		candidates[i].issueTitles = issueTitlesBySeries[candidates[i].id]
+	}
+}
+
+func addAuthorTokens(dst map[string]bool, raw string) {
+	for _, tok := range strings.Fields(normalizeForMatch(raw)) {
+		if len([]rune(tok)) >= 3 {
+			dst[tok] = true
+		}
+	}
+}
+
 func (s *Service) loadAllSeriesForMatch(ctx context.Context) []seriesCandidateRow {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, COALESCE(NULLIF(custom_title, ''), title), title, COALESCE(search_aliases, '[]') FROM series")
+	rows, err := s.db.QueryContext(ctx, "SELECT id, COALESCE(NULLIF(custom_title, ''), title), title, COALESCE(search_aliases, '[]'), COALESCE(publisher, '') FROM series")
 	if err != nil {
 		return nil
 	}
 	var out []seriesCandidateRow
 	for rows.Next() {
-		var id, effTitle, provTitle, aliasesRaw string
-		if err := rows.Scan(&id, &effTitle, &provTitle, &aliasesRaw); err == nil {
-			out = appendSeriesCandidates(out, id, effTitle, aliasesRaw)
+		var id, effTitle, provTitle, aliasesRaw, publisher string
+		if err := rows.Scan(&id, &effTitle, &provTitle, &aliasesRaw, &publisher); err == nil {
+			out = appendSeriesCandidates(out, id, effTitle, aliasesRaw, publisher)
 			if provTitle != "" && provTitle != effTitle {
-				out = appendSeriesCandidates(out, id, provTitle, "")
+				out = appendSeriesCandidates(out, id, provTitle, "", publisher)
 			}
 		}
 	}
 	_ = rows.Close()
+
+	authorsBySeries := make(map[string]map[string]bool)
+	issueTitlesBySeries := make(map[string][]string)
+	if iRows, qErr := s.db.QueryContext(ctx, "SELECT series_id, number, title, COALESCE(writers, ''), COALESCE(artists, '') FROM issues"); qErr == nil {
+		for iRows.Next() {
+			var sid, num, title, writers, artists string
+			if scanErr := iRows.Scan(&sid, &num, &title, &writers, &artists); scanErr == nil {
+				if authorsBySeries[sid] == nil {
+					authorsBySeries[sid] = make(map[string]bool)
+				}
+				addAuthorTokens(authorsBySeries[sid], writers)
+				addAuthorTokens(authorsBySeries[sid], artists)
+				if !indexer.IsGenericIssueTitle(title, num) {
+					if folded := indexer.FoldForTitleMatch(title); folded != "" {
+						issueTitlesBySeries[sid] = append(issueTitlesBySeries[sid], folded)
+					}
+				}
+			}
+		}
+		_ = iRows.Close()
+	}
+	populateSeriesContextOnCandidates(out, authorsBySeries, issueTitlesBySeries)
 
 	// Longest normalized series title/alias first so more specific names win over prefixes.
 	sort.SliceStable(out, func(i, j int) bool {
@@ -185,17 +228,182 @@ func (s *Service) loadAllSeriesForMatch(ctx context.Context) []seriesCandidateRo
 	return out
 }
 
+var leadingTitleArticles = []string{"les ", "des ", "the ", "une ", "le ", "la ", "un ", "an ", "l ", "a "}
+
+func stripLeadingArticle(s string) string {
+	for _, art := range leadingTitleArticles {
+		if strings.HasPrefix(s, art) {
+			if rest := strings.TrimSpace(strings.TrimPrefix(s, art)); rest != "" {
+				return rest
+			}
+		}
+	}
+	return s
+}
+
+func prefixVariants(normPrefix, normPub string) []string {
+	seen := make(map[string]bool, 6)
+	out := make([]string, 0, 6)
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v != "" && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	add(normPrefix)
+	add(stripLeadingArticle(normPrefix))
+	if normPub != "" {
+		if strings.HasPrefix(normPrefix, normPub+" ") {
+			noPub := strings.TrimSpace(strings.TrimPrefix(normPrefix, normPub+" "))
+			add(noPub)
+			add(stripLeadingArticle(noPub))
+		}
+		if strings.HasSuffix(normPrefix, " "+normPub) {
+			noPub := strings.TrimSpace(strings.TrimSuffix(normPrefix, " "+normPub))
+			add(noPub)
+			add(stripLeadingArticle(noPub))
+		}
+	}
+	return out
+}
+
+func candidateTitleVariants(sr seriesCandidateRow) []string {
+	seen := make(map[string]bool, 4)
+	out := make([]string, 0, 4)
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v != "" && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	add(sr.normRaw)
+	add(stripLeadingArticle(sr.normRaw))
+	add(sr.normClean)
+	add(stripLeadingArticle(sr.normClean))
+	return out
+}
+
+func remainderMatchesKnownIssueOrAuthors(rem string, sr seriesCandidateRow) bool {
+	rem = strings.TrimSpace(rem)
+	if rem == "" {
+		return false
+	}
+	// 1. Remainder matches or contains a known non-generic issue/album title of this series
+	//    (excluding titles that merely repeat the series title itself).
+	for _, it := range sr.issueTitles {
+		if it == "" || it == sr.normRaw || it == sr.normClean {
+			continue
+		}
+		if rem == it || containsWholePhrase(rem, it) {
+			return true
+		}
+	}
+	// 2. Every significant token in the remainder belongs to the series's known writers/artists
+	//    (e.g. "Crusaders.Bec.Carvalho.[INTEGRALE]").
+	if len(sr.authorTokens) > 0 {
+		words := strings.Fields(rem)
+		matched := 0
+		for _, w := range words {
+			if len([]rune(w)) < 3 {
+				continue
+			}
+			if !sr.authorTokens[w] {
+				return false
+			}
+			matched++
+		}
+		if matched > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// matchesSeriesCandidateStrict verifies that the release title's series prefix (before any
+// issue/pack/year marker) strictly matches this series candidate — allowing optional leading
+// articles, publisher prefixes, known authors, or known album titles, while rejecting
+// unrelated releases that merely contain a common word (e.g. "Marque Pages", "Les Grandes Marques",
+// "Space Hulk", "Alix Senator").
+func matchesSeriesCandidateStrict(sr seriesCandidateRow, text string) bool {
+	prefixRaw, _ := indexer.ExtractSeriesPrefix(text)
+	if prefixRaw == "" {
+		return false
+	}
+	normPrefix := normalizeForMatch(prefixRaw)
+	normCleanPrefix := normalizeForMatch(indexer.NormalizeSearchTitle(prefixRaw))
+	if normPrefix == "" && normCleanPrefix == "" {
+		return false
+	}
+
+	cands := candidateTitleVariants(sr)
+	if len(cands) == 0 {
+		return false
+	}
+
+	pVars := prefixVariants(normPrefix, sr.normPublisher)
+	if normCleanPrefix != "" && normCleanPrefix != normPrefix {
+		for _, v := range prefixVariants(normCleanPrefix, sr.normPublisher) {
+			pVars = append(pVars, v)
+		}
+	}
+
+	for _, pv := range pVars {
+		for _, cv := range cands {
+			if pv == cv {
+				return true
+			}
+			if strings.HasPrefix(pv, cv+" ") {
+				rem := strings.TrimPrefix(pv, cv+" ")
+				if remainderMatchesKnownIssueOrAuthors(rem, sr) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// matchSeriesStrict finds the best strictly matching series ID for a release title
+// (used by RSS Sync and Auto-Search to prevent false-positive grabs).
+func matchSeriesStrict(seriesList []seriesCandidateRow, text string) string {
+	for _, sr := range seriesList {
+		if matchesSeriesCandidateStrict(sr, text) {
+			return sr.id
+		}
+	}
+	return ""
+}
+
+// matchesSeriesStrictForID checks whether a release title strictly matches any title/alias
+// belonging to the given seriesID.
+func matchesSeriesStrictForID(seriesList []seriesCandidateRow, seriesID, text string) bool {
+	for _, sr := range seriesList {
+		if sr.id == seriesID && matchesSeriesCandidateStrict(sr, text) {
+			return true
+		}
+	}
+	return false
+}
+
 func matchSeriesInText(seriesList []seriesCandidateRow, text string) string {
+	if sid := matchSeriesStrict(seriesList, text); sid != "" {
+		return sid
+	}
+	// Fallback for local download filenames with arbitrary prefixes (e.g. "AAA_Worlds.End.Harem.T12.cbz"):
+	// only allow substring whole-phrase matching for multi-word series titles (>= 2 words) so single-word
+	// titles like "Marqués", "Hulk", "Saga", or "Alix" never false-match unrelated downloads.
 	normText := normalizeForMatch(text)
 	normCleanText := normalizeForMatch(indexer.NormalizeSearchTitle(text))
 	if normText == "" {
 		return ""
 	}
 	for _, sr := range seriesList {
-		if sr.normRaw != "" && containsWholePhrase(normText, sr.normRaw) {
+		if len(strings.Fields(sr.normRaw)) >= 2 && containsWholePhrase(normText, sr.normRaw) {
 			return sr.id
 		}
-		if sr.normClean != "" && (containsWholePhrase(normText, sr.normClean) || containsWholePhrase(normCleanText, sr.normClean)) {
+		if len(strings.Fields(sr.normClean)) >= 2 && (containsWholePhrase(normText, sr.normClean) || containsWholePhrase(normCleanText, sr.normClean)) {
 			return sr.id
 		}
 	}
@@ -348,8 +556,10 @@ func (s *Service) InspectDownload(ctx context.Context, clientID, title, savePath
 	}
 	singleStem := len(distinctStems) <= 1
 
-	// Try download_history first for series/issue hint.
-	histSeriesID, histIssueID := s.matchDownloadHistory(ctx, title)
+	// Load recent download_history once (rows closed immediately) for series/issue hints
+	// and to detect already-imported / deleted releases so seeding torrents are never auto-reimported.
+	historyEntries := s.loadDownloadHistoryEntries(ctx)
+	histSeriesID, histIssueID := matchDownloadHistoryFromEntries(historyEntries, title)
 	seriesList := s.loadAllSeriesForMatch(ctx)
 	if histSeriesID == "" {
 		histSeriesID = matchSeriesInText(seriesList, title)
@@ -408,14 +618,23 @@ func (s *Service) InspectDownload(ctx context.Context, clientID, title, savePath
 			}
 		}
 
+		alreadyImported := false
+		if !alreadyOnDisk && sid != "" && issID != "" {
+			latestStatus := latestHistoryStatusFor(historyEntries, title, sid, issID)
+			if latestStatus == "imported" || latestStatus == "deleted" {
+				alreadyImported = true
+			}
+		}
+
 		insp.Files = append(insp.Files, ImportFileCandidate{
-			Path:          fPath,
-			RelativeName:  relName,
-			Format:        ext,
-			SizeBytes:     size,
-			SeriesID:      sid,
-			IssueID:       issID,
-			AlreadyOnDisk: alreadyOnDisk,
+			Path:            fPath,
+			RelativeName:    relName,
+			Format:          ext,
+			SizeBytes:       size,
+			SeriesID:        sid,
+			IssueID:         issID,
+			AlreadyOnDisk:   alreadyOnDisk,
+			AlreadyImported: alreadyImported,
 		})
 	}
 
@@ -444,13 +663,14 @@ func (s *Service) InspectDownload(ctx context.Context, clientID, title, savePath
 		}
 	}
 
-	// Set DefaultSelected: pre-select matched, non-duplicate-format files that are not yet on disk.
+	// Set DefaultSelected: pre-select matched, non-duplicate-format files that are not yet on disk
+	// and were not previously imported/deleted.
 	// For unmatched files, pre-select only if there are no ready-to-import matched files (so stray extras in a pack
 	// don't block importing the matched volumes).
 	readyMatched := 0
 	for i := range insp.Files {
 		f := &insp.Files[i]
-		if !f.AltFormatSkipped && f.SeriesID != "" && f.IssueID != "" && !f.AlreadyOnDisk {
+		if !f.AltFormatSkipped && f.SeriesID != "" && f.IssueID != "" && !f.AlreadyOnDisk && !f.AlreadyImported {
 			readyMatched++
 		}
 	}
@@ -465,6 +685,9 @@ func (s *Service) InspectDownload(ctx context.Context, clientID, title, savePath
 		case f.AlreadyOnDisk:
 			f.DefaultSelected = false
 			f.Note = "Already on disk"
+		case f.AlreadyImported:
+			f.DefaultSelected = false
+			f.Note = "Previously imported"
 		default:
 			f.DefaultSelected = true
 			f.Note = "Ready to import"
@@ -546,6 +769,7 @@ func (s *Service) listEnrichedQueueWithHealth(ctx context.Context) ([]EnrichedQu
 		eq.FileCount = len(insp.Files)
 		readyNew := 0
 		alreadyOwned := 0
+		alreadyImported := 0
 		unmatched := 0
 		for _, f := range insp.Files {
 			if f.AltFormatSkipped {
@@ -555,23 +779,30 @@ func (s *Service) listEnrichedQueueWithHealth(ctx context.Context) ([]EnrichedQu
 				unmatched++
 			} else if f.AlreadyOnDisk {
 				alreadyOwned++
+			} else if f.AlreadyImported {
+				alreadyImported++
 			} else {
 				readyNew++
 			}
 		}
 
 		switch {
-		case readyNew == 0 && unmatched == 0 && (alreadyOwned > 0 || hasImportedHistoryMatch(importedTitles, item.Title)):
+		case readyNew == 0 && unmatched == 0 && (alreadyOwned > 0 || alreadyImported > 0 || hasImportedHistoryMatch(importedTitles, item.Title)):
 			eq.ImportState = "imported"
-			if alreadyOwned == 1 {
+			switch {
+			case alreadyOwned == 1:
 				eq.ImportDetail = "Imported (1 file in library)"
-			} else {
+			case alreadyOwned > 1:
 				eq.ImportDetail = fmt.Sprintf("Imported (%d files in library)", alreadyOwned)
+			case alreadyImported > 0:
+				eq.ImportDetail = "Previously imported (file removed from library)"
+			default:
+				eq.ImportDetail = "Imported into library"
 			}
-		case unmatched > 0 && alreadyOwned == 0 && readyNew == 0:
+		case unmatched > 0 && alreadyOwned == 0 && alreadyImported == 0 && readyNew == 0:
 			eq.ImportState = "needs_manual_import"
 			eq.ImportDetail = fmt.Sprintf("%d unmatched file(s) — select series & issue", unmatched)
-		case unmatched > 0 || (readyNew > 0 && alreadyOwned > 0):
+		case unmatched > 0 || (readyNew > 0 && (alreadyOwned > 0 || alreadyImported > 0)):
 			eq.ImportState = "partial"
 			parts := make([]string, 0, 3)
 			if readyNew > 0 {
@@ -579,6 +810,9 @@ func (s *Service) listEnrichedQueueWithHealth(ctx context.Context) ([]EnrichedQu
 			}
 			if alreadyOwned > 0 {
 				parts = append(parts, fmt.Sprintf("%d on disk", alreadyOwned))
+			}
+			if alreadyImported > 0 {
+				parts = append(parts, fmt.Sprintf("%d previously imported", alreadyImported))
 			}
 			if unmatched > 0 {
 				parts = append(parts, fmt.Sprintf("%d unmatched", unmatched))
@@ -768,23 +1002,36 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 	return res, nil
 }
 
-func (s *Service) matchDownloadHistory(ctx context.Context, releaseTitle string) (seriesID, issueID string) {
-	type histEntry struct{ seriesID, issueID, title string }
-	var history []histEntry
+type downloadHistoryEntry struct {
+	seriesID string
+	issueID  string
+	title    string
+	status   string
+}
+
+func (s *Service) loadDownloadHistoryEntries(ctx context.Context) []downloadHistoryEntry {
+	var history []downloadHistoryEntry
 	if hRows, err := s.db.QueryContext(ctx, `
-		SELECT COALESCE(series_id, ''), COALESCE(issue_id, ''), release_title
+		SELECT COALESCE(series_id, ''), COALESCE(issue_id, ''), release_title, status
 		FROM download_history
-		WHERE status IN ('grabbed', 'imported') AND series_id IS NOT NULL AND series_id != ''
-		ORDER BY created_at DESC LIMIT 80`); err == nil {
+		WHERE status IN ('grabbed', 'imported', 'deleted')
+		ORDER BY created_at DESC LIMIT 1000`); err == nil {
 		for hRows.Next() {
-			var e histEntry
-			if err := hRows.Scan(&e.seriesID, &e.issueID, &e.title); err == nil {
+			var e downloadHistoryEntry
+			if err := hRows.Scan(&e.seriesID, &e.issueID, &e.title, &e.status); err == nil {
 				history = append(history, e)
 			}
 		}
 		_ = hRows.Close()
 	}
+	return history
+}
+
+func matchDownloadHistoryFromEntries(history []downloadHistoryEntry, releaseTitle string) (seriesID, issueID string) {
 	for _, e := range history {
+		if e.seriesID == "" {
+			continue
+		}
 		if titlesOverlap(e.title, releaseTitle) {
 			return e.seriesID, e.issueID
 		}
@@ -792,9 +1039,31 @@ func (s *Service) matchDownloadHistory(ctx context.Context, releaseTitle string)
 	return "", ""
 }
 
+// latestHistoryStatusFor returns the status of the newest download_history entry matching
+// this completed download and target (seriesID, issueID). If the user explicitly re-grabbed
+// the same release, the newest row will be "grabbed" (allowing import); otherwise an earlier
+// "imported" or "deleted" row prevents auto-import from re-importing a seeding torrent.
+func latestHistoryStatusFor(history []downloadHistoryEntry, torrentTitle, seriesID, issueID string) string {
+	for _, e := range history {
+		if e.seriesID != "" && e.seriesID != seriesID {
+			continue
+		}
+		if e.issueID != "" && e.issueID != issueID {
+			continue
+		}
+		if e.issueID == "" && e.seriesID != seriesID {
+			continue
+		}
+		if titlesOverlap(e.title, torrentTitle) {
+			return e.status
+		}
+	}
+	return ""
+}
+
 func (s *Service) loadImportedHistoryTitles(ctx context.Context) []string {
 	var titles []string
-	rows, err := s.db.QueryContext(ctx, "SELECT release_title FROM download_history WHERE status = 'imported' ORDER BY created_at DESC LIMIT 200")
+	rows, err := s.db.QueryContext(ctx, "SELECT release_title FROM download_history WHERE status IN ('imported', 'deleted') ORDER BY created_at DESC LIMIT 500")
 	if err != nil {
 		return nil
 	}
@@ -893,7 +1162,7 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 			if cand.AltFormatSkipped || cand.SeriesID == "" || cand.IssueID == "" {
 				continue
 			}
-			if cand.AlreadyOnDisk {
+			if cand.AlreadyOnDisk || cand.AlreadyImported {
 				skipped++
 				continue
 			}

@@ -254,3 +254,88 @@ func TestBuildSearchQueriesWithAliasesAndSmartSearch(t *testing.T) {
 	assert.Equal(t, "Shingeki no Kyojin 34", res.Releases[0].MatchedQuery)
 	assert.True(t, res.Releases[0].MatchesTarget)
 }
+
+func TestExtractSeriesPrefix(t *testing.T) {
+	cases := []struct {
+		title      string
+		wantPrefix string
+		wantMarker bool
+	}{
+		{"Marqués - T02 - Tome 2.cbz", "Marqués", true},
+		{"Marque.Pages.Disney.Les.Grands.Classiques.T2.Tracy.De.Sousa.2020.FR.[PDF]-NoTag", "Marque.Pages.Disney.Les.Grands.Classiques", true},
+		{"[FR] Marqués - T02.cbz", "Marqués", true},
+		{"(BD) Les Marqués T02 FR.cbz", "Les Marqués", true},
+		{"Crusaders.Bec.Carvalho.[INTEGRALE].2019.FR.[PDF]-Folkscanomy", "Crusaders.Bec.Carvalho", true},
+		{"Terminus 1 - T01.cbz", "Terminus 1", true},
+		{"Chronosquad-6-Chapeaux.melons.et.hordes.de.huns.[PDF]-NOTAG.pdf", "Chronosquad", true},
+		{"Saga 067 (2026) (CBZ)", "Saga", true},
+		{"Lucky.Luke.Vu.Par.La.Longue.Marche.De.Lucky.Luke.Matthieu.Bonhomme.2026.FR.[CBZ]-NoD", "Lucky.Luke.Vu.Par.La.Longue.Marche.De.Lucky.Luke.Matthieu.Bonhomme", true},
+		{"One.Piece.T01-T05.FR.CBZ", "One.Piece", true},
+		{"Young.Black.Jack.Pack.T01-T05.FRENCH", "Young.Black.Jack", true},
+		{"Gaston (2018) - T23.cbz", "Gaston (2018)", true},
+		{"Unrelated Without Any Marker", "Unrelated Without Any Marker", false},
+	}
+
+	for _, tc := range cases {
+		prefix, hasMarker := indexer.ExtractSeriesPrefix(tc.title)
+		assert.Equal(t, tc.wantMarker, hasMarker, "hasMarker mismatch for %q", tc.title)
+		assert.Equal(t, tc.wantPrefix, prefix, "prefix mismatch for %q", tc.title)
+	}
+}
+
+func TestSearchSmartDoesNotBoostUnrelatedSeriesRelease(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "unrelated_search.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, default_naming_template, created_at, updated_at)
+		VALUES ('rf-1', 'BDs', ?, 'bd', 'bedetheque', '{Series Title} - T{Issue:00}.{Ext}', ?, ?)`, tmp, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
+		VALUES ('ser-marques', 'rf-1', 'Marqués', 'Marqués', 'marqués', 'bd', 'bedetheque', 'continuing', 'Delcourt', 2021, 1, ?, ?)`, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-2', 'ser-marques', '2', 2, 'volume', 'Tome 2', '2022-03-23', 1, 'wanted', ?, ?)`, now, now)
+	require.NoError(t, err)
+
+	prowlarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{
+				"guid": "fake-disney", "title": "Marque.Pages.Disney.Les.Grands.Classiques.T2.Tracy.De.Sousa.2020.FR.[PDF]-NoTag",
+				"indexer": "C411", "protocol": "torrent", "downloadUrl": "http://dl/fake", "seeders": 40, "size": 3995801,
+			},
+			{
+				"guid": "real-marques", "title": "Marques.T02.2022.FR.[CBZ]-Good",
+				"indexer": "C411", "protocol": "torrent", "downloadUrl": "http://dl/real", "seeders": 5, "size": 150000000,
+			},
+		})
+	}))
+	defer prowlarr.Close()
+
+	svc := indexer.NewService(db, prowlarr.Client())
+	_, err = svc.UpdateProwlarrConfig(ctx, true, prowlarr.URL, "api-key", "7030")
+	require.NoError(t, err)
+
+	res, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID:    "ser-marques",
+		IssueID:     "iss-2",
+		IssueNumber: "2",
+		Smart:       true,
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Releases, 2)
+
+	assert.Equal(t, "real-marques", res.Releases[0].GUID)
+	assert.True(t, res.Releases[0].MatchesTarget)
+	assert.Equal(t, "exact", res.Releases[0].MatchKind)
+
+	assert.Equal(t, "fake-disney", res.Releases[1].GUID)
+	assert.False(t, res.Releases[1].MatchesTarget, "stemmed false positive must not be flagged as MatchesTarget")
+	assert.Equal(t, "", res.Releases[1].MatchKind)
+}
