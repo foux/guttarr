@@ -62,15 +62,19 @@ type ManualImportItem struct {
 
 // ManualImportRequest executes a manual interactive import.
 type ManualImportRequest struct {
-	ReleaseTitle string             `json:"release_title,omitempty"`
-	Items        []ManualImportItem `json:"items"`
+	ReleaseTitle    string             `json:"release_title,omitempty"`
+	ClientID        string             `json:"client_id,omitempty"`
+	DownloadID      string             `json:"download_id,omitempty"`
+	ApplyPostImport bool               `json:"apply_post_import,omitempty"`
+	Items           []ManualImportItem `json:"items"`
 }
 
 // ManualImportResult summarizes a manual import execution.
 type ManualImportResult struct {
-	Imported int      `json:"imported"`
-	Skipped  int      `json:"skipped"`
-	Errors   []string `json:"errors,omitempty"`
+	Imported         int      `json:"imported"`
+	Skipped          int      `json:"skipped"`
+	Errors           []string `json:"errors,omitempty"`
+	PostImportAction string   `json:"post_import_action,omitempty"`
 }
 
 var (
@@ -1044,6 +1048,20 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 		}
 	}
 
+	if res.Imported > 0 && len(res.Errors) == 0 && req.ApplyPostImport &&
+		strings.TrimSpace(req.ClientID) != "" && strings.TrimSpace(req.DownloadID) != "" && s.downloaders != nil {
+		mappings, _ := s.ListMappings(ctx)
+		localPath := s.resolveQueueItemLocalPath(ctx, mappings, req.ClientID, req.DownloadID)
+		desc, postErr := s.applyPostImportAction(ctx, req.ClientID, req.DownloadID, localPath, req.ReleaseTitle, mappings)
+		if postErr != nil {
+			slog.Warn("manual import post-import client action failed",
+				"client_id", req.ClientID, "download_id", req.DownloadID, "error", postErr)
+			res.Errors = append(res.Errors, fmt.Sprintf("post-import action failed: %v", postErr))
+		} else if desc != "" {
+			res.PostImportAction = desc
+		}
+	}
+
 	return res, nil
 }
 
@@ -1186,11 +1204,22 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 		return "", err
 	}
 
+	type downloadTracker struct {
+		clientID       string
+		downloadID     string
+		title          string
+		localPath      string
+		unmatchedCount int
+		importedCount  int
+		failedCount    int
+	}
 	type importWorkItem struct {
 		torrentTitle string
 		cand         ImportFileCandidate
+		tracker      *downloadTracker
 	}
 	var work []importWorkItem
+	var trackers []*downloadTracker
 	skipped := 0
 
 	var ic *inspectContext
@@ -1205,15 +1234,30 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 		if err != nil || len(insp.Files) == 0 {
 			continue
 		}
+		tr := &downloadTracker{
+			clientID:   item.ClientID,
+			downloadID: item.ID,
+			title:      item.Title,
+			localPath:  insp.LocalPath,
+		}
+		addedForItem := false
 		for _, cand := range insp.Files {
-			if cand.AltFormatSkipped || cand.SeriesID == "" || cand.IssueID == "" {
+			if cand.AltFormatSkipped {
+				continue
+			}
+			if cand.SeriesID == "" || cand.IssueID == "" {
+				tr.unmatchedCount++
 				continue
 			}
 			if cand.AlreadyOnDisk || cand.AlreadyImported {
 				skipped++
 				continue
 			}
-			work = append(work, importWorkItem{torrentTitle: item.Title, cand: cand})
+			work = append(work, importWorkItem{torrentTitle: item.Title, cand: cand, tracker: tr})
+			addedForItem = true
+		}
+		if addedForItem {
+			trackers = append(trackers, tr)
 		}
 	}
 
@@ -1265,11 +1309,17 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 		if _, err := s.importSingleFile(jobCtx, settings, w.cand.SeriesID, w.cand.IssueID, w.cand.Path); err != nil {
 			slog.Warn("auto-import failed", "title", w.torrentTitle, "file", w.cand.RelativeName, "error", err)
 			failed++
+			if w.tracker != nil {
+				w.tracker.failedCount++
+			}
 			errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", w.cand.RelativeName, err))
 			continue
 		}
 		s.markHistoryImported(jobCtx, w.cand.SeriesID, w.cand.IssueID, w.torrentTitle)
 		imported++
+		if w.tracker != nil {
+			w.tracker.importedCount++
+		}
 
 		key := w.torrentTitle + "|" + w.cand.SeriesID
 		b, ok := autoBatchByKey[key]
@@ -1308,6 +1358,19 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 		}
 	}
 
+	// Execute configured post-import client actions (move qBittorrent category / remove completed NZB & folder)
+	// ONLY for downloads where every eligible file succeeded and zero unmatched comic files remain.
+	if jobCtx.Err() == nil && ic != nil {
+		for _, tr := range trackers {
+			if tr.importedCount > 0 && tr.failedCount == 0 && tr.unmatchedCount == 0 {
+				if _, postErr := s.applyPostImportAction(ctx, tr.clientID, tr.downloadID, tr.localPath, tr.title, ic.mappings); postErr != nil {
+					slog.Warn("auto-import post-import client action failed",
+						"title", tr.title, "client_id", tr.clientID, "download_id", tr.downloadID, "error", postErr)
+				}
+			}
+		}
+	}
+
 	summary := fmt.Sprintf("%d imported", imported)
 	if failed > 0 {
 		summary = fmt.Sprintf("%d imported, %d failed (%s)", imported, failed, errMsgs[len(errMsgs)-1])
@@ -1332,4 +1395,113 @@ func detectedSourceFormat(srcPath string) string {
 		return detected
 	}
 	return strings.TrimPrefix(strings.ToLower(filepath.Ext(srcPath)), ".")
+}
+
+func (s *Service) resolveQueueItemLocalPath(ctx context.Context, mappings []RemotePathMapping, clientID, downloadID string) string {
+	if s.downloaders == nil {
+		return ""
+	}
+	queue, err := s.downloaders.ListQueue(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, it := range queue {
+		if it.ClientID == clientID && it.ID == downloadID {
+			return ResolveLocalPath(mappings, it.ClientID, it.SavePath)
+		}
+	}
+	return ""
+}
+
+func (s *Service) applyPostImportAction(ctx context.Context, clientID, downloadID, localPath, title string, mappings []RemotePathMapping) (string, error) {
+	if s.downloaders == nil {
+		return "", nil
+	}
+	res, err := s.downloaders.PostImportAction(ctx, clientID, downloadID)
+	if err != nil {
+		return "", err
+	}
+	if res == nil {
+		return "", nil
+	}
+	desc := res.Description
+	if res.ShouldCleanLocal && strings.TrimSpace(localPath) != "" {
+		cleaned, cleanErr := s.cleanupCompletedNZBPath(ctx, localPath, mappings)
+		if cleanErr != nil {
+			slog.Warn("failed to clean up completed NZB local path", "title", title, "path", localPath, "error", cleanErr)
+			return desc, cleanErr
+		}
+		if cleaned {
+			if desc != "" {
+				desc += " and deleted download folder"
+			} else {
+				desc = "deleted download folder"
+			}
+		}
+	}
+	return desc, nil
+}
+
+// cleanupCompletedNZBPath safely removes a completed Usenet download folder or file on disk
+// after its contents have been imported into the library. It refuses to delete symlinks,
+// filesystem roots, remote-path-mapping root directories, or any path overlapping a library root folder.
+func (s *Service) cleanupCompletedNZBPath(ctx context.Context, localPath string, mappings []RemotePathMapping) (bool, error) {
+	cleanPath := filepath.Clean(strings.TrimSpace(localPath))
+	if cleanPath == "" || cleanPath == "." || !filepath.IsAbs(cleanPath) {
+		return false, nil
+	}
+	parent := filepath.Dir(cleanPath)
+	if parent == cleanPath || filepath.Dir(parent) == parent {
+		return false, fmt.Errorf("refusing to delete top-level path %q", cleanPath)
+	}
+
+	// Never delete a configured remote path mapping root directory itself (only children inside it).
+	for _, m := range mappings {
+		mLocal := filepath.Clean(strings.TrimSpace(m.LocalPath))
+		if mLocal != "" && cleanPath == mLocal {
+			return false, fmt.Errorf("refusing to delete download mapping root %q", cleanPath)
+		}
+	}
+
+	// Never delete any library root folder, anything inside one, or any ancestor of one.
+	var rfPaths []string
+	if rows, err := s.db.QueryContext(ctx, "SELECT path FROM root_folders"); err == nil {
+		for rows.Next() {
+			var p string
+			if scanErr := rows.Scan(&p); scanErr == nil && strings.TrimSpace(p) != "" {
+				rfPaths = append(rfPaths, filepath.Clean(p))
+			}
+		}
+		_ = rows.Close()
+	}
+	sep := string(os.PathSeparator)
+	for _, rf := range rfPaths {
+		if cleanPath == rf || strings.HasPrefix(cleanPath, rf+sep) || strings.HasPrefix(rf, cleanPath+sep) {
+			return false, fmt.Errorf("refusing to delete path overlapping library root folder %q", rf)
+		}
+	}
+
+	fi, err := os.Lstat(cleanPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return false, fmt.Errorf("refusing to delete symlinked path %q", cleanPath)
+	}
+	if fi.IsDir() {
+		if err := os.RemoveAll(cleanPath); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	if fi.Mode().IsRegular() {
+		if err := os.Remove(cleanPath); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, nil
 }

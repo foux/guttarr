@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   api,
   formatBytes,
+  type DownloadClientInfo,
   type ImportFileCandidate,
   type Issue,
   type Series,
 } from '../lib/api';
 
 export interface ManualImportTarget {
+  id?: string;
   title: string;
   client_id?: string;
   save_path?: string;
@@ -57,6 +59,47 @@ export function ManualImportModal({
   const [rows, setRows] = useState<DraftRow[]>([]);
   const [applyAllSeriesId, setApplyAllSeriesId] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [downloadClient, setDownloadClient] = useState<DownloadClientInfo | null>(null);
+  const [applyPostImport, setApplyPostImport] = useState(true);
+
+  useEffect(() => {
+    if (item.isFolder || !item.client_id || !item.id) {
+      setDownloadClient(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .listDownloadClients()
+      .then((res) => {
+        if (cancelled) return;
+        const found = res.clients.find((c) => c.id === item.client_id) || null;
+        setDownloadClient(found);
+        setApplyPostImport(true);
+      })
+      .catch(() => {
+        if (!cancelled) setDownloadClient(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [item.client_id, item.id, item.isFolder]);
+
+  const postImportConfig = useMemo(() => {
+    if (item.isFolder || !item.client_id || !item.id || !downloadClient) return null;
+    if (downloadClient.client_type === 'qbittorrent' && downloadClient.post_import_category) {
+      return {
+        label: `Move torrent to category "${downloadClient.post_import_category}" after import`,
+        hint: `Keeps seeding in ${downloadClient.name}, hides from Guttarr queue`,
+      };
+    }
+    if (downloadClient.client_type !== 'qbittorrent' && downloadClient.remove_completed) {
+      return {
+        label: `Remove NZB from ${downloadClient.name} history & delete download folder after import`,
+        hint: 'Safe: library copy is already hardlinked / converted',
+      };
+    }
+    return null;
+  }, [downloadClient, item.client_id, item.id, item.isFolder]);
 
   // Lock background page scroll & allow Escape to close.
   useEffect(() => {
@@ -264,8 +307,16 @@ export function ManualImportModal({
     setSubmitting(true);
     setError(null);
     try {
+      const shouldApplyPostImport = Boolean(postImportConfig && applyPostImport);
       const res = await api.executeManualImport({
         release_title: item.title,
+        ...(shouldApplyPostImport && !item.isFolder && item.client_id && item.id
+          ? {
+              client_id: item.client_id,
+              download_id: item.id,
+              apply_post_import: true,
+            }
+          : {}),
         items: selectedRows.map((r) => ({
           path: r.candidate.path,
           series_id: r.seriesId,
@@ -282,8 +333,9 @@ export function ManualImportModal({
         }
         return;
       }
+      const postSuffix = res.post_import_action ? ` · ${res.post_import_action}` : '';
       onImported(
-        `Imported ${res.imported} file(s) from ${item.title} (hardlinked, enriched, and ComicInfo.xml synced).`,
+        `Imported ${res.imported} file(s) from ${item.title} (hardlinked, enriched, and ComicInfo.xml synced)${postSuffix}.`,
       );
       onClose();
     } catch (err) {
@@ -533,38 +585,54 @@ export function ManualImportModal({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800 bg-zinc-950/70 px-5 py-3.5 text-xs">
-          <div className="text-zinc-300">
-            <strong className="text-white">{stats.readyCount}</strong> file(s) ready to import
-            {stats.replaceCount > 0 && (
-              <span className="text-amber-300">
-                {' '}
-                · {stats.replaceCount} will replace existing file
-              </span>
-            )}
-            {stats.blockingIssues > 0 && (
-              <span className="text-orange-300">
-                {' '}
-                · {stats.blockingIssues} selected row(s) need attention
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="cursor-pointer rounded-xl border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={submitting || stats.readyCount === 0 || stats.blockingIssues > 0}
-              onClick={() => void handleSubmit()}
-              className="cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {submitting ? 'Importing…' : `Import ${stats.readyCount} selected file(s)`}
-            </button>
+        <div className="space-y-3 border-t border-zinc-800 bg-zinc-950/70 px-5 py-3.5 text-xs">
+          {postImportConfig && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2">
+              <label className="flex cursor-pointer items-center gap-2 font-medium text-amber-100">
+                <input
+                  type="checkbox"
+                  checked={applyPostImport}
+                  onChange={(e) => setApplyPostImport(e.target.checked)}
+                  className="h-4 w-4 accent-amber-500"
+                />
+                <span>{postImportConfig.label}</span>
+              </label>
+              <span className="text-[11px] text-zinc-400">{postImportConfig.hint}</span>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="text-zinc-300">
+              <strong className="text-white">{stats.readyCount}</strong> file(s) ready to import
+              {stats.replaceCount > 0 && (
+                <span className="text-amber-300">
+                  {' '}
+                  · {stats.replaceCount} will replace existing file
+                </span>
+              )}
+              {stats.blockingIssues > 0 && (
+                <span className="text-orange-300">
+                  {' '}
+                  · {stats.blockingIssues} selected row(s) need attention
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="cursor-pointer rounded-xl border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={submitting || stats.readyCount === 0 || stats.blockingIssues > 0}
+                onClick={() => void handleSubmit()}
+                className="cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {submitting ? 'Importing…' : `Import ${stats.readyCount} selected file(s)`}
+              </button>
+            </div>
           </div>
         </div>
       </div>

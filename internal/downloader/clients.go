@@ -240,18 +240,20 @@ func parseBencodeString(data []byte, pos int) ([]byte, int, bool) {
 
 // ClientConfig represents a configured download client.
 type ClientConfig struct {
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	ClientType string    `json:"client_type"` // qbittorrent | sabnzbd | nzbget
-	URL        string    `json:"url"`
-	Username   string    `json:"username"`
-	Password   string    `json:"password,omitempty"`
-	APIKey     string    `json:"api_key,omitempty"`
-	HasSecret  bool      `json:"has_secret"`
-	Category   string    `json:"category"`
-	Priority   int       `json:"priority"`
-	Enabled    bool      `json:"enabled"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID                 string    `json:"id"`
+	Name               string    `json:"name"`
+	ClientType         string    `json:"client_type"` // qbittorrent | sabnzbd | nzbget
+	URL                string    `json:"url"`
+	Username           string    `json:"username"`
+	Password           string    `json:"password,omitempty"`
+	APIKey             string    `json:"api_key,omitempty"`
+	HasSecret          bool      `json:"has_secret"`
+	Category           string    `json:"category"`
+	PostImportCategory string    `json:"post_import_category"`
+	RemoveCompleted    bool      `json:"remove_completed"`
+	Priority           int       `json:"priority"`
+	Enabled            bool      `json:"enabled"`
+	CreatedAt          time.Time `json:"created_at"`
 }
 
 // QueueItem represents a single active or completed download across any client.
@@ -658,6 +660,78 @@ func fetchQBittorrentQueue(ctx context.Context, c *http.Client, cfg ClientConfig
 	return out, resp.StatusCode, nil
 }
 
+func (s *Service) setQBittorrentCategoryWithSession(ctx context.Context, cfg ClientConfig, hash, targetCategory string) error {
+	attempt := func(sess *qbitSession) (int, error) {
+		if err := s.ensureQBitLoggedIn(ctx, sess, cfg); err != nil {
+			return 0, err
+		}
+		code, err := qbitSetCategory(ctx, sess.client, cfg, hash, targetCategory)
+		if err != nil && code == http.StatusConflict {
+			// qBittorrent returns 409 Conflict when the target category does not exist yet.
+			if createCode, createErr := qbitCreateCategory(ctx, sess.client, cfg, targetCategory); createErr != nil {
+				return createCode, createErr
+			}
+			return qbitSetCategory(ctx, sess.client, cfg, hash, targetCategory)
+		}
+		return code, err
+	}
+
+	sess := s.getQBitSession(cfg)
+	code, err := attempt(sess)
+	if err != nil && code == http.StatusForbidden {
+		sess = s.resetQBitSession(cfg, sess)
+		_, err = attempt(sess)
+	}
+	return err
+}
+
+func qbitSetCategory(ctx context.Context, client *http.Client, cfg ClientConfig, hash, targetCategory string) (int, error) {
+	form := url.Values{}
+	form.Set("hashes", strings.TrimSpace(hash))
+	form.Set("category", strings.TrimSpace(targetCategory))
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL+"/api/v2/torrents/setCategory", strings.NewReader(form.Encode()))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, redact.Error(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	respBody, _ := readBoundedBody(resp.Body, maxSmallControlRespBytes)
+	if resp.StatusCode >= 400 {
+		return resp.StatusCode, fmt.Errorf("qbittorrent setCategory HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+	return resp.StatusCode, nil
+}
+
+func qbitCreateCategory(ctx context.Context, client *http.Client, cfg ClientConfig, category string) (int, error) {
+	form := url.Values{}
+	form.Set("category", strings.TrimSpace(category))
+	form.Set("savePath", "")
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL+"/api/v2/torrents/createCategory", strings.NewReader(form.Encode()))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, redact.Error(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	respBody, _ := readBoundedBody(resp.Body, maxSmallControlRespBytes)
+	// Ignore 409 Conflict if another concurrent call created the category first.
+	if resp.StatusCode >= 400 && resp.StatusCode != http.StatusConflict {
+		return resp.StatusCode, fmt.Errorf("qbittorrent createCategory HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+	return resp.StatusCode, nil
+}
+
 // --- SABnzbd JSON API ---
 
 func categoryMatches(want, got string) bool {
@@ -954,6 +1028,37 @@ func queueSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig) ([
 	return out, nil
 }
 
+func deleteSABnzbdHistory(ctx context.Context, client *http.Client, cfg ClientConfig, nzoID string) error {
+	u := fmt.Sprintf("%s/api?mode=history&name=delete&del_files=1&value=%s&output=json&apikey=%s",
+		cfg.URL, url.QueryEscape(strings.TrimSpace(nzoID)), url.QueryEscape(cfg.APIKey))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return redact.Error(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("sabnzbd history delete HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Status bool   `json:"status"`
+		Error  string `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONRespBytes)).Decode(&payload); err != nil {
+		return err
+	}
+	if !payload.Status {
+		if payload.Error != "" {
+			return fmt.Errorf("sabnzbd history delete failed: %s", payload.Error)
+		}
+		return errors.New("sabnzbd history delete returned status=false")
+	}
+	return nil
+}
+
 // --- NZBGet JSON-RPC API ---
 
 func callNZBGet(ctx context.Context, client *http.Client, cfg ClientConfig, method string, params []any, result any) error {
@@ -1159,4 +1264,15 @@ func queueNZBGet(ctx context.Context, client *http.Client, cfg ClientConfig) ([]
 	}
 
 	return out, nil
+}
+
+func deleteNZBGetHistory(ctx context.Context, client *http.Client, cfg ClientConfig, nzbID int) error {
+	var ok bool
+	if err := callNZBGet(ctx, client, cfg, "editqueue", []any{"HistoryFinalDelete", 0, "", []int{nzbID}}, &ok); err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("nzbget HistoryFinalDelete returned false for NZBID %d", nzbID)
+	}
+	return nil
 }
