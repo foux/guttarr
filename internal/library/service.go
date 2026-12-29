@@ -89,6 +89,8 @@ type Series struct {
 	RootFolderPath             string       `json:"root_folder_path"`
 	FolderName                 string       `json:"folder_name"`
 	Title                      string       `json:"title"`
+	ProviderTitle              string       `json:"provider_title"`
+	CustomTitle                string       `json:"custom_title"`
 	SortTitle                  string       `json:"sort_title"`
 	MediaType                  string       `json:"media_type"`
 	PrimaryMetadataProvider    string       `json:"primary_metadata_provider"`
@@ -134,6 +136,7 @@ type SeriesDetail struct {
 type AddSeriesInput struct {
 	RootFolderID     string
 	FolderName       string
+	CustomTitle      string
 	Provider         string
 	ExternalID       string
 	MediaType        string
@@ -203,18 +206,24 @@ func (s *Service) AddSeries(ctx context.Context, in AddSeriesInput) (*SeriesDeta
 		return nil, fmt.Errorf("fetch series metadata: %w", err)
 	}
 
+	customTitle, err := normalizeCustomTitle(in.CustomTitle)
+	if err != nil {
+		return nil, err
+	}
+	effectiveTitle := effectiveSeriesTitle(details.Title, customTitle)
+
 	folderName := sanitizeFolderName(in.FolderName)
 	if folderName == "" {
 		var folderTpl string
 		_ = s.db.QueryRowContext(ctx, "SELECT series_folder_template FROM file_management_settings WHERE id = 1").Scan(&folderTpl)
 		folderName = sanitizeFolderName(files.FormatSeriesFolder(folderTpl, files.SeriesNamingInfo{
-			Title:     details.Title,
+			Title:     effectiveTitle,
 			StartYear: details.StartYear,
 			Publisher: details.Publisher,
 		}))
 	}
 	if folderName == "" {
-		folderName = sanitizeFolderName(details.Title)
+		folderName = sanitizeFolderName(effectiveTitle)
 	}
 	if folderName == "" {
 		folderName = in.Provider + "-" + in.ExternalID
@@ -249,12 +258,12 @@ func (s *Service) AddSeries(ctx context.Context, in AddSeriesInput) (*SeriesDeta
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO series (
-			id, root_folder_id, folder_name, title, sort_title, media_type,
+			id, root_folder_id, folder_name, title, custom_title, sort_title, media_type,
 			primary_metadata_provider, status, publisher, imprint, start_year, synopsis, cover_url,
 			language_iso, genres, tags, age_rating, series_group, community_rating,
 			monitored, monitor_policy, monitor_specials, monitor_omnibuses, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		seriesID, in.RootFolderID, folderName, details.Title, computeSortTitle(details.Title), mediaType,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		seriesID, in.RootFolderID, folderName, details.Title, customTitle, computeSortTitle(effectiveTitle), mediaType,
 		in.Provider, normalizeStatus(details.Status), details.Publisher, details.Imprint, details.StartYear, details.Synopsis, details.CoverURL,
 		storedLang, details.Genres, details.Tags, details.AgeRating, details.SeriesGroup, details.CommunityRating,
 		boolToInt(seriesMonitored), storedPolicy, storedSpec, storedOmni, now, now,
@@ -323,7 +332,8 @@ func (s *Service) AddSeries(ctx context.Context, in AddSeriesInput) (*SeriesDeta
 // ListSeries returns all series matching the optional filters.
 func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, error) {
 	query := `
-		SELECT s.id, s.root_folder_id, rf.name, rf.path, s.folder_name, s.title, s.sort_title,
+		SELECT s.id, s.root_folder_id, rf.name, rf.path, s.folder_name,
+		       COALESCE(NULLIF(s.custom_title, ''), s.title), s.title, COALESCE(s.custom_title, ''), s.sort_title,
 		       s.media_type, s.primary_metadata_provider, s.status, s.publisher, s.imprint, s.start_year,
 		       s.synopsis, s.cover_url, s.language_iso, COALESCE(mp.default_language_iso, ''),
 		       s.genres, s.tags, s.age_rating, s.series_group, s.community_rating,
@@ -348,9 +358,9 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 		args = append(args, filter.MediaType)
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
-		query += " AND (LOWER(s.title) LIKE ? OR LOWER(s.publisher) LIKE ?)"
+		query += " AND (LOWER(s.title) LIKE ? OR LOWER(s.custom_title) LIKE ? OR LOWER(s.publisher) LIKE ?)"
 		like := "%" + strings.ToLower(q) + "%"
-		args = append(args, like, like)
+		args = append(args, like, like, like)
 	}
 	query += " ORDER BY s.sort_title ASC"
 
@@ -369,7 +379,7 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 		var rfSpec, rfOmni int
 		if err := rows.Scan(
 			&sr.ID, &sr.RootFolderID, &sr.RootFolderName, &sr.RootFolderPath, &sr.FolderName,
-			&sr.Title, &sr.SortTitle, &sr.MediaType, &sr.PrimaryMetadataProvider, &sr.Status,
+			&sr.Title, &sr.ProviderTitle, &sr.CustomTitle, &sr.SortTitle, &sr.MediaType, &sr.PrimaryMetadataProvider, &sr.Status,
 			&sr.Publisher, &sr.Imprint, &sr.StartYear, &sr.Synopsis, &sr.CoverURL,
 			&sr.LanguageISO, &sr.ProviderDefaultLanguageISO,
 			&sr.Genres, &sr.Tags, &sr.AgeRating, &sr.SeriesGroup, &sr.CommunityRating,
@@ -413,7 +423,8 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 	var sSpec, sOmni sql.NullInt64
 	var rfSpec, rfOmni int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT s.id, s.root_folder_id, rf.name, rf.path, s.folder_name, s.title, s.sort_title,
+		SELECT s.id, s.root_folder_id, rf.name, rf.path, s.folder_name,
+		       COALESCE(NULLIF(s.custom_title, ''), s.title), s.title, COALESCE(s.custom_title, ''), s.sort_title,
 		       s.media_type, s.primary_metadata_provider, s.status, s.publisher, s.imprint, s.start_year,
 		       s.synopsis, s.cover_url, s.language_iso, COALESCE(mp.default_language_iso, ''),
 		       s.genres, s.tags, s.age_rating, s.series_group, s.community_rating,
@@ -427,7 +438,7 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 		WHERE s.id = ?`, id,
 	).Scan(
 		&detail.ID, &detail.RootFolderID, &detail.RootFolderName, &detail.RootFolderPath, &detail.FolderName,
-		&detail.Title, &detail.SortTitle, &detail.MediaType, &detail.PrimaryMetadataProvider, &detail.Status,
+		&detail.Title, &detail.ProviderTitle, &detail.CustomTitle, &detail.SortTitle, &detail.MediaType, &detail.PrimaryMetadataProvider, &detail.Status,
 		&detail.Publisher, &detail.Imprint, &detail.StartYear, &detail.Synopsis, &detail.CoverURL,
 		&detail.LanguageISO, &detail.ProviderDefaultLanguageISO,
 		&detail.Genres, &detail.Tags, &detail.AgeRating, &detail.SeriesGroup, &detail.CommunityRating,
@@ -581,7 +592,7 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 		    community_rating = CASE WHEN ? > 0 THEN ? ELSE community_rating END,
 		    updated_at = ?
 		WHERE id = ?`,
-		details.Title, computeSortTitle(details.Title), normalizeStatus(details.Status),
+		details.Title, computeSortTitle(effectiveSeriesTitle(details.Title, current.CustomTitle)), normalizeStatus(details.Status),
 		details.Publisher, details.Imprint, details.StartYear, details.Synopsis, details.CoverURL,
 		details.Genres, details.Tags, details.AgeRating, details.SeriesGroup,
 		details.CommunityRating, details.CommunityRating,
@@ -1258,7 +1269,23 @@ func (s *Service) loadExternalIDs(ctx context.Context, seriesID string) ([]Exter
 const (
 	maxSeriesSearchAliases  = 10
 	maxSeriesSearchAliasLen = 120
+	maxSeriesCustomTitleLen = 200
 )
+
+func effectiveSeriesTitle(providerTitle, customTitle string) string {
+	if c := strings.TrimSpace(customTitle); c != "" {
+		return c
+	}
+	return strings.TrimSpace(providerTitle)
+}
+
+func normalizeCustomTitle(raw string) (string, error) {
+	cleaned := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	if utf8.RuneCountInString(cleaned) > maxSeriesCustomTitleLen {
+		return "", fmt.Errorf("%w: custom_title must be at most %d characters", ErrValidation, maxSeriesCustomTitleLen)
+	}
+	return cleaned, nil
+}
 
 func parseSearchAliases(raw string) []string {
 	trimmed := strings.TrimSpace(raw)

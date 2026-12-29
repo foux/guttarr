@@ -16,6 +16,11 @@ import {
   policyBadgeClass,
   shouldMonitorIssuePreview,
 } from '../lib/monitoring';
+import {
+  DEFAULT_SERIES_FOLDER_TEMPLATE,
+  formatSeriesFolderPreview,
+  suggestCleanSeriesTitle,
+} from '../lib/naming';
 import { BulkActionModal } from './BulkActionModal';
 import { IssueComicInfoModal } from './IssueComicInfoModal';
 import { MonitoringPolicyFields } from './MonitoringPolicyFields';
@@ -60,6 +65,11 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
   const [addingAlias, setAddingAlias] = useState(false);
   const [aliasDraft, setAliasDraft] = useState('');
   const [savingAliases, setSavingAliases] = useState(false);
+  const [seriesFolderTemplate, setSeriesFolderTemplate] = useState(DEFAULT_SERIES_FOLDER_TEMPLATE);
+  const [showTitleModal, setShowTitleModal] = useState(false);
+  const [draftCustomTitle, setDraftCustomTitle] = useState('');
+  const [renameOnSave, setRenameOnSave] = useState(false);
+  const [syncComicInfoOnSave, setSyncComicInfoOnSave] = useState(false);
 
   const loadSeries = useCallback(async (silent = false) => {
     if (!silent) {
@@ -81,6 +91,17 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
   useEffect(() => {
     void loadSeries();
   }, [loadSeries]);
+
+  useEffect(() => {
+    api
+      .getFileSettings()
+      .then((cfg) => {
+        if (cfg.series_folder_template?.trim()) {
+          setSeriesFolderTemplate(cfg.series_folder_template.trim());
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const loadBulkFileIndicators = useCallback(async () => {
     try {
@@ -195,6 +216,66 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update language');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openTitleModal() {
+    if (!detail) return;
+    setDraftCustomTitle(detail.custom_title || '');
+    setRenameOnSave(false);
+    setSyncComicInfoOnSave(false);
+    setShowTitleModal(true);
+  }
+
+  async function handleSaveCustomTitle(e: FormEvent) {
+    e.preventDefault();
+    if (!detail) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+
+    const trimmed = draftCustomTitle.trim();
+    const parts: string[] = [];
+    let actionError: string | null = null;
+    try {
+      const updated = await api.updateSeriesMonitoring(detail.id, { custom_title: trimmed });
+      setDetail(updated);
+      parts.push(
+        trimmed
+          ? `Custom title set to "${trimmed}".`
+          : `Title reset to provider title "${updated.provider_title || updated.title}".`,
+      );
+
+      if (renameOnSave) {
+        const folderRes = await api.renameSeriesFolder(detail.id);
+        const filesRes = await api.applySeriesRename(detail.id);
+        parts.push(
+          `${folderRes.renamed ? `Folder renamed to "${folderRes.folder_name}"` : 'Folder already matches'}; ${filesRes.processed} file(s) renamed.`,
+        );
+      }
+
+      if (syncComicInfoOnSave) {
+        const syncRes = await api.syncSeriesMetadata(detail.id);
+        parts.push(
+          `ComicInfo.xml synced on ${syncRes.processed} CBZ file(s) (${syncRes.skipped} already up to date).`,
+        );
+      }
+
+      setShowTitleModal(false);
+      await loadSeries(true);
+      if (bulkMode) {
+        await loadBulkFileIndicators();
+      }
+      setMessage(parts.join(' '));
+    } catch (err) {
+      actionError = err instanceof Error ? err.message : 'Failed to update custom title';
+      await loadSeries(true);
+      if (bulkMode) {
+        await loadBulkFileIndicators();
+      }
+      setError(actionError);
     } finally {
       setBusy(false);
     }
@@ -734,6 +815,21 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-xl font-bold tracking-tight text-white">{detail.title}</h1>
+                {detail.custom_title && (
+                  <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
+                    Custom title
+                  </span>
+                )}
+                {isAdmin && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={openTitleModal}
+                    className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-0.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
+                  >
+                    ✏️ Edit Title
+                  </button>
+                )}
                 <span className="rounded-full bg-zinc-800 px-2.5 py-0.5 text-xs capitalize text-zinc-300">
                   {detail.status}
                 </span>
@@ -756,6 +852,12 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                   </span>
                 ) : null}
               </div>
+              {detail.custom_title && detail.provider_title && detail.provider_title !== detail.title && (
+                <p className="mt-1 text-xs text-zinc-400">
+                  Provider title:{' '}
+                  <span className="font-mono text-zinc-300">{detail.provider_title}</span>
+                </p>
+              )}
               <p className="mt-1 text-xs text-zinc-400">
                 {detail.publisher || 'Unknown publisher'}
                 {detail.imprint ? ` · ${detail.imprint}` : ''}
@@ -1462,6 +1564,198 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
           </div>
         </div>
       )}
+
+      {/* Edit Series Title Modal */}
+      {showTitleModal && (() => {
+        const providerTitle = detail.provider_title || detail.title;
+        const effectiveTitle = draftCustomTitle.trim() || providerTitle;
+        const suggestedTitle = suggestCleanSeriesTitle(providerTitle);
+        const targetFolderPreview = formatSeriesFolderPreview(seriesFolderTemplate, {
+          title: effectiveTitle,
+          publisher: detail.publisher,
+          start_year: detail.start_year,
+        });
+        const submitLabel = busy
+          ? 'Saving…'
+          : renameOnSave && syncComicInfoOnSave
+            ? 'Save, Rename & Sync'
+            : renameOnSave
+              ? 'Save & Rename Now'
+              : syncComicInfoOnSave
+                ? 'Save & Sync ComicInfo'
+                : 'Save Title';
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="w-full max-w-lg space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-white">Edit Series Title</h2>
+                  <p className="mt-0.5 text-xs text-zinc-400">
+                    Override the display, folder/file naming, and ComicInfo.xml{' '}
+                    <code className="text-zinc-300">&lt;Series&gt;</code> title without losing
+                    provider sync.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowTitleModal(false)}
+                  className="cursor-pointer text-xs text-zinc-400 hover:text-white"
+                >
+                  Close ✕
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveCustomTitle} className="space-y-4 text-xs">
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <span className="font-medium text-zinc-400">
+                      Provider Title ({detail.primary_metadata_provider})
+                    </span>
+                    <span className="text-[11px] text-zinc-500">Read-only · preserved on refresh</span>
+                  </div>
+                  <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 font-mono text-xs text-zinc-400">
+                    {providerTitle}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <label htmlFor="edit-custom-title" className="font-medium text-zinc-300">
+                      Custom Title
+                    </label>
+                    <div className="flex items-center gap-2">
+                      {suggestedTitle &&
+                        suggestedTitle !== providerTitle &&
+                        draftCustomTitle.trim() !== suggestedTitle && (
+                          <button
+                            type="button"
+                            onClick={() => setDraftCustomTitle(suggestedTitle)}
+                            className="cursor-pointer rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
+                          >
+                            ✨ Suggest clean
+                          </button>
+                        )}
+                      {draftCustomTitle.trim() !== '' && (
+                        <button
+                          type="button"
+                          onClick={() => setDraftCustomTitle('')}
+                          className="cursor-pointer rounded-md border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] font-medium text-zinc-300 hover:bg-zinc-700"
+                        >
+                          Reset to provider
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    id="edit-custom-title"
+                    type="text"
+                    maxLength={200}
+                    value={draftCustomTitle}
+                    placeholder={providerTitle}
+                    onChange={(e) => setDraftCustomTitle(e.target.value)}
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white focus:border-amber-500 focus:outline-none"
+                  />
+                  <p className="mt-1 text-[11px] text-zinc-500">
+                    Leave empty to fall back to the provider title. Search &amp; RSS matching keep
+                    recognizing both titles plus any custom search aliases.
+                  </p>
+                </div>
+
+                <div className="space-y-1.5 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
+                    Live Preview
+                  </div>
+                  <div className="flex flex-col gap-0.5 sm:flex-row sm:items-center sm:justify-between">
+                    <span className="text-[11px] text-zinc-500">Target Series Folder</span>
+                    <span className="break-all font-mono text-[11px] text-zinc-200">
+                      {targetFolderPreview}
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-0.5 sm:flex-row sm:items-center sm:justify-between">
+                    <span className="text-[11px] text-zinc-500">ComicInfo.xml</span>
+                    <span className="break-all font-mono text-[11px] text-amber-300">
+                      {`<Series>${effectiveTitle}</Series>`}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
+                    Optional Immediate Disk Actions
+                  </div>
+                  <label className="flex cursor-pointer items-start gap-2.5 text-xs text-zinc-200">
+                    <input
+                      type="checkbox"
+                      checked={renameOnSave}
+                      onChange={(e) => setRenameOnSave(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-amber-500"
+                    />
+                    <span>
+                      <strong className="block text-white">Rename series folder &amp; files now</strong>
+                      <span className="text-[11px] text-zinc-400">
+                        Updates folder and CBZ filenames on disk without modifying archive hashes.
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="flex cursor-pointer items-start gap-2.5 text-xs text-zinc-200">
+                    <input
+                      type="checkbox"
+                      checked={syncComicInfoOnSave}
+                      onChange={(e) => setSyncComicInfoOnSave(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-amber-500"
+                    />
+                    <span>
+                      <strong className="block text-white">Re-sync ComicInfo.xml now</strong>
+                      <span className="text-[11px] text-zinc-400">
+                        Rewrites embedded <code className="text-zinc-300">&lt;Series&gt;</code> in
+                        existing CBZ files (hardlink-safe atomic rewrite, updates archive hash).
+                      </span>
+                    </span>
+                  </label>
+
+                  {renameOnSave && syncComicInfoOnSave && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] leading-relaxed text-amber-200"
+                    >
+                      <strong className="font-semibold text-amber-300">
+                        ⚠️ Komga / Kavita reading history tip:
+                      </strong>{' '}
+                      running both Rename and ComicInfo sync in one step changes both file paths and
+                      CBZ hashes at the same time, which can cause Komga to treat albums as new and
+                      reset reading progress. To preserve history, run one step now, let Komga scan,
+                      then run the second step.
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex justify-end gap-2 border-t border-zinc-800 pt-3">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setShowTitleModal(false)}
+                    className="cursor-pointer rounded-lg border border-zinc-700 px-3.5 py-2 text-zinc-300 hover:bg-zinc-800"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="cursor-pointer rounded-lg bg-amber-500 px-4 py-2 font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+                  >
+                    {submitLabel}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Confirm Remove Series Modal */}
       {showDeleteSeriesModal && (() => {

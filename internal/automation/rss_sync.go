@@ -183,7 +183,7 @@ func (s *Service) loadRSSMatchingContext(ctx context.Context) (
 	// 1. Load all series with effective language (explicit series override or metadata provider default)
 	// and configured custom search aliases.
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT s.id, s.title, s.monitored,
+		SELECT s.id, COALESCE(NULLIF(s.custom_title, ''), s.title), s.title, s.monitored,
 		       COALESCE(NULLIF(s.language_iso, ''), mp.default_language_iso, ''),
 		       COALESCE(s.search_aliases, '[]')
 		FROM series s
@@ -194,12 +194,15 @@ func (s *Service) loadRSSMatchingContext(ctx context.Context) (
 	for rows.Next() {
 		var sm rssSeriesMeta
 		var mon int
-		var lang, aliasesRaw string
-		if scanErr := rows.Scan(&sm.id, &sm.title, &mon, &lang, &aliasesRaw); scanErr == nil {
+		var provTitle, lang, aliasesRaw string
+		if scanErr := rows.Scan(&sm.id, &sm.title, &provTitle, &mon, &lang, &aliasesRaw); scanErr == nil {
 			sm.monitored = mon == 1
 			sm.effectiveLang = strings.ToUpper(strings.TrimSpace(lang))
 			seriesByID[sm.id] = sm
 			seriesCandidates = appendSeriesCandidates(seriesCandidates, sm.id, sm.title, aliasesRaw)
+			if provTitle != "" && provTitle != sm.title {
+				seriesCandidates = appendSeriesCandidates(seriesCandidates, sm.id, provTitle, "")
+			}
 		}
 	}
 	_ = rows.Close()

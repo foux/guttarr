@@ -1,35 +1,15 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, type MonitorPolicy, type RootFolder, type SeriesSearchResult } from '../lib/api';
 import { describeMonitoringPolicy, formatMonitoringPolicy } from '../lib/monitoring';
+import {
+  DEFAULT_SERIES_FOLDER_TEMPLATE,
+  formatSeriesFolderPreview,
+  suggestCleanSeriesTitle,
+} from '../lib/naming';
 import { MonitoringPolicyFields } from './MonitoringPolicyFields';
 
 interface AddSeriesViewProps {
   onAdded: (seriesId: string) => void;
-}
-
-const DEFAULT_SERIES_FOLDER_TEMPLATE = '{Series Title} ({Year})';
-
-function sanitizeFolderSegment(s: string): string {
-  return s
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-}
-
-function formatSeriesFolderPreview(template: string, r: SeriesSearchResult): string {
-  const tpl = template.trim() || DEFAULT_SERIES_FOLDER_TEMPLATE;
-  const yearStr = r.start_year > 0 ? String(r.start_year) : '';
-  const rendered = tpl
-    .replaceAll('{Series Title}', sanitizeFolderSegment(r.title))
-    .replaceAll('{Year}', yearStr)
-    .replaceAll('{Publisher}', sanitizeFolderSegment(r.publisher || ''))
-    .replace(/\(\s*\)|\[\s*\]/g, '')
-    .replace(/\s{2,}/g, ' ')
-    .replaceAll(' - - ', ' - ')
-    .trim()
-    .replace(/[\s\-_]+$/, '')
-    .trim();
-  return rendered || sanitizeFolderSegment(r.title);
 }
 
 export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
@@ -43,6 +23,7 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
 
   const [selected, setSelected] = useState<SeriesSearchResult | null>(null);
   const [rootFolderID, setRootFolderID] = useState('');
+  const [customTitle, setCustomTitle] = useState('');
   const [folderName, setFolderName] = useState('');
   const [folderNameCustomized, setFolderNameCustomized] = useState(false);
   const [inheritPolicy, setInheritPolicy] = useState(true);
@@ -73,9 +54,16 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
 
   useEffect(() => {
     if (selected && !folderNameCustomized) {
-      setFolderName(formatSeriesFolderPreview(seriesFolderTemplate, selected));
+      const effectiveTitle = customTitle.trim() || selected.title;
+      setFolderName(
+        formatSeriesFolderPreview(seriesFolderTemplate, {
+          title: effectiveTitle,
+          publisher: selected.publisher,
+          start_year: selected.start_year,
+        }),
+      );
     }
-  }, [selected, seriesFolderTemplate, folderNameCustomized]);
+  }, [selected, customTitle, seriesFolderTemplate, folderNameCustomized]);
 
   async function handleSearch(e: FormEvent) {
     e.preventDefault();
@@ -103,6 +91,7 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
 
   function openAddModal(r: SeriesSearchResult) {
     setSelected(r);
+    setCustomTitle('');
     setFolderName(formatSeriesFolderPreview(seriesFolderTemplate, r));
     setFolderNameCustomized(false);
     setInheritPolicy(true);
@@ -125,10 +114,12 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
     try {
       const customFolderName =
         folderNameCustomized && folderName.trim() !== '' ? folderName.trim() : undefined;
+      const trimmedCustomTitle = customTitle.trim() !== '' ? customTitle.trim() : undefined;
       const payload = inheritPolicy
         ? {
             root_folder_id: rootFolderID,
             ...(customFolderName ? { folder_name: customFolderName } : {}),
+            ...(trimmedCustomTitle ? { custom_title: trimmedCustomTitle } : {}),
             provider: selected.provider,
             external_id: selected.external_id,
             monitor_policy: 'inherit' as const,
@@ -136,6 +127,7 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
         : {
             root_folder_id: rootFolderID,
             ...(customFolderName ? { folder_name: customFolderName } : {}),
+            ...(trimmedCustomTitle ? { custom_title: trimmedCustomTitle } : {}),
             provider: selected.provider,
             external_id: selected.external_id,
             monitor_policy: monitorPolicy,
@@ -265,6 +257,49 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
               </div>
               <div>
                 <div className="mb-1 flex items-center justify-between gap-2">
+                  <label htmlFor="add-custom-title" className="block font-medium text-zinc-400">
+                    Custom Title <span className="font-normal text-zinc-500">(optional)</span>
+                  </label>
+                  <div className="flex items-center gap-2">
+                    {selected &&
+                      suggestCleanSeriesTitle(selected.title) !== selected.title &&
+                      customTitle.trim() !== suggestCleanSeriesTitle(selected.title) && (
+                        <button
+                          type="button"
+                          onClick={() => setCustomTitle(suggestCleanSeriesTitle(selected.title))}
+                          className="cursor-pointer text-[11px] font-medium text-amber-400 hover:text-amber-300"
+                        >
+                          ✨ Suggest clean
+                        </button>
+                      )}
+                    {customTitle.trim() !== '' && (
+                      <button
+                        type="button"
+                        onClick={() => setCustomTitle('')}
+                        className="cursor-pointer text-[11px] font-medium text-zinc-400 hover:text-white"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  id="add-custom-title"
+                  type="text"
+                  maxLength={200}
+                  value={customTitle}
+                  placeholder={selected.title}
+                  onChange={(e) => setCustomTitle(e.target.value)}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white focus:border-amber-500 focus:outline-none"
+                />
+                <p className="mt-1 text-[11px] text-zinc-500">
+                  Leave empty to use provider title. Drives Guttarr display, folder/file naming, and
+                  ComicInfo.xml <code className="text-zinc-300">&lt;Series&gt;</code>.
+                </p>
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
                   <label htmlFor="add-folder-name" className="block font-medium text-zinc-400">
                     Series Folder Name
                   </label>
@@ -274,7 +309,13 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
                       onClick={() => {
                         setFolderNameCustomized(false);
                         if (selected) {
-                          setFolderName(formatSeriesFolderPreview(seriesFolderTemplate, selected));
+                          setFolderName(
+                            formatSeriesFolderPreview(seriesFolderTemplate, {
+                              title: customTitle.trim() || selected.title,
+                              publisher: selected.publisher,
+                              start_year: selected.start_year,
+                            }),
+                          );
                         }
                       }}
                       className="cursor-pointer text-[11px] font-medium text-amber-400 hover:text-amber-300"
@@ -288,7 +329,13 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
                   type="text"
                   value={folderName}
                   placeholder={
-                    selected ? formatSeriesFolderPreview(seriesFolderTemplate, selected) : ''
+                    selected
+                      ? formatSeriesFolderPreview(seriesFolderTemplate, {
+                          title: customTitle.trim() || selected.title,
+                          publisher: selected.publisher,
+                          start_year: selected.start_year,
+                        })
+                      : ''
                   }
                   onChange={(e) => {
                     const nextVal = e.target.value;

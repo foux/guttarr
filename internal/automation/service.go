@@ -166,7 +166,7 @@ func (s *Service) ListCalendar(ctx context.Context, startDate, endDate string) (
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT i.id, i.series_id, s.title, i.number, i.title, i.release_date, i.status, i.monitored,
+		SELECT i.id, i.series_id, COALESCE(NULLIF(s.custom_title, ''), s.title), i.number, i.title, i.release_date, i.status, i.monitored,
 		       EXISTS(SELECT 1 FROM book_files bf WHERE bf.issue_id = i.id) AS has_file
 		FROM issues i
 		JOIN series s ON s.id = i.series_id
@@ -507,7 +507,7 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 	var seriesTitle, publisher, rfPath, folderName, rfNamingTemplate string
 	var startYear int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT s.title, s.publisher, s.start_year, rf.path, s.folder_name, rf.default_naming_template
+		SELECT COALESCE(NULLIF(s.custom_title, ''), s.title), s.publisher, s.start_year, rf.path, s.folder_name, rf.default_naming_template
 		FROM series s
 		JOIN root_folders rf ON rf.id = s.root_folder_id
 		WHERE s.id = ?`, seriesID).
@@ -617,7 +617,7 @@ func (s *Service) runRefreshMetadata(ctx context.Context) (string, error) {
 	if s.library == nil {
 		return "0 series refreshed", nil
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT id, title FROM series WHERE monitored = 1")
+	rows, err := s.db.QueryContext(ctx, "SELECT id, COALESCE(NULLIF(custom_title, ''), title) FROM series WHERE monitored = 1")
 	if err != nil {
 		return "", err
 	}
@@ -697,7 +697,7 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 	}
 	today := time.Now().UTC().Format("2006-01-02")
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT i.id, i.series_id, s.title, i.number
+		SELECT i.id, i.series_id, COALESCE(NULLIF(s.custom_title, ''), s.title), i.number
 		FROM issues i
 		JOIN series s ON s.id = i.series_id
 		WHERE s.monitored = 1

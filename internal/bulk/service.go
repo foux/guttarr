@@ -798,7 +798,7 @@ func (s *Service) loadTargetSeries(ctx context.Context, idSet map[string]bool) (
 		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT s.id, s.title, s.primary_metadata_provider, s.monitored,
+		SELECT s.id, COALESCE(NULLIF(s.custom_title, ''), s.title), s.primary_metadata_provider, s.monitored,
 		       EXISTS(SELECT 1 FROM series_external_ids se WHERE se.series_id = s.id AND se.provider = s.primary_metadata_provider),
 		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id)
 		FROM series s

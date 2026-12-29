@@ -24,6 +24,7 @@ type AddSeriesInput struct {
 	Body struct {
 		RootFolderID     string `json:"root_folder_id" minLength:"1"`
 		FolderName       string `json:"folder_name,omitempty"`
+		CustomTitle      string `json:"custom_title,omitempty"`
 		Provider         string `json:"provider" minLength:"1"`
 		ExternalID       string `json:"external_id" minLength:"1"`
 		MediaType        string `json:"media_type,omitempty"`
@@ -45,6 +46,7 @@ type PatchSeriesInput struct {
 		ApplyToExisting  bool      `json:"apply_to_existing,omitempty"`
 		LanguageISO      *string   `json:"language_iso,omitempty"`
 		SearchAliases    *[]string `json:"search_aliases,omitempty"`
+		CustomTitle      *string   `json:"custom_title,omitempty"`
 	}
 }
 
@@ -110,6 +112,7 @@ func (s *Server) registerLibraryRoutes() {
 		detail, err := s.library.AddSeries(ctx, library.AddSeriesInput{
 			RootFolderID:     in.Body.RootFolderID,
 			FolderName:       in.Body.FolderName,
+			CustomTitle:      in.Body.CustomTitle,
 			Provider:         in.Body.Provider,
 			ExternalID:       in.Body.ExternalID,
 			MediaType:        in.Body.MediaType,
@@ -171,6 +174,7 @@ func (s *Server) registerLibraryRoutes() {
 			ApplyToExisting:  in.Body.ApplyToExisting,
 			LanguageISO:      in.Body.LanguageISO,
 			SearchAliases:    in.Body.SearchAliases,
+			CustomTitle:      in.Body.CustomTitle,
 		})
 		if errors.Is(err, library.ErrNotFound) {
 			return nil, huma.Error404NotFound("series not found")

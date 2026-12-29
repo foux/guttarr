@@ -189,7 +189,7 @@ type seriesContext struct {
 func (s *Service) loadSeriesHeader(ctx context.Context, seriesID string) (*seriesContext, error) {
 	var sc seriesContext
 	err := s.db.QueryRowContext(ctx, `
-		SELECT s.id, s.title, s.publisher, s.imprint, s.start_year, s.synopsis,
+		SELECT s.id, COALESCE(NULLIF(s.custom_title, ''), s.title), s.publisher, s.imprint, s.start_year, s.synopsis,
 		       s.media_type, s.primary_metadata_provider, s.language_iso,
 		       COALESCE(mp.default_language_iso, ''),
 		       COALESCE(se.external_url, ''),

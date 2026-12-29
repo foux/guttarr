@@ -168,6 +168,8 @@ export interface Series {
   root_folder_path: string;
   folder_name: string;
   title: string;
+  provider_title?: string;
+  custom_title?: string;
   sort_title: string;
   media_type: 'bd' | 'comic' | 'manga';
   primary_metadata_provider: string;
@@ -633,6 +635,7 @@ export const api = {
   addSeries: (payload: {
     root_folder_id: string;
     folder_name?: string;
+    custom_title?: string;
     provider: string;
     external_id: string;
     media_type?: string;
@@ -662,6 +665,7 @@ export const api = {
       apply_to_existing?: boolean;
       language_iso?: string;
       search_aliases?: string[];
+      custom_title?: string;
     },
   ) =>
     request<SeriesDetail>(`/api/v1/series/${encodeURIComponent(id)}`, {
@@ -743,6 +747,13 @@ export const api = {
     request<BatchOpResult>(`/api/v1/series/${encodeURIComponent(seriesId)}/rename`, {
       method: 'POST',
     }),
+  renameSeriesFolder: (seriesId: string) =>
+    request<{ renamed: boolean; folder_name: string }>(
+      `/api/v1/series/${encodeURIComponent(seriesId)}/rename-folder`,
+      {
+        method: 'POST',
+      },
+    ),
   syncSeriesMetadata: (seriesId: string) =>
     request<BatchOpResult>(`/api/v1/series/${encodeURIComponent(seriesId)}/sync-metadata`, {
       method: 'POST',
