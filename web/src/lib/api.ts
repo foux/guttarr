@@ -158,6 +158,7 @@ export interface Issue {
   status: 'wanted' | 'downloading' | 'downloaded' | 'unmonitored';
   enriched_at?: string;
   file?: BookFile;
+  files?: BookFile[];
 }
 
 export interface Series {
@@ -200,6 +201,8 @@ export interface SeriesDetail extends Series {
   root_folder_monitor_policy: MonitorPolicy;
   root_folder_monitor_specials: boolean;
   root_folder_monitor_omnibuses: boolean;
+  tracked_file_count?: number;
+  tracked_file_bytes?: number;
   issues: Issue[];
 }
 
@@ -663,8 +666,10 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
-  deleteSeries: (id: string) =>
-    request<void>(`/api/v1/series/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  deleteSeries: (id: string, deleteFiles = false) => {
+    const qs = deleteFiles ? '?delete_files=true' : '';
+    return request<void>(`/api/v1/series/${encodeURIComponent(id)}${qs}`, { method: 'DELETE' });
+  },
   refreshSeries: (id: string) =>
     request<SeriesDetail>(`/api/v1/series/${encodeURIComponent(id)}/refresh`, { method: 'POST' }),
   scanSeries: (id: string) =>
@@ -687,6 +692,15 @@ export const api = {
     request<{ updated: number }>('/api/v1/issues/bulk-monitor', {
       method: 'POST',
       body: JSON.stringify({ issue_ids, monitored }),
+    }),
+  deleteIssueFile: (id: string) =>
+    request<Issue>(`/api/v1/issues/${encodeURIComponent(id)}/file`, {
+      method: 'DELETE',
+    }),
+  bulkDeleteIssueFiles: (issue_ids: string[]) =>
+    request<{ deleted: number; skipped: number; errors?: string[] }>('/api/v1/issues/delete-files', {
+      method: 'POST',
+      body: JSON.stringify({ issue_ids }),
     }),
   getBulkLibraryStatus: () =>
     request<{ statuses: SeriesBulkStatus[]; active_bulk_job_id?: string }>('/api/v1/bulk/library-status'),

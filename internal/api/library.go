@@ -186,17 +186,21 @@ func (s *Server) registerLibraryRoutes() {
 		OperationID: "delete-series",
 		Method:      http.MethodDelete,
 		Path:        "/api/v1/series/{id}",
-		Summary:     "Remove a series from library database (admin)",
+		Summary:     "Remove a series from library database and optionally delete its files from disk (admin)",
 		Tags:        []string{"Library"},
 	}, func(ctx context.Context, in *struct {
-		ID string `path:"id"`
+		ID          string `path:"id"`
+		DeleteFiles bool   `query:"delete_files"`
 	}) (*struct{}, error) {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
-		err := s.library.DeleteSeries(ctx, in.ID)
+		err := s.library.DeleteSeries(ctx, in.ID, in.DeleteFiles)
 		if errors.Is(err, library.ErrNotFound) {
 			return nil, huma.Error404NotFound("series not found")
+		}
+		if errors.Is(err, library.ErrValidation) {
+			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to delete series", err)
@@ -364,5 +368,55 @@ func (s *Server) registerLibraryRoutes() {
 		}{}
 		out.Body.Updated = updated
 		return out, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "delete-issue-file",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/issues/{id}/file",
+		Summary:     "Delete on-disk file(s) attached to an issue and reset its status (admin)",
+		Tags:        []string{"Library"},
+	}, func(ctx context.Context, in *struct {
+		ID string `path:"id"`
+	}) (*IssueOutput, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		iss, _, err := s.library.DeleteIssueFiles(ctx, in.ID)
+		if errors.Is(err, library.ErrNotFound) {
+			return nil, huma.Error404NotFound("issue not found")
+		}
+		if errors.Is(err, library.ErrValidation) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to delete issue file", err)
+		}
+		return &IssueOutput{Body: iss}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "bulk-delete-issue-files",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/issues/delete-files",
+		Summary:     "Delete on-disk files for multiple selected issues at once (admin)",
+		Tags:        []string{"Library"},
+	}, func(ctx context.Context, in *struct {
+		Body struct {
+			IssueIDs []string `json:"issue_ids"`
+		}
+	}) (*struct {
+		Body *library.BulkDeleteFilesResult
+	}, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		res, err := s.library.DeleteIssuesFiles(ctx, in.Body.IssueIDs)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to delete issue files", err)
+		}
+		return &struct {
+			Body *library.BulkDeleteFilesResult
+		}{Body: res}, nil
 	})
 }

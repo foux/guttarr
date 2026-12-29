@@ -3,6 +3,7 @@ import {
   api,
   formatBytes,
   type BackgroundJob,
+  type BookFile,
   type BulkAction,
   type Issue,
   type MonitorPolicy,
@@ -50,6 +51,12 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
   const [selectedIssueIds, setSelectedIssueIds] = useState<Set<string>>(() => new Set());
   const [bulkPreviewByIssue, setBulkPreviewByIssue] = useState<Record<string, RenamePreviewItem>>({});
   const [activeBulkModal, setActiveBulkModal] = useState<BulkAction | null>(null);
+  const [showDeleteSeriesModal, setShowDeleteSeriesModal] = useState(false);
+  const [deleteSeriesFiles, setDeleteSeriesFiles] = useState(false);
+  const [deleteIssueModal, setDeleteIssueModal] = useState<{
+    mode: 'single' | 'bulk';
+    issues: Issue[];
+  } | null>(null);
 
   const loadSeries = useCallback(async (silent = false) => {
     if (!silent) {
@@ -340,10 +347,72 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     }
   }
 
-  async function handleDelete() {
+  async function handleConfirmDeleteSeries() {
     if (!detail) return;
-    await api.deleteSeries(detail.id);
-    onBack();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deleteSeries(detail.id, deleteSeriesFiles);
+      setShowDeleteSeriesModal(false);
+      onBack();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove series');
+      setShowDeleteSeriesModal(false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const getIssueFiles = (iss: Issue): BookFile[] =>
+    iss.files && iss.files.length > 0 ? iss.files : iss.file ? [iss.file] : [];
+
+  async function handleConfirmDeleteIssueFiles() {
+    if (!detail || !deleteIssueModal || deleteIssueModal.issues.length === 0) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    const { mode, issues: targets } = deleteIssueModal;
+    let nextMessage: string | null = null;
+    let nextError: string | null = null;
+    try {
+      if (mode === 'single') {
+        const target = targets[0];
+        await api.deleteIssueFile(target.id);
+        nextMessage = `Deleted file(s) for #${target.number} — status reset to ${target.monitored ? 'Wanted' : 'Unmonitored'}.`;
+      } else {
+        const res = await api.bulkDeleteIssueFiles(targets.map((i) => i.id));
+        if (res.errors && res.errors.length > 0) {
+          nextError = `Deleted ${res.deleted} file(s), with ${res.errors.length} error(s): ${res.errors[0]}`;
+        } else {
+          nextMessage = `Deleted ${res.deleted} file(s) from disk${res.skipped > 0 ? `, ${res.skipped} skipped` : ''}.`;
+        }
+      }
+      if (!nextError) {
+        setSelectedIssueIds((prev) => {
+          if (prev.size === 0) return prev;
+          const next = new Set(prev);
+          for (const t of targets) {
+            next.delete(t.id);
+          }
+          return next;
+        });
+      }
+      setDeleteIssueModal(null);
+      await loadSeries(true);
+      if (bulkMode) {
+        await loadBulkFileIndicators();
+      }
+      if (nextError) {
+        setError(nextError);
+      } else if (nextMessage) {
+        setMessage(nextMessage);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete issue file(s)');
+      setDeleteIssueModal(null);
+    } finally {
+      setBusy(false);
+    }
   }
 
   if (loading) return <p className="text-sm text-zinc-500">Loading series…</p>;
@@ -555,6 +624,21 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                             🔍 Search
                           </button>
                         )}
+                        {isAdmin && iss.file && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            aria-label={`Delete file for ${iss.number}`}
+                            title="Delete file from disk"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDeleteIssueModal({ mode: 'single', issues: [iss] });
+                            }}
+                            className="cursor-pointer rounded-lg border border-red-500/40 px-2.5 py-1 text-xs font-medium text-red-400 hover:bg-red-500/10 disabled:opacity-50"
+                          >
+                            🗑️ Delete
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -675,8 +759,12 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleDelete()}
-                  className="cursor-pointer rounded-lg border border-red-500/40 px-3 py-1.5 text-xs font-medium text-red-400 hover:bg-red-500/10"
+                  disabled={busy}
+                  onClick={() => {
+                    setDeleteSeriesFiles(false);
+                    setShowDeleteSeriesModal(true);
+                  }}
+                  className="cursor-pointer rounded-lg border border-red-500/40 px-3 py-1.5 text-xs font-medium text-red-400 hover:bg-red-500/10 disabled:opacity-50"
                 >
                   Remove
                 </button>
@@ -1211,10 +1299,207 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
               >
                 📦 Convert to CBZ
               </button>
+              {(() => {
+                const selectedWithFiles = detail.issues.filter(
+                  (i) => selectedIssueIds.has(i.id) && Boolean(i.file),
+                );
+                return (
+                  <button
+                    type="button"
+                    disabled={busy || selectedWithFiles.length === 0}
+                    onClick={() => setDeleteIssueModal({ mode: 'bulk', issues: selectedWithFiles })}
+                    className="cursor-pointer rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 font-medium text-red-300 hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    🗑️ Delete Files ({selectedWithFiles.length})
+                  </button>
+                );
+              })()}
             </div>
           </div>
         </div>
       )}
+
+      {/* Confirm Remove Series Modal */}
+      {showDeleteSeriesModal && (() => {
+        const fallbackFiles = detail.issues.flatMap((i) => getIssueFiles(i));
+        const trackedFileCount = detail.tracked_file_count ?? fallbackFiles.length;
+        const totalBytes =
+          detail.tracked_file_bytes ??
+          fallbackFiles.reduce((acc, f) => acc + (f.size_bytes ?? 0), 0);
+        const targetPath = `${detail.root_folder_path}/${detail.folder_name}`;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <h2 className="text-base font-semibold text-white">
+                  Remove &ldquo;{detail.title}&rdquo; from Library
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteSeriesModal(false)}
+                  className="cursor-pointer text-xs text-zinc-400 hover:text-white"
+                >
+                  Close ✕
+                </button>
+              </div>
+              <p className="text-xs text-zinc-400">
+                This removes the series, its issue list, and file records from Guttarr&rsquo;s database.
+              </p>
+
+              <div
+                className={`space-y-2.5 rounded-xl border p-3.5 transition ${
+                  deleteSeriesFiles
+                    ? 'border-red-500/45 bg-red-500/10'
+                    : 'border-zinc-700/80 bg-zinc-950/70'
+                }`}
+              >
+                <label className="flex cursor-pointer items-start gap-2.5 text-xs font-semibold text-white">
+                  <input
+                    type="checkbox"
+                    checked={deleteSeriesFiles}
+                    onChange={(e) => setDeleteSeriesFiles(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-red-500"
+                  />
+                  <span>Also delete series folder and files from disk</span>
+                </label>
+                <div className="break-all rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 font-mono text-[11px] text-zinc-200">
+                  {targetPath}
+                </div>
+                <p className={`text-[11px] ${deleteSeriesFiles ? 'text-red-300' : 'text-zinc-400'}`}>
+                  {deleteSeriesFiles
+                    ? `⚠️ ${trackedFileCount} tracked file(s) (${formatBytes(totalBytes)}) and the series folder will be permanently deleted from disk.`
+                    : `${trackedFileCount} tracked file(s) (${formatBytes(totalBytes)}) on disk will remain untouched unless checked.`}
+                </p>
+                <p className="text-[11px] text-zinc-500">
+                  Hardlink-safe: unlinking hardlinked files leaves seeded torrent copies untouched.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-zinc-800 pt-3 text-xs">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setShowDeleteSeriesModal(false)}
+                  className="cursor-pointer rounded-lg border border-zinc-700 px-3.5 py-2 text-zinc-300 hover:bg-zinc-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleConfirmDeleteSeries()}
+                  className={`cursor-pointer rounded-lg px-4 py-2 font-semibold disabled:opacity-50 ${
+                    deleteSeriesFiles
+                      ? 'bg-red-600 text-white hover:bg-red-500'
+                      : 'border border-red-500/40 bg-red-500/10 text-red-300 hover:bg-red-500/20'
+                  }`}
+                >
+                  {busy
+                    ? 'Removing…'
+                    : deleteSeriesFiles
+                      ? 'Remove & Delete Files'
+                      : 'Remove from Library'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Confirm Delete Issue File(s) Modal (Single or Bulk) */}
+      {deleteIssueModal && (() => {
+        const targets = deleteIssueModal.issues.filter((i) => getIssueFiles(i).length > 0);
+        const allFiles = targets.flatMap((t) => getIssueFiles(t));
+        const isBulk = targets.length > 1;
+        const multipleFiles = allFiles.length > 1;
+        const monCount = targets.filter((i) => i.monitored).length;
+        const unmonCount = targets.length - monCount;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <h2 className="text-base font-semibold text-white">
+                  {isBulk
+                    ? `Delete ${allFiles.length} Files from Disk?`
+                    : `Delete ${multipleFiles ? `${allFiles.length} Files` : 'File'} for #${targets[0]?.number ?? ''}${targets[0]?.title ? ` — ${targets[0].title}` : ''}?`}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setDeleteIssueModal(null)}
+                  className="cursor-pointer text-xs text-zinc-400 hover:text-white"
+                >
+                  Close ✕
+                </button>
+              </div>
+              <p className="text-xs text-zinc-400">
+                {multipleFiles
+                  ? 'The following comic archives will be permanently deleted from the series folder:'
+                  : 'This comic archive will be permanently deleted from the series folder:'}
+              </p>
+
+              <div className="max-h-48 space-y-1.5 overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-950 p-3">
+                {allFiles.map((f) => (
+                  <div
+                    key={f.id}
+                    className="flex items-center justify-between gap-3 border-b border-zinc-900 pb-1.5 text-[11px] last:border-b-0 last:pb-0"
+                  >
+                    <span className="break-all font-mono text-zinc-200">
+                      {f.relative_path}
+                    </span>
+                    <span className="shrink-0 font-mono text-zinc-500">
+                      {formatBytes(f.size_bytes ?? 0)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-1.5 rounded-xl border border-red-500/35 bg-red-500/8 p-3 text-[11px]">
+                <p className="text-red-300">
+                  {!isBulk
+                    ? targets[0]?.monitored
+                      ? 'Issue status will reset to Wanted so you can immediately search & re-download.'
+                      : 'Issue is not monitored — status will reset to Unmonitored.'
+                    : `After deletion: ${monCount} issue(s) will reset to Wanted, ${unmonCount} to Unmonitored.`}
+                </p>
+                <p className="text-zinc-400">
+                  Hardlink-safe: unlinking removes only the library copy and never touches seeded torrents.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-zinc-800 pt-3 text-xs">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setDeleteIssueModal(null)}
+                  className="cursor-pointer rounded-lg border border-zinc-700 px-3.5 py-2 text-zinc-300 hover:bg-zinc-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || allFiles.length === 0}
+                  onClick={() => void handleConfirmDeleteIssueFiles()}
+                  className="cursor-pointer rounded-lg bg-red-600 px-4 py-2 font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+                >
+                  {busy
+                    ? 'Deleting…'
+                    : multipleFiles
+                      ? `Delete ${allFiles.length} Files`
+                      : 'Delete File'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {activeBulkModal && (
         <BulkActionModal

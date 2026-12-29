@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -75,6 +76,7 @@ type Issue struct {
 	Status          string     `json:"status"`
 	EnrichedAt      *time.Time `json:"enriched_at,omitempty"`
 	File            *BookFile  `json:"file,omitempty"`
+	Files           []BookFile `json:"files,omitempty"`
 }
 
 // Series represents a series stored in the library.
@@ -120,6 +122,8 @@ type SeriesDetail struct {
 	RootFolderMonitorPolicy    string  `json:"root_folder_monitor_policy"`
 	RootFolderMonitorSpecials  bool    `json:"root_folder_monitor_specials"`
 	RootFolderMonitorOmnibuses bool    `json:"root_folder_monitor_omnibuses"`
+	TrackedFileCount           int     `json:"tracked_file_count"`
+	TrackedFileBytes           int64   `json:"tracked_file_bytes"`
 	Issues                     []Issue `json:"issues"`
 }
 
@@ -449,11 +453,12 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 	}
 	detail.ExternalIDs = extIDs
 
-	// Load book files keyed by issue_id.
-	filesByIssue := make(map[string]BookFile)
+	// Load all book files for the series (ordered deterministically) and group by issue_id.
+	filesByIssue := make(map[string][]BookFile)
 	fRows, err := s.db.QueryContext(ctx, `
 		SELECT id, series_id, COALESCE(issue_id, ''), relative_path, format, size_bytes, page_count, is_hardlinked, created_at
-		FROM book_files WHERE series_id = ?`, id)
+		FROM book_files WHERE series_id = ?
+		ORDER BY relative_path ASC`, id)
 	if err != nil {
 		return nil, fmt.Errorf("load book files: %w", err)
 	}
@@ -465,9 +470,15 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 			return nil, err
 		}
 		bf.IsHardlinked = hl == 1
+		detail.TrackedFileCount++
+		detail.TrackedFileBytes += bf.SizeBytes
 		if bf.IssueID != "" {
-			filesByIssue[bf.IssueID] = bf
+			filesByIssue[bf.IssueID] = append(filesByIssue[bf.IssueID], bf)
 		}
+	}
+	if err := fRows.Err(); err != nil {
+		_ = fRows.Close()
+		return nil, err
 	}
 	_ = fRows.Close()
 
@@ -509,9 +520,10 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 			t := enrichedAt.Time
 			iss.EnrichedAt = &t
 		}
-		if bf, ok := filesByIssue[iss.ID]; ok {
-			bfCopy := bf
+		if list := filesByIssue[iss.ID]; len(list) > 0 {
+			bfCopy := list[0]
 			iss.File = &bfCopy
+			iss.Files = list
 		}
 		if iss.Status == "downloaded" {
 			detail.HaveCount++
@@ -930,8 +942,132 @@ func resolveEffectiveLanguage(seriesLang, providerDefaultLang string) string {
 	return providerDefaultLang
 }
 
-// DeleteSeries removes a series from the database (without deleting files on disk).
-func (s *Service) DeleteSeries(ctx context.Context, id string) error {
+// BulkDeleteFilesResult summarizes a batch deletion of issue files on disk.
+type BulkDeleteFilesResult struct {
+	Deleted int      `json:"deleted"`
+	Skipped int      `json:"skipped"`
+	Errors  []string `json:"errors,omitempty"`
+}
+
+func resolvePathForCompare(p string) string {
+	cleaned := filepath.Clean(p)
+	if eval, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return filepath.Clean(eval)
+	}
+	return cleaned
+}
+
+func (s *Service) ensureSeriesDirHasNoNestedOwnership(ctx context.Context, seriesID, seriesDir string) error {
+	targetClean := resolvePathForCompare(seriesDir)
+
+	// 1. Ensure no configured root folder equals or lives inside the deletion target.
+	rfRows, err := s.db.QueryContext(ctx, "SELECT path FROM root_folders")
+	if err != nil {
+		return fmt.Errorf("check root folder overlap: %w", err)
+	}
+	var rootPaths []string
+	for rfRows.Next() {
+		var p string
+		if scanErr := rfRows.Scan(&p); scanErr != nil {
+			_ = rfRows.Close()
+			return scanErr
+		}
+		rootPaths = append(rootPaths, p)
+	}
+	if err := rfRows.Err(); err != nil {
+		_ = rfRows.Close()
+		return err
+	}
+	_ = rfRows.Close()
+
+	for _, rp := range rootPaths {
+		rpClean := resolvePathForCompare(rp)
+		if rpClean == targetClean || files.IsPathWithinDir(targetClean, rpClean) {
+			return fmt.Errorf("%w: refusing to delete directory overlapping configured root folder", ErrValidation)
+		}
+	}
+
+	// 2. Ensure no other series shares or is nested inside the deletion target.
+	serRows, err := s.db.QueryContext(ctx, `
+		SELECT rf.path, s.folder_name
+		FROM series s
+		JOIN root_folders rf ON rf.id = s.root_folder_id
+		WHERE s.id != ?`, seriesID)
+	if err != nil {
+		return fmt.Errorf("check series directory overlap: %w", err)
+	}
+	type otherSeriesPath struct{ rfPath, folderName string }
+	var others []otherSeriesPath
+	for serRows.Next() {
+		var o otherSeriesPath
+		if scanErr := serRows.Scan(&o.rfPath, &o.folderName); scanErr != nil {
+			_ = serRows.Close()
+			return scanErr
+		}
+		others = append(others, o)
+	}
+	if err := serRows.Err(); err != nil {
+		_ = serRows.Close()
+		return err
+	}
+	_ = serRows.Close()
+
+	for _, o := range others {
+		otherClean := resolvePathForCompare(filepath.Join(o.rfPath, o.folderName))
+		if otherClean == targetClean || files.IsPathWithinDir(targetClean, otherClean) {
+			return fmt.Errorf("%w: refusing to delete directory shared with or containing another series", ErrValidation)
+		}
+	}
+	return nil
+}
+
+// DeleteSeries removes a series from the database and, when deleteFiles is true,
+// safely removes its confined directory from disk without following symlinks, deleting the root folder,
+// or deleting any overlapping/nested library or series directory.
+func (s *Service) DeleteSeries(ctx context.Context, id string, deleteFiles bool) error {
+	var rfPath, folderName string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT rf.path, s.folder_name
+		FROM series s
+		JOIN root_folders rf ON rf.id = s.root_folder_id
+		WHERE s.id = ?`, id,
+	).Scan(&rfPath, &folderName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lookup series for delete: %w", err)
+	}
+
+	if deleteFiles {
+		trimmedFolder := strings.TrimSpace(folderName)
+		if trimmedFolder == "" || trimmedFolder == "." || trimmedFolder == ".." {
+			return fmt.Errorf("%w: invalid series folder name", ErrValidation)
+		}
+		seriesDir := filepath.Join(rfPath, trimmedFolder)
+		if err := files.EnsurePathConfined(rfPath, seriesDir, false); err != nil {
+			return fmt.Errorf("%w: %v", ErrValidation, err)
+		}
+		if err := s.ensureSeriesDirHasNoNestedOwnership(ctx, id, seriesDir); err != nil {
+			return err
+		}
+		fi, statErr := os.Lstat(seriesDir)
+		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+			return fmt.Errorf("stat series directory: %w", statErr)
+		}
+		if statErr == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%w: refusing to delete symlinked series directory", ErrValidation)
+			}
+			if !fi.IsDir() {
+				return fmt.Errorf("%w: series path is not a directory", ErrValidation)
+			}
+			if err := os.RemoveAll(seriesDir); err != nil {
+				return fmt.Errorf("remove series directory: %w", err)
+			}
+		}
+	}
+
 	res, err := s.db.ExecContext(ctx, "DELETE FROM series WHERE id = ?", id)
 	if err != nil {
 		return err
@@ -940,6 +1076,155 @@ func (s *Service) DeleteSeries(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// DeleteIssueFiles deletes all book_files attached to an issue on disk (with strict path confinement
+// and symlink checks), removes their database rows, and resets the issue status to wanted/unmonitored
+// atomically in a single transaction. Fileless issues are left unchanged with deleted=0.
+func (s *Service) DeleteIssueFiles(ctx context.Context, issueID string) (*Issue, int, error) {
+	var seriesID, provider, rfPath, folderName string
+	var monitored int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT i.series_id, i.monitored, s.primary_metadata_provider, rf.path, s.folder_name
+		FROM issues i
+		JOIN series s ON s.id = i.series_id
+		JOIN root_folders rf ON rf.id = s.root_folder_id
+		WHERE i.id = ?`, issueID,
+	).Scan(&seriesID, &monitored, &provider, &rfPath, &folderName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, ErrNotFound
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("lookup issue for file deletion: %w", err)
+	}
+
+	seriesDir := filepath.Join(rfPath, folderName)
+	if err := files.EnsurePathConfined(rfPath, seriesDir, false); err != nil {
+		return nil, 0, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+
+	type fileRow struct {
+		id           string
+		relativePath string
+		absPath      string
+		existsOnDisk bool
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, relative_path
+		FROM book_files
+		WHERE issue_id = ? AND series_id = ?`, issueID, seriesID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("load issue files: %w", err)
+	}
+	fileRows := make([]fileRow, 0)
+	for rows.Next() {
+		var r fileRow
+		if scanErr := rows.Scan(&r.id, &r.relativePath); scanErr != nil {
+			_ = rows.Close()
+			return nil, 0, scanErr
+		}
+		fileRows = append(fileRows, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, 0, err
+	}
+	_ = rows.Close()
+
+	// Leave fileless issues (e.g. actively downloading or wanted) completely untouched.
+	if len(fileRows) == 0 {
+		current, err := s.getSingleIssue(ctx, issueID, provider)
+		if err != nil {
+			return nil, 0, err
+		}
+		return current, 0, nil
+	}
+
+	// Validate all file paths before deleting anything on disk or in DB.
+	for i := range fileRows {
+		absPath := filepath.Join(seriesDir, filepath.FromSlash(fileRows[i].relativePath))
+		if err := files.EnsurePathConfined(seriesDir, absPath, false); err != nil {
+			return nil, 0, fmt.Errorf("%w: %v", ErrValidation, err)
+		}
+		fi, statErr := os.Lstat(absPath)
+		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+			return nil, 0, fmt.Errorf("stat issue file %s: %w", fileRows[i].relativePath, statErr)
+		}
+		if statErr == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return nil, 0, fmt.Errorf("%w: refusing to delete symlinked file %s", ErrValidation, fileRows[i].relativePath)
+			}
+			if fi.IsDir() {
+				return nil, 0, fmt.Errorf("%w: refusing to delete directory %s as issue file", ErrValidation, fileRows[i].relativePath)
+			}
+			fileRows[i].existsOnDisk = true
+		}
+		fileRows[i].absPath = absPath
+	}
+
+	for _, fr := range fileRows {
+		if fr.existsOnDisk {
+			if err := os.Remove(fr.absPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, 0, fmt.Errorf("remove issue file %s: %w", fr.relativePath, err)
+			}
+		}
+	}
+
+	// Commit all book_files record deletions and the issue status reset atomically.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, 0, fmt.Errorf("begin file delete tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, fr := range fileRows {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM book_files WHERE id = ?", fr.id); err != nil {
+			return nil, 0, fmt.Errorf("delete book_file record %s: %w", fr.id, err)
+		}
+	}
+
+	nextStatus := "unmonitored"
+	if monitored == 1 {
+		nextStatus = "wanted"
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE issues SET status = ?, updated_at = ?
+		WHERE id = ?`, nextStatus, time.Now().UTC(), issueID); err != nil {
+		return nil, 0, fmt.Errorf("reset issue status: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, 0, fmt.Errorf("commit file delete tx: %w", err)
+	}
+
+	updated, err := s.getSingleIssue(ctx, issueID, provider)
+	if err != nil {
+		return nil, len(fileRows), err
+	}
+	return updated, len(fileRows), nil
+}
+
+// DeleteIssuesFiles deletes on-disk files for a batch of issues, skipping issues without files.
+func (s *Service) DeleteIssuesFiles(ctx context.Context, issueIDs []string) (*BulkDeleteFilesResult, error) {
+	res := &BulkDeleteFilesResult{}
+	seen := make(map[string]bool, len(issueIDs))
+	for _, raw := range issueIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		_, deleted, err := s.DeleteIssueFiles(ctx, id)
+		res.Deleted += deleted
+		if err != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", id, err))
+			continue
+		}
+		if deleted == 0 {
+			res.Skipped++
+		}
+	}
+	return res, nil
 }
 
 func (s *Service) loadExternalIDs(ctx context.Context, seriesID string) ([]ExternalID, error) {
