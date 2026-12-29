@@ -33,9 +33,40 @@ Available tags:
 - `latest`, `X.Y.Z`, `X.Y` (and `X` from `1.0.0` onward): versioned SemVer releases.
 - `edge`, `sha-<short>`: rolling builds published on every merge to `main`.
 
-### Upgrading Existing Volumes to Non-Root (UID 1000)
+### Docker Compose
 
-The container now runs as non-root `USER 1000:1000` by default. If upgrading from an older root-owned `/config` volume, update ownership once before starting the new container:
+```yaml
+services:
+  guttarr:
+    image: ghcr.io/foux/guttarr:latest
+    container_name: guttarr
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - UMASK=0022
+      - TZ=Etc/UTC
+      - GUTTARR_PUBLIC_URL=https://guttarr.example.com
+      - GUTTARR_BROWSE_ROOTS=/data
+    volumes:
+      - ./config:/config
+      - /path/to/media:/data
+```
+
+### Runtime User & Permissions (`PUID`/`PGID` vs `user: UID:GID`)
+
+Guttarr supports two non-root container execution modes so you can choose between `*Arr`-ecosystem convenience and strict PID-1 non-root isolation:
+
+| Mode | Configuration | Trade-off & Best For |
+| --- | --- | --- |
+| **`PUID` / `PGID` (default)** | Set `PUID`, `PGID` (default `1000`/`1000`), and optional `UMASK` (default `0022`) | Starts briefly as root in the entrypoint to sync the `guttarr` UID/GID, ensure ownership of `$GUTTARR_DATA_DIR` (`/config`) only (never crossing filesystems, following symlinks, or touching media mounts), and immediately drops privileges via `exec su-exec`. Ideal for Unraid, Synology, TrueNAS, Portainer, Docker Compose, and seamless migration of root-owned `/config` volumes. Refuses `0` (`root`). |
+| **Strict non-root (`user: UID:GID`)** | Pass `--user 1000:1000` / Compose `user: "1000:1000"` / Kubernetes `runAsNonRoot: true` **with** numeric `runAsUser: 1000` & `runAsGroup: 1000` | Container never runs as root, not even at PID 1. The entrypoint skips all user/group and `chown` operations (compatible with `--read-only` / `readOnlyRootFilesystem: true`), applies optional `UMASK`, and directly `exec`s `guttarr`. Preferred for Kubernetes and rootless/hardened deployments; `/config` must already be owned by that `UID:GID`. |
+
+> **Kubernetes migration note:** Because the image now starts as root in the entrypoint to support `PUID`/`PGID`, manifests setting `securityContext.runAsNonRoot: true` **must** also specify explicit numeric `runAsUser: 1000` and `runAsGroup: 1000` (otherwise kubelet will reject the pod before the entrypoint starts).
+
+If you use strict non-root (`user: UID:GID`) with an existing root-owned `/config` volume, update ownership once before starting the container:
 
 ```bash
 # Host bind mount
@@ -51,8 +82,11 @@ Guttarr is configured via environment variables:
 
 | Variable | Default | Description |
 | --- | --- | --- |
+| `PUID` | `1000` | *(Docker only)* Numeric runtime user ID for the entrypoint privilege drop (`> 0`). Ignored when started with `--user` / `user:`. |
+| `PGID` | `1000` | *(Docker only)* Numeric runtime group ID for the entrypoint privilege drop (`> 0`). Ignored when started with `--user` / `user:`. |
+| `UMASK` | `0022` | *(Docker only)* 3- or 4-digit octal file creation mask (e.g. `002`, `0022`, `0027`). Applied in both `PUID`/`PGID` and `--user` modes. |
 | `GUTTARR_ADDR` | `:8787` | HTTP listen address. |
-| `GUTTARR_DATA_DIR` | `./data` | Directory for the SQLite database (`guttarr.db`) and persistent state. |
+| `GUTTARR_DATA_DIR` | `./data` (`/config` in Docker) | Directory for the SQLite database (`guttarr.db`) and persistent state. |
 | `GUTTARR_LOG_LEVEL` | `info` | Log level (`debug`, `info`, `warn`, `error`). |
 | `GUTTARR_PUBLIC_URL` | *(empty)* | External base URL (e.g. `https://guttarr.example.com`). **Required for OIDC** and recommended behind a TLS-terminating reverse proxy so CSRF `Origin` validation matches the external scheme. |
 | `GUTTARR_TRUSTED_PROXIES` | *(empty)* | Comma-separated proxy IPs/CIDRs allowed to supply `X-Forwarded-For`, `X-Real-IP`, and `X-Forwarded-Proto`. |
