@@ -721,10 +721,16 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 
 	grabbed := 0
 	for _, w := range items {
-		releases, err := s.indexers.SearchReleases(ctx, w.seriesTitle+" "+w.number, w.number)
-		if err != nil || len(releases) == 0 {
+		searchRes, err := s.indexers.SearchSmart(ctx, indexer.SearchOptions{
+			SeriesID:    w.seriesID,
+			IssueID:     w.issueID,
+			IssueNumber: w.number,
+			Smart:       true,
+		})
+		if err != nil || searchRes == nil || len(searchRes.Releases) == 0 {
 			continue
 		}
+		releases := searchRes.Releases
 		var best *indexer.Release
 		for i := range releases {
 			if strings.EqualFold(releases[i].Parsed.IssueNumber, w.number) {

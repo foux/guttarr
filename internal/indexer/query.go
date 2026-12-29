@@ -107,11 +107,12 @@ func IsGenericIssueTitle(issueTitle, issueNumber string) bool {
 	return false
 }
 
-// BuildSearchQueries produces 1 to 3 deduplicated queries optimized for BD/Comics/Manga indexers:
+// BuildSearchQueries produces deduplicated queries optimized for BD/Comics/Manga indexers:
 //  1. "{CleanSeries} {IssueNumber}" (targeted by issue number)
 //  2. "{CleanSeries} {CleanIssueTitle}" (when issue title is meaningful, catches title-only releases)
 //  3. "{CleanSeries}" (series-wide fallback, catches multi-volume packs like T01-T05 & alternate numbering)
-func BuildSearchQueries(seriesTitle, issueNumber, issueTitle string) []SearchQuery {
+//  4. For each configured custom alias: "{CleanAlias} {IssueNumber}" and "{CleanAlias}" (deduplicated).
+func BuildSearchQueries(seriesTitle, issueNumber, issueTitle string, aliases ...string) []SearchQuery {
 	cleanSeries := NormalizeSearchTitle(seriesTitle)
 	if cleanSeries == "" {
 		cleanSeries = strings.TrimSpace(seriesTitle)
@@ -123,7 +124,7 @@ func BuildSearchQueries(seriesTitle, issueNumber, issueTitle string) []SearchQue
 	num := strings.TrimSpace(issueNumber)
 	normalizedChanged := !strings.EqualFold(cleanSeries, strings.TrimSpace(seriesTitle))
 
-	queries := make([]SearchQuery, 0, 3)
+	queries := make([]SearchQuery, 0, 3+len(aliases)*2)
 	seen := make(map[string]bool)
 	add := func(q, reason string) {
 		q = strings.TrimSpace(reMultiWS.ReplaceAllString(q, " "))
@@ -160,6 +161,20 @@ func BuildSearchQueries(seriesTitle, issueNumber, issueTitle string) []SearchQue
 		seriesReason = "series"
 	}
 	add(cleanSeries, seriesReason)
+
+	for _, rawAlias := range aliases {
+		cleanAlias := NormalizeSearchTitle(rawAlias)
+		if cleanAlias == "" {
+			cleanAlias = strings.TrimSpace(rawAlias)
+		}
+		if cleanAlias == "" {
+			continue
+		}
+		if num != "" {
+			add(cleanAlias+" "+num, "alias + #")
+		}
+		add(cleanAlias, "alias")
+	}
 
 	return queries
 }
