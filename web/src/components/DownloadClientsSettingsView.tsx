@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, type DownloadClientInfo } from '../lib/api';
 
 interface DownloadClientsSettingsViewProps {
@@ -8,7 +8,12 @@ interface DownloadClientsSettingsViewProps {
 export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettingsViewProps) {
   const [clients, setClients] = useState<DownloadClientInfo[]>([]);
   const [testMsg, setTestMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
-  const [showAdd, setShowAdd] = useState(false);
+  const [showModal, setShowModal] = useState(false);
+  const [editingClient, setEditingClient] = useState<DownloadClientInfo | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const modalSessionRef = useRef(0);
 
   const [name, setName] = useState('qBittorrent');
   const [clientType, setClientType] = useState<'qbittorrent' | 'sabnzbd' | 'nzbget'>('qbittorrent');
@@ -17,48 +22,149 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
   const [password, setPassword] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [category, setCategory] = useState('guttarr');
+  const [postImportCategory, setPostImportCategory] = useState('');
+  const [removeCompleted, setRemoveCompleted] = useState(true);
   const [priority, setPriority] = useState(1);
 
   const load = useCallback(async () => {
     const res = await api.listDownloadClients();
     setClients(res.clients);
+    setPageError(null);
   }, []);
 
   useEffect(() => {
-    void load();
+    void load().catch((err) => {
+      setPageError(err instanceof Error ? err.message : 'Failed to load download clients');
+    });
   }, [load]);
+
+  function closeModal() {
+    if (saving) return;
+    modalSessionRef.current += 1;
+    setShowModal(false);
+    setEditingClient(null);
+    setFormError(null);
+  }
+
+  function openAddModal() {
+    if (saving) return;
+    modalSessionRef.current += 1;
+    setEditingClient(null);
+    setFormError(null);
+    setClientType('qbittorrent');
+    setName('qBittorrent');
+    setUrl('http://qbittorrent:8080');
+    setUsername('');
+    setPassword('');
+    setApiKey('');
+    setCategory('guttarr');
+    setPostImportCategory('');
+    setRemoveCompleted(true);
+    setPriority(clients.length + 1);
+    setShowModal(true);
+  }
+
+  function openEditModal(client: DownloadClientInfo) {
+    if (saving) return;
+    modalSessionRef.current += 1;
+    setEditingClient(client);
+    setFormError(null);
+    setClientType(client.client_type);
+    setName(client.name);
+    setUrl(client.url);
+    setUsername(client.username || '');
+    setPassword('');
+    setApiKey('');
+    setCategory(client.category || 'guttarr');
+    setPostImportCategory(client.post_import_category || '');
+    setRemoveCompleted(client.client_type === 'qbittorrent' ? false : Boolean(client.remove_completed));
+    setPriority(client.priority || 1);
+    setShowModal(true);
+  }
 
   function onTypeChange(next: 'qbittorrent' | 'sabnzbd' | 'nzbget') {
     setClientType(next);
     if (next === 'qbittorrent') {
       setName('qBittorrent');
       setUrl('http://qbittorrent:8080');
+      setRemoveCompleted(false);
     } else if (next === 'sabnzbd') {
       setName('SABnzbd');
       setUrl('http://sabnzbd:8080');
+      setPostImportCategory('');
+      setRemoveCompleted(true);
     } else {
       setName('NZBGet');
       setUrl('http://nzbget:6789');
+      setPostImportCategory('');
+      setRemoveCompleted(true);
     }
   }
 
-  async function handleCreate(e: FormEvent) {
+  async function handleSave(e: FormEvent) {
     e.preventDefault();
-    await api.createDownloadClient({
-      name,
-      client_type: clientType,
-      url,
-      username,
-      password,
-      api_key: apiKey,
-      category,
-      priority,
-      enabled: true,
-    });
-    setShowAdd(false);
-    setPassword('');
-    setApiKey('');
-    await load();
+    if (saving) return;
+    const sessionId = modalSessionRef.current;
+    setFormError(null);
+    setPageError(null);
+    setSaving(true);
+    try {
+      let saved: DownloadClientInfo;
+      if (editingClient) {
+        saved = await api.updateDownloadClient(editingClient.id, {
+          name,
+          url,
+          username,
+          password,
+          api_key: apiKey,
+          category,
+          post_import_category: clientType === 'qbittorrent' ? postImportCategory : '',
+          remove_completed: clientType !== 'qbittorrent' ? removeCompleted : false,
+          priority,
+          enabled: editingClient.enabled,
+        });
+      } else {
+        saved = await api.createDownloadClient({
+          name,
+          client_type: clientType,
+          url,
+          username,
+          password,
+          api_key: apiKey,
+          category,
+          post_import_category: clientType === 'qbittorrent' ? postImportCategory : '',
+          remove_completed: clientType !== 'qbittorrent' ? removeCompleted : false,
+          priority,
+          enabled: true,
+        });
+      }
+      if (modalSessionRef.current !== sessionId) return;
+      setClients((prev) =>
+        editingClient
+          ? prev.map((c) => (c.id === saved.id ? saved : c))
+          : [...prev, saved],
+      );
+      setShowModal(false);
+      setEditingClient(null);
+      setPassword('');
+      setApiKey('');
+      try {
+        await load();
+      } catch (refreshErr) {
+        setPageError(
+          refreshErr instanceof Error
+            ? `Saved client, but failed to refresh list: ${refreshErr.message}`
+            : 'Saved client, but failed to refresh list',
+        );
+      }
+    } catch (err) {
+      if (modalSessionRef.current !== sessionId) return;
+      setFormError(err instanceof Error ? err.message : 'Failed to save download client');
+    } finally {
+      if (modalSessionRef.current === sessionId) {
+        setSaving(false);
+      }
+    }
   }
 
   async function handleTest(id: string) {
@@ -84,19 +190,26 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
         <div>
           <h1 className="text-xl font-bold tracking-tight text-white">Download Clients</h1>
           <p className="mt-1 text-xs text-zinc-400">
-            Configure qBittorrent, SABnzbd, and NZBGet on your Docker network.
+            Configure qBittorrent, SABnzbd, and NZBGet on your Docker network, including post-import handling.
           </p>
         </div>
         {isAdmin && (
           <button
             type="button"
-            onClick={() => setShowAdd(true)}
-            className="cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
+            disabled={saving}
+            onClick={openAddModal}
+            className="cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
           >
             + Add Download Client
           </button>
         )}
       </div>
+
+      {pageError && (
+        <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+          {pageError}
+        </div>
+      )}
 
       {clients.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 p-10 text-center text-xs text-zinc-400">
@@ -105,10 +218,10 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           {clients.map((c) => (
-            <div key={c.id} className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 text-xs">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-white">{c.name}</h2>
-                <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono uppercase text-amber-400">
+            <div key={c.id} className="flex flex-col space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="truncate text-sm font-semibold text-white">{c.name}</h2>
+                <span className="shrink-0 rounded-full bg-zinc-800 px-2 py-0.5 font-mono uppercase text-amber-400">
                   {c.client_type}
                 </span>
               </div>
@@ -117,13 +230,34 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
                 Category: <code className="font-mono text-zinc-200">{c.category}</code> · Priority:{' '}
                 <strong className="text-zinc-200">{c.priority}</strong>
               </div>
+              <div>
+                {c.client_type === 'qbittorrent' ? (
+                  c.post_import_category ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-300">
+                      Post-import → <code className="font-mono text-sky-200">{c.post_import_category}</code>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center rounded-lg border border-zinc-700 bg-zinc-800/70 px-2.5 py-1 text-[11px] text-zinc-400">
+                      Post-import category: none
+                    </span>
+                  )
+                ) : c.remove_completed ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
+                    ✓ Remove completed NZB &amp; folder
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-lg border border-zinc-700 bg-zinc-800/70 px-2.5 py-1 text-[11px] text-zinc-400">
+                    Keep completed NZB in client history
+                  </span>
+                )}
+              </div>
               {testMsg[c.id] && (
                 <p className={testMsg[c.id].ok ? 'text-emerald-400' : 'text-red-400'}>
                   {testMsg[c.id].text}
                 </p>
               )}
               {isAdmin && (
-                <div className="flex items-center justify-between border-t border-zinc-800 pt-2.5">
+                <div className="mt-auto flex items-center justify-between border-t border-zinc-800 pt-2.5">
                   <button
                     type="button"
                     onClick={() => void handleTest(c.id)}
@@ -131,13 +265,23 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
                   >
                     Test Connection
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDelete(c.id)}
-                    className="cursor-pointer text-red-400 hover:underline"
-                  >
-                    Delete
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => openEditModal(c)}
+                      className="cursor-pointer text-zinc-300 hover:text-white hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(c.id)}
+                      className="cursor-pointer text-red-400 hover:underline"
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -145,20 +289,34 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
         </div>
       )}
 
-      {showAdd && (
+      {showModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div role="dialog" aria-modal="true" className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-6">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-white">Add Download Client</h2>
-              <button type="button" onClick={() => setShowAdd(false)} className="cursor-pointer text-xs text-zinc-400">
+              <h2 className="text-base font-semibold text-white">
+                {editingClient ? `Edit ${editingClient.name}` : 'Add Download Client'}
+              </h2>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={closeModal}
+                className="cursor-pointer text-xs text-zinc-400 disabled:cursor-not-allowed disabled:opacity-40"
+              >
                 Close ✕
               </button>
             </div>
-            <form onSubmit={handleCreate} className="space-y-3 text-xs">
+            {formError && (
+              <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                {formError}
+              </div>
+            )}
+            <form onSubmit={handleSave} className="space-y-3 text-xs">
               <select
+                aria-label="Client Type"
                 value={clientType}
+                disabled={Boolean(editingClient)}
                 onChange={(e) => onTypeChange(e.target.value as 'qbittorrent' | 'sabnzbd' | 'nzbget')}
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <option value="qbittorrent">qBittorrent (Torrent)</option>
                 <option value="sabnzbd">SABnzbd (Usenet)</option>
@@ -183,8 +341,8 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
               {clientType === 'sabnzbd' ? (
                 <input
                   type="password"
-                  required
-                  placeholder="SABnzbd API Key"
+                  required={!editingClient}
+                  placeholder={editingClient ? 'Leave blank to keep existing API key' : 'SABnzbd API Key'}
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
@@ -200,7 +358,7 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
                   />
                   <input
                     type="password"
-                    placeholder="Password (optional)"
+                    placeholder={editingClient ? 'Leave blank to keep password' : 'Password (optional)'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
@@ -224,12 +382,63 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
                   className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
                 />
               </div>
+
+              <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-400">
+                  Post-Import Handling
+                </div>
+                {clientType === 'qbittorrent' ? (
+                  <div className="space-y-1.5">
+                    <label htmlFor="dl-post-import-cat" className="block text-[11px] font-medium text-zinc-300">
+                      Post-Import Category (optional)
+                    </label>
+                    <input
+                      id="dl-post-import-cat"
+                      type="text"
+                      placeholder="e.g. guttarr-imported"
+                      value={postImportCategory}
+                      onChange={(e) => setPostImportCategory(e.target.value)}
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-white"
+                    />
+                    <p className="text-[11px] text-zinc-500">
+                      Moves completed torrents to this qBittorrent category after a clean import so they keep seeding outside Guttarr&apos;s queue.
+                    </p>
+                  </div>
+                ) : (
+                  <label className="flex cursor-pointer items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={removeCompleted}
+                      onChange={(e) => setRemoveCompleted(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-amber-500"
+                    />
+                    <div>
+                      <div className="font-medium text-zinc-200">
+                        Remove completed downloads after import
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-zinc-500">
+                        Deletes the downloaded NZB folder on disk and removes the entry from client history once all comic files are imported cleanly.
+                      </p>
+                    </div>
+                  </label>
+                )}
+              </div>
+
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowAdd(false)} className="cursor-pointer rounded-lg border border-zinc-700 px-3 py-1.5 text-zinc-300">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={closeModal}
+                  className="cursor-pointer rounded-lg border border-zinc-700 px-3 py-1.5 text-zinc-300 disabled:cursor-not-allowed disabled:opacity-40"
+                >
                   Cancel
                 </button>
-                <button type="submit" className="cursor-pointer rounded-lg bg-amber-500 px-4 py-1.5 font-semibold text-zinc-950">
-                  Save Client
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="cursor-pointer rounded-lg bg-amber-500 px-4 py-1.5 font-semibold text-zinc-950 disabled:opacity-50"
+                >
+                  {saving ? 'Saving…' : editingClient ? 'Save Changes' : 'Save Client'}
                 </button>
               </div>
             </form>

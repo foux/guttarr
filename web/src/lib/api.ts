@@ -397,6 +397,8 @@ export interface DownloadClientInfo {
   username: string;
   has_secret: boolean;
   category: string;
+  post_import_category: string;
+  remove_completed: boolean;
   priority: number;
   enabled: boolean;
   created_at: string;
@@ -448,6 +450,7 @@ export interface ImportFileCandidate {
   series_id?: string;
   issue_id?: string;
   already_on_disk: boolean;
+  already_imported?: boolean;
   alt_format_skipped: boolean;
   default_selected: boolean;
   note?: string;
@@ -470,6 +473,7 @@ export interface ManualImportResult {
   imported: number;
   skipped: number;
   errors?: string[];
+  post_import_action?: string;
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -854,11 +858,32 @@ export const api = {
     password?: string;
     api_key?: string;
     category?: string;
+    post_import_category?: string;
+    remove_completed?: boolean;
     priority?: number;
     enabled: boolean;
   }) =>
     request<DownloadClientInfo>('/api/v1/download-clients', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateDownloadClient: (
+    id: string,
+    payload: {
+      name: string;
+      url: string;
+      username?: string;
+      password?: string;
+      api_key?: string;
+      category?: string;
+      post_import_category?: string;
+      remove_completed?: boolean;
+      priority?: number;
+      enabled: boolean;
+    },
+  ) =>
+    request<DownloadClientInfo>(`/api/v1/download-clients/${encodeURIComponent(id)}`, {
+      method: 'PUT',
       body: JSON.stringify(payload),
     }),
   deleteDownloadClient: (id: string) =>
@@ -874,7 +899,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  executeManualImport: (payload: { release_title?: string; items: ManualImportItem[] }) =>
+  executeManualImport: (payload: {
+    release_title?: string;
+    client_id?: string;
+    download_id?: string;
+    apply_post_import?: boolean;
+    items: ManualImportItem[];
+  }) =>
     request<ManualImportResult>('/api/v1/import/manual', {
       method: 'POST',
       body: JSON.stringify(payload),

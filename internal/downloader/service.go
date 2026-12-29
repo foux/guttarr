@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -103,7 +104,7 @@ func (s *Service) resetQBitSession(cfg ClientConfig, stale *qbitSession) *qbitSe
 // ListClients returns all configured download clients with secrets stripped.
 func (s *Service) ListClients(ctx context.Context) ([]ClientConfig, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, client_type, url, username, password, api_key, category, priority, enabled, created_at
+		SELECT id, name, client_type, url, username, password, api_key, category, post_import_category, remove_completed, priority, enabled, created_at
 		FROM download_clients ORDER BY priority ASC, name ASC`)
 	if err != nil {
 		return nil, err
@@ -113,11 +114,15 @@ func (s *Service) ListClients(ctx context.Context) ([]ClientConfig, error) {
 	out := make([]ClientConfig, 0)
 	for rows.Next() {
 		var c ClientConfig
-		var en int
-		if err := rows.Scan(&c.ID, &c.Name, &c.ClientType, &c.URL, &c.Username, &c.Password, &c.APIKey, &c.Category, &c.Priority, &en, &c.CreatedAt); err != nil {
+		var en, rem int
+		if err := rows.Scan(&c.ID, &c.Name, &c.ClientType, &c.URL, &c.Username, &c.Password, &c.APIKey, &c.Category, &c.PostImportCategory, &rem, &c.Priority, &en, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		c.Enabled = en == 1
+		c.RemoveCompleted = c.ClientType != "qbittorrent" && rem == 1
+		if c.ClientType != "qbittorrent" {
+			c.PostImportCategory = ""
+		}
 		c.HasSecret = c.Password != "" || c.APIKey != ""
 		c.Password = ""
 		c.APIKey = ""
@@ -126,13 +131,24 @@ func (s *Service) ListClients(ctx context.Context) ([]ClientConfig, error) {
 	return out, rows.Err()
 }
 
+// GetClient returns a single configured download client with secrets stripped.
+func (s *Service) GetClient(ctx context.Context, id string) (*ClientConfig, error) {
+	cfg, err := s.getClientWithSecrets(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Password = ""
+	cfg.APIKey = ""
+	return cfg, nil
+}
+
 func (s *Service) getClientWithSecrets(ctx context.Context, id string) (*ClientConfig, error) {
 	var c ClientConfig
-	var en int
+	var en, rem int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, name, client_type, url, username, password, api_key, category, priority, enabled, created_at
+		SELECT id, name, client_type, url, username, password, api_key, category, post_import_category, remove_completed, priority, enabled, created_at
 		FROM download_clients WHERE id = ?`, id,
-	).Scan(&c.ID, &c.Name, &c.ClientType, &c.URL, &c.Username, &c.Password, &c.APIKey, &c.Category, &c.Priority, &en, &c.CreatedAt)
+	).Scan(&c.ID, &c.Name, &c.ClientType, &c.URL, &c.Username, &c.Password, &c.APIKey, &c.Category, &c.PostImportCategory, &rem, &c.Priority, &en, &c.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -140,6 +156,10 @@ func (s *Service) getClientWithSecrets(ctx context.Context, id string) (*ClientC
 		return nil, err
 	}
 	c.Enabled = en == 1
+	c.RemoveCompleted = c.ClientType != "qbittorrent" && rem == 1
+	if c.ClientType != "qbittorrent" {
+		c.PostImportCategory = ""
+	}
 	if c.Password != "" {
 		dec, decErr := s.secrets.Decrypt(c.Password)
 		if decErr != nil {
@@ -156,6 +176,23 @@ func (s *Service) getClientWithSecrets(ctx context.Context, id string) (*ClientC
 	}
 	c.HasSecret = c.Password != "" || c.APIKey != ""
 	return &c, nil
+}
+
+func validateClientPostImport(cfg *ClientConfig) error {
+	cfg.Category = strings.TrimSpace(cfg.Category)
+	if cfg.Category == "" {
+		cfg.Category = "guttarr"
+	}
+	cfg.PostImportCategory = strings.TrimSpace(cfg.PostImportCategory)
+	if cfg.ClientType == "qbittorrent" {
+		cfg.RemoveCompleted = false
+		if cfg.PostImportCategory != "" && strings.EqualFold(cfg.PostImportCategory, cfg.Category) {
+			return errors.New("post_import_category must differ from category")
+		}
+	} else {
+		cfg.PostImportCategory = ""
+	}
+	return nil
 }
 
 // CreateClient adds a new download client.
@@ -175,8 +212,8 @@ func (s *Service) CreateClient(ctx context.Context, cfg ClientConfig) (*ClientCo
 	default:
 		return nil, errors.New("client_type must be qbittorrent, sabnzbd, or nzbget")
 	}
-	if strings.TrimSpace(cfg.Category) == "" {
-		cfg.Category = "guttarr"
+	if err := validateClientPostImport(&cfg); err != nil {
+		return nil, err
 	}
 	if cfg.Priority <= 0 {
 		cfg.Priority = 1
@@ -191,6 +228,10 @@ func (s *Service) CreateClient(ctx context.Context, cfg ClientConfig) (*ClientCo
 	if cfg.Enabled {
 		enInt = 1
 	}
+	remInt := 0
+	if cfg.RemoveCompleted {
+		remInt = 1
+	}
 
 	encPassword, encErr := s.secrets.Encrypt(cfg.Password)
 	if encErr != nil {
@@ -202,10 +243,10 @@ func (s *Service) CreateClient(ctx context.Context, cfg ClientConfig) (*ClientCo
 	}
 
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO download_clients (id, name, client_type, url, username, password, api_key, category, priority, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO download_clients (id, name, client_type, url, username, password, api_key, category, post_import_category, remove_completed, priority, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		cfg.ID, cfg.Name, cfg.ClientType, cfg.URL, strings.TrimSpace(cfg.Username), encPassword,
-		encAPIKey, strings.TrimSpace(cfg.Category), cfg.Priority, enInt, now, now,
+		encAPIKey, cfg.Category, cfg.PostImportCategory, remInt, cfg.Priority, enInt, now, now,
 	)
 	if err != nil {
 		return nil, err
@@ -213,6 +254,160 @@ func (s *Service) CreateClient(ctx context.Context, cfg ClientConfig) (*ClientCo
 	cfg.Password = ""
 	cfg.APIKey = ""
 	return &cfg, nil
+}
+
+// UpdateClient updates an existing download client in place, preserving its ID, type,
+// remote path mappings, and existing credentials when secret fields are left blank.
+func (s *Service) UpdateClient(ctx context.Context, id string, cfg ClientConfig) (*ClientConfig, error) {
+	existing, err := s.getClientWithSecrets(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	cfg.ID = existing.ID
+	cfg.ClientType = existing.ClientType
+	cfg.CreatedAt = existing.CreatedAt
+	cfg.Name = strings.TrimSpace(cfg.Name)
+	cfg.URL = strings.TrimRight(strings.TrimSpace(cfg.URL), "/")
+	if cfg.Name == "" || cfg.URL == "" {
+		return nil, errors.New("name and URL are required")
+	}
+	validatedURL, valErr := netutil.ValidateHTTPURL(cfg.URL)
+	if valErr != nil {
+		return nil, fmt.Errorf("download client URL: %w", valErr)
+	}
+	cfg.URL = strings.TrimRight(validatedURL, "/")
+	if err := validateClientPostImport(&cfg); err != nil {
+		return nil, err
+	}
+	if cfg.Priority <= 0 {
+		cfg.Priority = 1
+	}
+
+	password := cfg.Password
+	if password == "" {
+		password = existing.Password
+	}
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	if apiKey == "" {
+		apiKey = existing.APIKey
+	}
+
+	encPassword, encErr := s.secrets.Encrypt(password)
+	if encErr != nil {
+		return nil, fmt.Errorf("encrypt download client password: %w", encErr)
+	}
+	encAPIKey, encErr := s.secrets.Encrypt(apiKey)
+	if encErr != nil {
+		return nil, fmt.Errorf("encrypt download client api key: %w", encErr)
+	}
+
+	enInt := 0
+	if cfg.Enabled {
+		enInt = 1
+	}
+	remInt := 0
+	if cfg.RemoveCompleted {
+		remInt = 1
+	}
+
+	now := time.Now().UTC()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE download_clients
+		SET name = ?, url = ?, username = ?, password = ?, api_key = ?,
+		    category = ?, post_import_category = ?, remove_completed = ?,
+		    priority = ?, enabled = ?, updated_at = ?
+		WHERE id = ?`,
+		cfg.Name, cfg.URL, strings.TrimSpace(cfg.Username), encPassword, encAPIKey,
+		cfg.Category, cfg.PostImportCategory, remInt,
+		cfg.Priority, enInt, now, id,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound
+	}
+
+	s.qbitMu.Lock()
+	delete(s.qbitSessions, id)
+	s.qbitMu.Unlock()
+
+	cfg.Username = strings.TrimSpace(cfg.Username)
+	cfg.HasSecret = password != "" || apiKey != ""
+	cfg.Password = ""
+	cfg.APIKey = ""
+	return &cfg, nil
+}
+
+// PostImportActionResult summarizes the client-side post-import action taken for a download.
+type PostImportActionResult struct {
+	ClientType        string
+	MovedCategory     string
+	RemovedFromClient bool
+	ShouldCleanLocal  bool
+	Description       string
+}
+
+// PostImportAction executes the configured post-import client handling for a completed download:
+//   - qBittorrent: moves the torrent to post_import_category (creating it if needed) so it keeps seeding outside Guttarr's queue.
+//   - SABnzbd / NZBGet: removes the completed NZB entry from client history when remove_completed is enabled.
+func (s *Service) PostImportAction(ctx context.Context, clientID, downloadID string) (*PostImportActionResult, error) {
+	clientID = strings.TrimSpace(clientID)
+	downloadID = strings.TrimSpace(downloadID)
+	if clientID == "" || downloadID == "" {
+		return &PostImportActionResult{}, nil
+	}
+	cfg, err := s.getClientWithSecrets(ctx, clientID)
+	if err != nil {
+		return nil, err
+	}
+
+	res := &PostImportActionResult{ClientType: cfg.ClientType}
+	switch cfg.ClientType {
+	case "qbittorrent":
+		targetCat := strings.TrimSpace(cfg.PostImportCategory)
+		if targetCat == "" {
+			return res, nil
+		}
+		if err := s.setQBittorrentCategoryWithSession(ctx, *cfg, downloadID, targetCat); err != nil {
+			return nil, err
+		}
+		res.MovedCategory = targetCat
+		res.Description = fmt.Sprintf("moved torrent to category %q", targetCat)
+		return res, nil
+
+	case "sabnzbd":
+		if !cfg.RemoveCompleted {
+			return res, nil
+		}
+		if err := deleteSABnzbdHistory(ctx, s.client, *cfg, downloadID); err != nil {
+			return nil, err
+		}
+		res.RemovedFromClient = true
+		res.ShouldCleanLocal = true
+		res.Description = "removed NZB from SABnzbd history"
+		return res, nil
+
+	case "nzbget":
+		if !cfg.RemoveCompleted {
+			return res, nil
+		}
+		nzbID, convErr := strconv.Atoi(downloadID)
+		if convErr != nil {
+			return nil, fmt.Errorf("invalid nzbget download id %q: %w", downloadID, convErr)
+		}
+		if err := deleteNZBGetHistory(ctx, s.client, *cfg, nzbID); err != nil {
+			return nil, err
+		}
+		res.RemovedFromClient = true
+		res.ShouldCleanLocal = true
+		res.Description = "removed NZB from NZBGet history"
+		return res, nil
+
+	default:
+		return res, nil
+	}
 }
 
 // DeleteClient deletes a download client by ID.

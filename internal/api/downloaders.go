@@ -23,15 +23,33 @@ type DownloadClientOutput struct {
 
 type CreateDownloadClientInput struct {
 	Body struct {
-		Name       string `json:"name" minLength:"1"`
-		ClientType string `json:"client_type" enum:"qbittorrent,sabnzbd,nzbget"`
-		URL        string `json:"url" minLength:"1"`
-		Username   string `json:"username,omitempty"`
-		Password   string `json:"password,omitempty"`
-		APIKey     string `json:"api_key,omitempty"`
-		Category   string `json:"category,omitempty"`
-		Priority   int    `json:"priority,omitempty"`
-		Enabled    bool   `json:"enabled"`
+		Name               string `json:"name" minLength:"1"`
+		ClientType         string `json:"client_type" enum:"qbittorrent,sabnzbd,nzbget"`
+		URL                string `json:"url" minLength:"1"`
+		Username           string `json:"username,omitempty"`
+		Password           string `json:"password,omitempty"`
+		APIKey             string `json:"api_key,omitempty"`
+		Category           string `json:"category,omitempty"`
+		PostImportCategory string `json:"post_import_category,omitempty"`
+		RemoveCompleted    *bool  `json:"remove_completed,omitempty"`
+		Priority           int    `json:"priority,omitempty"`
+		Enabled            bool   `json:"enabled"`
+	}
+}
+
+type UpdateDownloadClientInput struct {
+	ID   string `path:"id"`
+	Body struct {
+		Name               string `json:"name" minLength:"1"`
+		URL                string `json:"url" minLength:"1"`
+		Username           string `json:"username,omitempty"`
+		Password           string `json:"password,omitempty"`
+		APIKey             string `json:"api_key,omitempty"`
+		Category           string `json:"category,omitempty"`
+		PostImportCategory string `json:"post_import_category,omitempty"`
+		RemoveCompleted    *bool  `json:"remove_completed,omitempty"`
+		Priority           int    `json:"priority,omitempty"`
+		Enabled            bool   `json:"enabled"`
 	}
 }
 
@@ -85,21 +103,69 @@ func (s *Server) registerDownloaderRoutes() {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
+		removeCompleted := in.Body.ClientType != "qbittorrent"
+		if in.Body.RemoveCompleted != nil {
+			removeCompleted = *in.Body.RemoveCompleted
+		}
 		created, err := s.downloaders.CreateClient(ctx, downloader.ClientConfig{
-			Name:       in.Body.Name,
-			ClientType: in.Body.ClientType,
-			URL:        in.Body.URL,
-			Username:   in.Body.Username,
-			Password:   in.Body.Password,
-			APIKey:     in.Body.APIKey,
-			Category:   in.Body.Category,
-			Priority:   in.Body.Priority,
-			Enabled:    in.Body.Enabled,
+			Name:               in.Body.Name,
+			ClientType:         in.Body.ClientType,
+			URL:                in.Body.URL,
+			Username:           in.Body.Username,
+			Password:           in.Body.Password,
+			APIKey:             in.Body.APIKey,
+			Category:           in.Body.Category,
+			PostImportCategory: in.Body.PostImportCategory,
+			RemoveCompleted:    removeCompleted,
+			Priority:           in.Body.Priority,
+			Enabled:            in.Body.Enabled,
 		})
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		return &DownloadClientOutput{Body: created}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "update-download-client",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/download-clients/{id}",
+		Summary:     "Update an existing download client in place (admin)",
+		Tags:        []string{"Downloaders"},
+	}, func(ctx context.Context, in *UpdateDownloadClientInput) (*DownloadClientOutput, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		existing, err := s.downloaders.GetClient(ctx, in.ID)
+		if errors.Is(err, downloader.ErrNotFound) {
+			return nil, huma.Error404NotFound("download client not found")
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to load download client", err)
+		}
+		removeCompleted := existing.RemoveCompleted
+		if in.Body.RemoveCompleted != nil {
+			removeCompleted = *in.Body.RemoveCompleted
+		}
+		updated, err := s.downloaders.UpdateClient(ctx, in.ID, downloader.ClientConfig{
+			Name:               in.Body.Name,
+			URL:                in.Body.URL,
+			Username:           in.Body.Username,
+			Password:           in.Body.Password,
+			APIKey:             in.Body.APIKey,
+			Category:           in.Body.Category,
+			PostImportCategory: in.Body.PostImportCategory,
+			RemoveCompleted:    removeCompleted,
+			Priority:           in.Body.Priority,
+			Enabled:            in.Body.Enabled,
+		})
+		if errors.Is(err, downloader.ErrNotFound) {
+			return nil, huma.Error404NotFound("download client not found")
+		}
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return &DownloadClientOutput{Body: updated}, nil
 	})
 
 	huma.Register(s.api, huma.Operation{
