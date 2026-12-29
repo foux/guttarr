@@ -39,16 +39,84 @@ validate_id() {
     fi
 }
 
+check_no_symlink_prefix() {
+    path="$1"
+    prefix=""
+    rest="${path#/}"
+    while :; do
+        seg="${rest%%/*}"
+        if [ -n "$seg" ]; then
+            prefix="${prefix}/${seg}"
+            if [ -L "$prefix" ]; then
+                echo "ERROR: GUTTARR_DATA_DIR contains symlink component '${prefix}'." >&2
+                exit 1
+            fi
+        fi
+        case "$rest" in
+            */*) rest="${rest#*/}" ;;
+            *) break ;;
+        esac
+    done
+}
+
+# Validate that DATA_DIR contains no symlink components and does not resolve to "/".
+# Prints the lexically normalized absolute path on stdout.
+validate_data_dir() {
+    raw="$1"
+    case "$raw" in
+        /*) abs="$raw" ;;
+        *) abs="$(pwd -P)/$raw" ;;
+    esac
+
+    # Check raw prefixes first so symlinks before ".." segments are also caught.
+    check_no_symlink_prefix "$abs"
+
+    resolved="$(awk -v p="$abs" 'BEGIN {
+        n = split(p, parts, "/")
+        depth = 0
+        for (i = 1; i <= n; i++) {
+            s = parts[i]
+            if (s == "" || s == ".") continue
+            if (s == "..") {
+                if (depth > 0) depth--
+                continue
+            }
+            stack[++depth] = s
+        }
+        if (depth == 0) {
+            print "/"
+        } else {
+            out = ""
+            for (i = 1; i <= depth; i++) out = out "/" stack[i]
+            print out
+        }
+    }')"
+
+    if [ "$resolved" = "/" ]; then
+        echo "ERROR: Refusing to use root directory '/' as GUTTARR_DATA_DIR (resolved from '${raw}')." >&2
+        exit 1
+    fi
+
+    check_no_symlink_prefix "$resolved"
+    printf '%s\n' "$resolved"
+}
+
 # Validate and apply UMASK in both non-root and root-dropped modes.
 UMASK_VALUE="${UMASK:-0022}"
 validate_umask "$UMASK_VALUE"
 umask "$UMASK_VALUE"
 
+# Ensure the application always receives the same resolved data directory as the
+# entrypoint (even if GUTTARR_DATA_DIR was explicitly passed as an empty string).
+DATA_DIR="${GUTTARR_DATA_DIR:-/config}"
+export GUTTARR_DATA_DIR="$DATA_DIR"
+
 CURRENT_UID="$(id -u)"
 CURRENT_GID="$(id -g)"
 
 # Non-root bypass path: container started explicitly with --user / user: UID:GID
-# or Kubernetes securityContext.runAsNonRoot. Skip privilege, passwd, and chown steps.
+# or Kubernetes securityContext (runAsNonRoot + runAsUser). Skip privilege, passwd,
+# and chown steps.
 if [ "$CURRENT_UID" -ne 0 ]; then
     if [ -n "${PUID:-}" ] || [ -n "${PGID:-}" ]; then
         if [ "${PUID:-$CURRENT_UID}" != "$CURRENT_UID" ] || [ "${PGID:-$CURRENT_GID}" != "$CURRENT_GID" ]; then
@@ -58,15 +126,16 @@ if [ "$CURRENT_UID" -ne 0 ]; then
     exec "$@"
 fi
 
-# Root startup path: validate PUID/PGID, adjust guttarr user/group, ensure
-# ownership of GUTTARR_DATA_DIR only, and drop privileges via su-exec.
+# Root startup path: validate PUID/PGID and DATA_DIR, adjust guttarr user/group,
+# ensure ownership of GUTTARR_DATA_DIR only, and drop privileges via su-exec.
 TARGET_UID="${PUID:-1000}"
 TARGET_GID="${PGID:-1000}"
 
 validate_id "PUID" "$TARGET_UID"
 validate_id "PGID" "$TARGET_GID"
 
-DATA_DIR="${GUTTARR_DATA_DIR:-/config}"
+DATA_DIR="$(validate_data_dir "$DATA_DIR")"
+export GUTTARR_DATA_DIR="$DATA_DIR"
 
 # Sync guttarr user/group entries so UID/GID resolution and HOME stay consistent.
 cur_uid="$(id -u guttarr 2>/dev/null || true)"
@@ -94,22 +163,7 @@ fi
 
 # Ensure GUTTARR_DATA_DIR exists and is owned by TARGET_UID:TARGET_GID without
 # crossing filesystems (-xdev), following symlinks (-h), or touching media mounts.
-if [ -n "$DATA_DIR" ]; then
-    normalized_dir="$DATA_DIR"
-    while [ "${#normalized_dir}" -gt 1 ] && [ "${normalized_dir%/}" != "$normalized_dir" ]; do
-        normalized_dir="${normalized_dir%/}"
-    done
-    if [ "$normalized_dir" = "/" ]; then
-        echo "ERROR: Refusing to adjust ownership of root directory '/'." >&2
-        exit 1
-    fi
-
-    mkdir -p "$DATA_DIR"
-    find_target="$DATA_DIR"
-    case "$find_target" in
-        -*) find_target="./$find_target" ;;
-    esac
-    find "$find_target" -xdev \( ! -user "$TARGET_UID" -o ! -group "$TARGET_GID" \) -exec chown -h "${TARGET_UID}:${TARGET_GID}" {} +
-fi
+mkdir -p "$DATA_DIR"
+find "$DATA_DIR" -xdev \( ! -user "$TARGET_UID" -o ! -group "$TARGET_GID" \) -exec chown -h "${TARGET_UID}:${TARGET_GID}" {} +
 
 exec su-exec "${TARGET_UID}:${TARGET_GID}" "$@"

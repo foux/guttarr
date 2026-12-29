@@ -62,7 +62,9 @@ Guttarr supports two non-root container execution modes so you can choose betwee
 | Mode | Configuration | Trade-off & Best For |
 | --- | --- | --- |
 | **`PUID` / `PGID` (default)** | Set `PUID`, `PGID` (default `1000`/`1000`), and optional `UMASK` (default `0022`) | Starts briefly as root in the entrypoint to sync the `guttarr` UID/GID, ensure ownership of `$GUTTARR_DATA_DIR` (`/config`) only (never crossing filesystems, following symlinks, or touching media mounts), and immediately drops privileges via `exec su-exec`. Ideal for Unraid, Synology, TrueNAS, Portainer, Docker Compose, and seamless migration of root-owned `/config` volumes. Refuses `0` (`root`). |
-| **Strict non-root (`user: UID:GID`)** | Pass `--user 1000:1000` / Compose `user: "1000:1000"` / Kubernetes `runAsNonRoot: true` | Container never runs as root, not even at PID 1. The entrypoint skips all user/group and `chown` operations (compatible with `--read-only` / `readOnlyRootFilesystem: true`), applies optional `UMASK`, and directly `exec`s `guttarr`. Preferred for Kubernetes and rootless/hardened deployments; `/config` must already be owned by that `UID:GID`. |
+| **Strict non-root (`user: UID:GID`)** | Pass `--user 1000:1000` / Compose `user: "1000:1000"` / Kubernetes `runAsNonRoot: true` **with** numeric `runAsUser: 1000` & `runAsGroup: 1000` | Container never runs as root, not even at PID 1. The entrypoint skips all user/group and `chown` operations (compatible with `--read-only` / `readOnlyRootFilesystem: true`), applies optional `UMASK`, and directly `exec`s `guttarr`. Preferred for Kubernetes and rootless/hardened deployments; `/config` must already be owned by that `UID:GID`. |
+
+> **Kubernetes migration note:** Because the image now starts as root in the entrypoint to support `PUID`/`PGID`, manifests setting `securityContext.runAsNonRoot: true` **must** also specify explicit numeric `runAsUser: 1000` and `runAsGroup: 1000` (otherwise kubelet will reject the pod before the entrypoint starts).
 
 If you use strict non-root (`user: UID:GID`) with an existing root-owned `/config` volume, update ownership once before starting the container:
 

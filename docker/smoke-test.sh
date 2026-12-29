@@ -19,18 +19,18 @@ cleanup() {
         docker volume rm -f "$v" >/dev/null 2>&1 || true
     done
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fail() {
     echo "FAIL: $*" >&2
     exit 1
 }
 
-new_volume() {
-    v="guttarr-smoke-${1}-${RUN_ID}"
-    docker volume create "$v" >/dev/null
-    VOLUMES="$VOLUMES $v"
-    printf '%s' "$v"
+create_volume() {
+    docker volume create "$1" >/dev/null
+    VOLUMES="$VOLUMES $1"
 }
 
 register_container() {
@@ -84,9 +84,23 @@ assert_owner() {
     [ "$got" = "$exp" ] || fail "$cid: expected $path owner=$exp, got '$got'"
 }
 
-echo "==> [1/6] PUID=1000 PGID=200 UMASK=002 (auto-chown /config, read-only /media untouched, restart idempotent)"
-vol_cfg="$(new_volume puid-cfg)"
-vol_media="$(new_volume puid-media)"
+assert_rejected() {
+    desc="$1"
+    shift
+    rc=0
+    out="$(docker run --rm "$@" "$IMAGE" true 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] || fail "expected exit 1 rejecting ${desc}, got ${rc} (output: ${out})"
+    case "$out" in
+        *"ERROR:"*) ;;
+        *) fail "expected validation ERROR message rejecting ${desc}, got: ${out}" ;;
+    esac
+}
+
+echo "==> [1/7] PUID=1000 PGID=200 UMASK=002 (auto-chown /config, read-only /media untouched, restart idempotent)"
+vol_cfg="guttarr-smoke-puid-cfg-${RUN_ID}"
+vol_media="guttarr-smoke-puid-media-${RUN_ID}"
+create_volume "$vol_cfg"
+create_volume "$vol_media"
 docker run --rm --user 0:0 --entrypoint sh -v "${vol_cfg}:/config" -v "${vol_media}:/media" "$IMAGE" -c \
     'touch /config/legacy.txt && chown 0:0 /config /config/legacy.txt && touch /media/comic.cbz && chown 0:0 /media /media/comic.cbz'
 
@@ -110,8 +124,9 @@ wait_healthy "$cid"
 assert_proc1 "$cid" 1000 200 0002
 docker rm -f "$cid" >/dev/null
 
-echo "==> [2/6] Non-root bypass (--user 1000:200 with --read-only rootfs and UMASK=0027)"
-vol_nonroot="$(new_volume nonroot-cfg)"
+echo "==> [2/7] Non-root bypass (--user 1000:200 with --read-only rootfs, UMASK=0027, empty GUTTARR_DATA_DIR)"
+vol_nonroot="guttarr-smoke-nonroot-cfg-${RUN_ID}"
+create_volume "$vol_nonroot"
 docker run --rm --user 0:0 --entrypoint sh -v "${vol_nonroot}:/config" "$IMAGE" -c \
     'chown 1000:200 /config'
 
@@ -122,6 +137,7 @@ docker run -d --name "$cid" \
     --read-only \
     --tmpfs /tmp \
     -e UMASK=0027 \
+    -e GUTTARR_DATA_DIR= \
     -v "${vol_nonroot}:/config" \
     "$IMAGE" >/dev/null
 wait_healthy "$cid"
@@ -130,8 +146,9 @@ assert_owner "$cid" /config/guttarr.db 1000:200
 assert_owner "$cid" /config/master.key 1000:200
 docker rm -f "$cid" >/dev/null
 
-echo "==> [3/6] Existing Alpine GID collision (Unraid-style PUID=99 PGID=100)"
-vol_unraid="$(new_volume unraid-cfg)"
+echo "==> [3/7] Existing Alpine GID collision (Unraid-style PUID=99 PGID=100)"
+vol_unraid="guttarr-smoke-unraid-cfg-${RUN_ID}"
+create_volume "$vol_unraid"
 cid="guttarr-smoke-unraid-${RUN_ID}"
 register_container "$cid"
 docker run -d --name "$cid" \
@@ -143,8 +160,9 @@ assert_proc1 "$cid" 99 100 0022
 assert_owner "$cid" /config/guttarr.db 99:100
 docker rm -f "$cid" >/dev/null
 
-echo "==> [4/6] Default startup without PUID/PGID/UMASK (drops to 1000:1000, umask 0022)"
-vol_default="$(new_volume default-cfg)"
+echo "==> [4/7] Default startup without PUID/PGID/UMASK (drops to 1000:1000, umask 0022)"
+vol_default="guttarr-smoke-default-cfg-${RUN_ID}"
+create_volume "$vol_default"
 cid="guttarr-smoke-default-${RUN_ID}"
 register_container "$cid"
 docker run -d --name "$cid" \
@@ -155,14 +173,29 @@ assert_proc1 "$cid" 1000 1000 0022
 assert_owner "$cid" /config/guttarr.db 1000:1000
 docker rm -f "$cid" >/dev/null
 
-echo "==> [5/6] Symlink inside /config is not followed during chown"
-vol_symlink="$(new_volume symlink-cfg)"
+echo "==> [5/7] Symlink inside /config is not followed during chown"
+vol_symlink="guttarr-smoke-symlink-cfg-${RUN_ID}"
+create_volume "$vol_symlink"
 docker run --rm --user 0:0 --entrypoint sh -v "${vol_symlink}:/config" "$IMAGE" -c \
     'ln -s /etc/hosts /config/evil-link'
 hosts_owner="$(docker run --rm -e PUID=1000 -e PGID=200 -v "${vol_symlink}:/config" "$IMAGE" stat -c '%u:%g' /etc/hosts)"
 [ "$hosts_owner" = "0:0" ] || fail "symlink target /etc/hosts owner changed to '$hosts_owner'"
 
-echo "==> [6/6] Invalid PUID/PGID/UMASK values are rejected"
+echo "==> [6/7] Symlink component in GUTTARR_DATA_DIR is rejected before mkdir/chown"
+vol_sympath="guttarr-smoke-sympath-cfg-${RUN_ID}"
+vol_symmedia="guttarr-smoke-sympath-media-${RUN_ID}"
+create_volume "$vol_sympath"
+create_volume "$vol_symmedia"
+docker run --rm --user 0:0 --entrypoint sh -v "${vol_sympath}:/config" -v "${vol_symmedia}:/media" "$IMAGE" -c \
+    'ln -s /media /config/alias && touch /media/keep.txt && chown 0:0 /media /media/keep.txt'
+assert_rejected "symlink component /config/alias/cache" \
+    -e PUID=1000 -e PGID=200 -e GUTTARR_DATA_DIR=/config/alias/cache \
+    -v "${vol_sympath}:/config" -v "${vol_symmedia}:/media"
+media_check="$(docker run --rm --user 0:0 --entrypoint sh -v "${vol_symmedia}:/media" "$IMAGE" -c \
+    'test ! -e /media/cache && stat -c "%u:%g" /media/keep.txt')"
+[ "$media_check" = "0:0" ] || fail "symlink component test mutated /media (got: $media_check)"
+
+echo "==> [7/7] Invalid PUID/PGID/UMASK/GUTTARR_DATA_DIR values are rejected with exit 1 + ERROR"
 for env_args in \
     "PUID=0" \
     "PGID=0" \
@@ -172,11 +205,14 @@ for env_args in \
     "PUID=999999999999" \
     "UMASK=999" \
     "UMASK=1022" \
-    "UMASK=abc"
+    "UMASK=abc" \
+    "GUTTARR_DATA_DIR=/" \
+    "GUTTARR_DATA_DIR=///" \
+    "GUTTARR_DATA_DIR=/./" \
+    "GUTTARR_DATA_DIR=/config/.." \
+    "GUTTARR_DATA_DIR=.."
 do
-    if docker run --rm -e "$env_args" "$IMAGE" true >/dev/null 2>&1; then
-        fail "expected container to reject invalid env '$env_args'"
-    fi
+    assert_rejected "env '${env_args}'" -e "$env_args"
 done
 
 echo "ALL DOCKER SMOKE TESTS PASSED"
