@@ -3,6 +3,7 @@ package indexer
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -23,11 +24,14 @@ type ParsedRelease struct {
 
 var (
 	// Multi-volume packs / ranges: "T01-T05", "T01 - T05", "T1 à T5", "Tomes.1.a.16", "Vol.01-05", "#1-5", "T01-05".
-	reRelPackRange = regexp.MustCompile(`(?i)(?:\b(?:Tomes?|T|Vol(?:umes?)?|V|Pack|Int[eé]grale|#)[.\s_]*)0*(\d{1,3})[\s._]*(?:[-–]|à|a|to)[\s._]*(?:(?:Tomes?|T|Vol(?:umes?)?|V|#)[.\s_]*)?0*(\d{1,3})\b`)
-	reRelSpecial   = regexp.MustCompile(`(?i)\b(?:HS|Hors[- .]?S[eé]rie)\s*#?0*(\d+(?:\.\d{1,2})?)?\b`)
-	reRelOmnibus   = regexp.MustCompile(`(?i)\b(?:INT|Int[eé]grale|Omnibus|Pack|Complet)\s*#?0*(\d+(?:\.\d{1,2})?)?\b`)
-	reRelNumber    = regexp.MustCompile(`(?i)(?:\bT(?:ome)?\.?\s*|\bVol(?:ume)?\.?\s*|\bv|#)\s*0*(\d+(?:\.\d{1,2})?)(?:[^\d]|$)`)
-	reRelYear      = regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
+	// Use Unicode-aware word boundaries instead of ASCII \b so accented letters (e.g. "è" in "intègres")
+	// are never mistaken for word boundaries.
+	reRelPackRange = regexp.MustCompile(`(?i)(?:(?:^|[^\p{L}\p{N}])(?:Tomes?|T|Vol(?:umes?)?|V|Pack|Int[eé]grale)|#)[.\s_]*0*(\d{1,3})[\s._]*(?:[-–]|à|a|to)[\s._]*(?:(?:Tomes?|T|Vol(?:umes?)?|V|#)[.\s_]*)?0*(\d{1,3})(?:[^\p{L}\p{N}]|$)`)
+	reRelSpecial   = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((?:(?-i:THS)|HS|Hors[- .]?S[eé]rie)(?:[\s._]*(?:T(?:ome)?\.?|Vol(?:ume)?\.?|#)?\s*0*(\d{1,3}(?:\.\d{1,2})?))?)(?:[^\p{L}\p{N}]|$)`)
+	reRelOmnibus   = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((?:(?-i:TINT)|INT|Int[eé]grale|Omnibus|Pack|Complet)(?:[\s._]*(?:T(?:ome)?\.?|Vol(?:ume)?\.?|#)?\s*0*(\d{1,3}(?:\.\d{1,2})?))?)(?:[^\p{L}\p{N}]|$)`)
+	reRelNumber    = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((?:T(?:ome)?\.?\s*|Vol(?:ume)?\.?\s*|v|#)\s*0*(\d+(?:\.\d{1,2})?))(?:[^\p{L}\p{N}]|$)`)
+	reRelHashNum   = regexp.MustCompile(`(#\s*0*(\d+(?:\.\d{1,2})?))(?:[^\p{L}\p{N}]|$)`)
+	reRelYear      = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])(19\d{2}|20\d{2})(?:[^\p{L}\p{N}]|$)`)
 	reRelCBZ   = regexp.MustCompile(`(?i)\bCBZ\b`)
 	reRelCBR   = regexp.MustCompile(`(?i)\bCBR\b`)
 	reRelPDF   = regexp.MustCompile(`(?i)\bPDF\b`)
@@ -126,8 +130,8 @@ func ParseReleaseTitle(title string) ParsedRelease {
 	p.Language = detectReleaseLanguage(title)
 
 	// Year.
-	if m := reRelYear.FindString(title); m != "" {
-		p.Year, _ = strconv.Atoi(m)
+	if m := reRelYear.FindStringSubmatch(title); len(m) >= 2 {
+		p.Year, _ = strconv.Atoi(m[1])
 	}
 
 	// Pack range detection takes precedence over single-volume number extraction.
@@ -145,25 +149,66 @@ func ParseReleaseTitle(title string) ParsedRelease {
 		}
 	}
 
-	// Issue type & number.
-	switch {
-	case reRelSpecial.MatchString(title):
-		p.IssueType = "special"
-		if m := reRelSpecial.FindStringSubmatch(title); len(m) >= 2 && m[1] != "" {
-			p.IssueNumber = "HS" + strings.TrimLeft(m[1], "0")
-		} else {
-			p.IssueNumber = "HS"
+	// Issue type & number: pick the earliest explicit marker so a leading volume number
+	// (e.g. "T32 - Les juges intègres", "T12 - L'Intégrale du chaos") takes precedence over
+	// words in the album title, while "Intégrale T01" / "Hors-Série T01" start earlier and win.
+	type relToken struct {
+		kind  string
+		start int
+		prio  int
+		num   string
+	}
+	findRelToken := func(re *regexp.Regexp, kind string, prio int) (relToken, bool) {
+		loc := re.FindStringSubmatchIndex(title)
+		if len(loc) < 4 || loc[2] < 0 {
+			return relToken{}, false
 		}
-	case reRelOmnibus.MatchString(title):
-		p.IssueType = "omnibus"
-		if m := reRelOmnibus.FindStringSubmatch(title); len(m) >= 2 && m[1] != "" {
-			p.IssueNumber = "INT" + strings.TrimLeft(m[1], "0")
-		} else {
-			p.IssueNumber = "INT"
+		num := ""
+		if len(loc) >= 6 && loc[4] >= 0 {
+			num = title[loc[4]:loc[5]]
 		}
-	case reRelNumber.MatchString(title):
-		if m := reRelNumber.FindStringSubmatch(title); len(m) >= 2 {
-			num := strings.TrimLeft(m[1], "0")
+		return relToken{kind: kind, start: loc[2], prio: prio, num: num}, true
+	}
+
+	tokens := make([]relToken, 0, 3)
+	if tok, ok := findRelToken(reRelSpecial, "special", 0); ok {
+		tokens = append(tokens, tok)
+	}
+	if tok, ok := findRelToken(reRelOmnibus, "omnibus", 1); ok {
+		tokens = append(tokens, tok)
+	}
+	if tok, ok := findRelToken(reRelNumber, "volume", 2); ok {
+		tokens = append(tokens, tok)
+	}
+	if tok, ok := findRelToken(reRelHashNum, "volume", 2); ok {
+		tokens = append(tokens, tok)
+	}
+
+	if len(tokens) > 0 {
+		sort.Slice(tokens, func(i, j int) bool {
+			if tokens[i].start != tokens[j].start {
+				return tokens[i].start < tokens[j].start
+			}
+			return tokens[i].prio < tokens[j].prio
+		})
+		best := tokens[0]
+		switch best.kind {
+		case "special":
+			p.IssueType = "special"
+			if best.num != "" {
+				p.IssueNumber = "HS" + strings.TrimLeft(best.num, "0")
+			} else {
+				p.IssueNumber = "HS"
+			}
+		case "omnibus":
+			p.IssueType = "omnibus"
+			if best.num != "" {
+				p.IssueNumber = "INT" + strings.TrimLeft(best.num, "0")
+			} else {
+				p.IssueNumber = "INT"
+			}
+		case "volume":
+			num := strings.TrimLeft(best.num, "0")
 			if num == "" {
 				num = "0"
 			}

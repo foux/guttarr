@@ -55,6 +55,71 @@ func TestParseReleaseTitle(t *testing.T) {
 	assert.Equal(t, frRel.Score, enRel.Score)
 }
 
+func TestParseReleaseTitleUnicodeAndPrecedence(t *testing.T) {
+	// Accented words starting with "int" (e.g. "intègres", "intéressant") must never match INT omnibus.
+	lefranc := indexer.ParseReleaseTitle("Lefranc.T32.Les.juges.intègres.2021.FR.CBZ")
+	assert.Equal(t, "volume", lefranc.IssueType)
+	assert.Equal(t, "32", lefranc.IssueNumber)
+	assert.False(t, lefranc.IsPack)
+
+	lefrancFile := indexer.ParseReleaseTitle("Lefranc - T32 - Les juges intègres")
+	assert.Equal(t, "volume", lefrancFile.IssueType)
+	assert.Equal(t, "32", lefrancFile.IssueNumber)
+
+	// Explicit leading volume number takes precedence over omnibus/special/pack words in the album title.
+	titleOmni := indexer.ParseReleaseTitle("Serie.T12.L'Intégrale.du.chaos.2024.FR.CBZ")
+	assert.Equal(t, "volume", titleOmni.IssueType)
+	assert.Equal(t, "12", titleOmni.IssueNumber)
+
+	titlePack := indexer.ParseReleaseTitle("Alix.T04.Le.Pack.de.glace.2025.FR.CBZ")
+	assert.Equal(t, "volume", titlePack.IssueType)
+	assert.Equal(t, "4", titlePack.IssueNumber)
+
+	titleSpec := indexer.ParseReleaseTitle("Serie.T05.Hors-Série.mortel.2025.FR.CBZ")
+	assert.Equal(t, "volume", titleSpec.IssueType)
+	assert.Equal(t, "5", titleSpec.IssueNumber)
+
+	// Regular word "Tint" must not match Guttarr's uppercase "TINT" omnibus token.
+	tint := indexer.ParseReleaseTitle("Red.Tint.T01.2024.EN.CBZ")
+	assert.Equal(t, "volume", tint.IssueType)
+	assert.Equal(t, "1", tint.IssueNumber)
+
+	// Genuine omnibus & special markers still parse accurately.
+	omni1 := indexer.ParseReleaseTitle("Lefranc.Intégrale.T01.2020.FR.CBZ")
+	assert.Equal(t, "omnibus", omni1.IssueType)
+	assert.Equal(t, "INT1", omni1.IssueNumber)
+
+	omniTint := indexer.ParseReleaseTitle("Culottées - TINT - L'Intégrale")
+	assert.Equal(t, "omnibus", omniTint.IssueType)
+	assert.Equal(t, "INT", omniTint.IssueNumber)
+
+	spec1 := indexer.ParseReleaseTitle("Blacksad.Hors-Série.T01.2020.FR.CBZ")
+	assert.Equal(t, "special", spec1.IssueType)
+	assert.Equal(t, "HS1", spec1.IssueNumber)
+
+	pack := indexer.ParseReleaseTitle("Lefranc.T01-T37.Integrale.FR.CBZ")
+	assert.True(t, pack.IsPack)
+	assert.Equal(t, 1, pack.PackStart)
+	assert.Equal(t, 37, pack.PackEnd)
+	assert.Equal(t, "omnibus", pack.IssueType)
+
+	// Dot-separated 4-digit release years must not be absorbed as omnibus/special numbers.
+	omniYear := indexer.ParseReleaseTitle("Serie.Intégrale.2024.FR.CBZ")
+	assert.Equal(t, "omnibus", omniYear.IssueType)
+	assert.Equal(t, "INT", omniYear.IssueNumber)
+	assert.Equal(t, 2024, omniYear.Year)
+
+	hsYear := indexer.ParseReleaseTitle("Serie.HS.2024.FR.CBZ")
+	assert.Equal(t, "special", hsYear.IssueType)
+	assert.Equal(t, "HS", hsYear.IssueNumber)
+	assert.Equal(t, 2024, hsYear.Year)
+
+	// Compact hash markers participate in positional precedence alongside later Vol./T tokens.
+	compactHash := indexer.ParseReleaseTitle("Saga#067 Vol.2 (2026) (CBZ)")
+	assert.Equal(t, "volume", compactHash.IssueType)
+	assert.Equal(t, "67", compactHash.IssueNumber)
+}
+
 func TestFetchRSSFeedQueriesEmptyProwlarrAndTorznab(t *testing.T) {
 	ctx := context.Background()
 	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "rss.db"))
