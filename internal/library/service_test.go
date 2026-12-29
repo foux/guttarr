@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/foux/guttarr/internal/database"
+	"github.com/foux/guttarr/internal/files"
 	"github.com/foux/guttarr/internal/library"
 	"github.com/foux/guttarr/internal/metadata"
 	"github.com/foux/guttarr/internal/rootfolder"
@@ -196,4 +197,75 @@ func TestRefreshSeriesResetsEnrichedAtWhenExternalIDChanges(t *testing.T) {
 		"SELECT external_id FROM issue_external_ids WHERE issue_id = ? AND provider = 'bedetheque'", issueID,
 	).Scan(&extID))
 	assert.Equal(t, "18736", extID)
+}
+
+func TestAddSeriesUsesSeriesFolderTemplateWhenOmitted(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "lib-naming.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	_, err = db.ExecContext(ctx, `
+		UPDATE file_management_settings
+		SET series_folder_template = '{Series Title} - {Publisher} ({Year})'
+		WHERE id = 1`)
+	require.NoError(t, err)
+
+	rootDir := t.TempDir()
+	rf, err := rootfolder.NewService(db).Create(ctx, rootfolder.CreateInput{
+		Name:      "Comics",
+		Path:      rootDir,
+		MediaType: "comic",
+	})
+	require.NoError(t, err)
+
+	stub := &stubProvider{
+		details: &metadata.SeriesDetails{
+			Provider:    "bedetheque",
+			ExternalID:  "99901",
+			ExternalURL: "https://example.local/iron-man",
+			Title:       "Iron Man: Titanium!",
+			Publisher:   "Marvel",
+			Status:      "ended",
+			StartYear:   2010,
+			MediaType:   "comic",
+		},
+	}
+	metaMgr := metadata.NewManager(db, nil)
+	metaMgr.Register(stub)
+	libSvc := library.NewService(db, metaMgr)
+
+	// 1. Omitted FolderName -> formatted using file_management_settings.series_folder_template.
+	detail, err := libSvc.AddSeries(ctx, library.AddSeriesInput{
+		RootFolderID: rf.ID,
+		Provider:     "bedetheque",
+		ExternalID:   "99901",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Iron Man Titanium! - Marvel (2010)", detail.FolderName)
+
+	// Must already match PreviewSeriesFolderRename so Bulk Rename reports no rename needed.
+	preview, err := files.NewService(db).PreviewSeriesFolderRename(ctx, detail.ID)
+	require.NoError(t, err)
+	assert.False(t, preview.NeedsRename, "newly added series should already match series_folder_template")
+
+	// 2. Explicit FolderName (e.g. Import Library or custom override) -> preserved as-is.
+	stub.details = &metadata.SeriesDetails{
+		Provider:    "bedetheque",
+		ExternalID:  "99902",
+		ExternalURL: "https://example.local/hulk",
+		Title:       "Hulk",
+		Publisher:   "Marvel",
+		Status:      "ended",
+		StartYear:   2014,
+		MediaType:   "comic",
+	}
+	custom, err := libSvc.AddSeries(ctx, library.AddSeriesInput{
+		RootFolderID: rf.ID,
+		FolderName:   "Custom Existing Folder",
+		Provider:     "bedetheque",
+		ExternalID:   "99902",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Custom Existing Folder", custom.FolderName)
 }
