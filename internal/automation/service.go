@@ -475,9 +475,12 @@ func normalizeForMatch(s string) string {
 	if err != nil {
 		folded = s
 	}
+	folded = strings.ToLower(folded)
+	folded = strings.ReplaceAll(folded, "œ", "oe")
+	folded = strings.ReplaceAll(folded, "æ", "ae")
 	var b strings.Builder
 	lastSpace := true
-	for _, r := range strings.ToLower(folded) {
+	for _, r := range folded {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
 			lastSpace = false

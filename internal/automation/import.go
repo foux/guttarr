@@ -291,13 +291,20 @@ func remainderMatchesKnownIssueOrAuthors(rem string, sr seriesCandidateRow) bool
 		return false
 	}
 	// 1. Remainder matches or contains a known non-generic issue/album title of this series
-	//    (excluding titles that merely repeat the series title itself).
-	for _, it := range sr.issueTitles {
-		if it == "" || it == sr.normRaw || it == sr.normClean {
-			continue
-		}
-		if rem == it || containsWholePhrase(rem, it) {
-			return true
+	//    (folding both operands identically with FoldForTitleMatch so ligatures like œ/oe
+	//    and French elisions like l'/d' match consistently, while excluding issue titles
+	//    that merely repeat the series title itself).
+	foldedRem := indexer.FoldForTitleMatch(rem)
+	foldedSeriesRaw := indexer.FoldForTitleMatch(sr.normRaw)
+	foldedSeriesClean := indexer.FoldForTitleMatch(sr.normClean)
+	if foldedRem != "" {
+		for _, it := range sr.issueTitles {
+			if it == "" || it == foldedSeriesRaw || it == foldedSeriesClean {
+				continue
+			}
+			if foldedRem == it || containsWholePhrase(foldedRem, it) {
+				return true
+			}
 		}
 	}
 	// 2. Every significant token in the remainder belongs to the series's known writers/artists
@@ -327,13 +334,8 @@ func remainderMatchesKnownIssueOrAuthors(rem string, sr seriesCandidateRow) bool
 // unrelated releases that merely contain a common word (e.g. "Marque Pages", "Les Grandes Marques",
 // "Space Hulk", "Alix Senator").
 func matchesSeriesCandidateStrict(sr seriesCandidateRow, text string) bool {
-	prefixRaw, _ := indexer.ExtractSeriesPrefix(text)
-	if prefixRaw == "" {
-		return false
-	}
-	normPrefix := normalizeForMatch(prefixRaw)
-	normCleanPrefix := normalizeForMatch(indexer.NormalizeSearchTitle(prefixRaw))
-	if normPrefix == "" && normCleanPrefix == "" {
+	prefixes := indexer.ExtractSeriesPrefixes(text)
+	if len(prefixes) == 0 {
 		return false
 	}
 
@@ -342,22 +344,28 @@ func matchesSeriesCandidateStrict(sr seriesCandidateRow, text string) bool {
 		return false
 	}
 
-	pVars := prefixVariants(normPrefix, sr.normPublisher)
-	if normCleanPrefix != "" && normCleanPrefix != normPrefix {
-		for _, v := range prefixVariants(normCleanPrefix, sr.normPublisher) {
-			pVars = append(pVars, v)
+	for _, prefixRaw := range prefixes {
+		normPrefix := normalizeForMatch(prefixRaw)
+		normCleanPrefix := normalizeForMatch(indexer.NormalizeSearchTitle(prefixRaw))
+		if normPrefix == "" && normCleanPrefix == "" {
+			continue
 		}
-	}
 
-	for _, pv := range pVars {
-		for _, cv := range cands {
-			if pv == cv {
-				return true
-			}
-			if strings.HasPrefix(pv, cv+" ") {
-				rem := strings.TrimPrefix(pv, cv+" ")
-				if remainderMatchesKnownIssueOrAuthors(rem, sr) {
+		pVars := prefixVariants(normPrefix, sr.normPublisher)
+		if normCleanPrefix != "" && normCleanPrefix != normPrefix {
+			pVars = append(pVars, prefixVariants(normCleanPrefix, sr.normPublisher)...)
+		}
+
+		for _, pv := range pVars {
+			for _, cv := range cands {
+				if pv == cv {
 					return true
+				}
+				if strings.HasPrefix(pv, cv+" ") {
+					rem := strings.TrimPrefix(pv, cv+" ")
+					if remainderMatchesKnownIssueOrAuthors(rem, sr) {
+						return true
+					}
 				}
 			}
 		}
@@ -512,17 +520,50 @@ func matchFileAgainstIssues(fileName string, issues []issueCandidateRow) (issueI
 	return "", false
 }
 
+type inspectContext struct {
+	mappings       []RemotePathMapping
+	history        []downloadHistoryEntry
+	seriesList     []seriesCandidateRow
+	issuesBySeries map[string][]issueCandidateRow
+}
+
+func (s *Service) newInspectContext(ctx context.Context) *inspectContext {
+	mappings, _ := s.ListMappings(ctx)
+	return &inspectContext{
+		mappings:       mappings,
+		history:        s.loadDownloadHistoryEntries(ctx),
+		seriesList:     s.loadAllSeriesForMatch(ctx),
+		issuesBySeries: make(map[string][]issueCandidateRow),
+	}
+}
+
+func (s *Service) getIssuesForInspect(ctx context.Context, ic *inspectContext, sid string) []issueCandidateRow {
+	if sid == "" {
+		return nil
+	}
+	if list, ok := ic.issuesBySeries[sid]; ok {
+		return list
+	}
+	list := s.loadSeriesIssuesForMatch(ctx, sid)
+	ic.issuesBySeries[sid] = list
+	return list
+}
+
 // InspectDownload scans a completed download path, auto-matches every comic file to a series/issue,
 // and deduplicates multi-format duplicates using format preference (CBZ > CBR > PDF > EPUB).
 // Optional pathFilter functions can restrict which discovered file paths are inspected (e.g. BrowseRoots confinement).
 func (s *Service) InspectDownload(ctx context.Context, clientID, title, savePath string, pathFilter ...func(string) bool) (*ImportInspection, error) {
+	ic := s.newInspectContext(ctx)
+	return s.inspectDownloadWithContext(ctx, ic, clientID, title, savePath, pathFilter...)
+}
+
+func (s *Service) inspectDownloadWithContext(ctx context.Context, ic *inspectContext, clientID, title, savePath string, pathFilter ...func(string) bool) (*ImportInspection, error) {
 	var localPath string
 	if strings.TrimSpace(clientID) == "" {
 		// Preserve literal backslashes and exact validated local directory names on Linux.
 		localPath = filepath.Clean(strings.TrimSpace(savePath))
 	} else {
-		mappings, _ := s.ListMappings(ctx)
-		localPath = ResolveLocalPath(mappings, clientID, savePath)
+		localPath = ResolveLocalPath(ic.mappings, clientID, savePath)
 	}
 	comicFiles := collectComicFiles(localPath)
 	if len(pathFilter) > 0 && pathFilter[0] != nil {
@@ -556,27 +597,9 @@ func (s *Service) InspectDownload(ctx context.Context, clientID, title, savePath
 	}
 	singleStem := len(distinctStems) <= 1
 
-	// Load recent download_history once (rows closed immediately) for series/issue hints
-	// and to detect already-imported / deleted releases so seeding torrents are never auto-reimported.
-	historyEntries := s.loadDownloadHistoryEntries(ctx)
-	histSeriesID, histIssueID := matchDownloadHistoryFromEntries(historyEntries, title)
-	seriesList := s.loadAllSeriesForMatch(ctx)
+	histSeriesID, histIssueID := matchDownloadHistoryFromEntries(ic.history, title)
 	if histSeriesID == "" {
-		histSeriesID = matchSeriesInText(seriesList, title)
-	}
-
-	// Cache loaded issues per series ID to avoid repeated queries.
-	issuesBySeries := make(map[string][]issueCandidateRow)
-	getIssues := func(sid string) []issueCandidateRow {
-		if sid == "" {
-			return nil
-		}
-		if list, ok := issuesBySeries[sid]; ok {
-			return list
-		}
-		list := s.loadSeriesIssuesForMatch(ctx, sid)
-		issuesBySeries[sid] = list
-		return list
+		histSeriesID = matchSeriesInText(ic.seriesList, title)
 	}
 
 	for _, fPath := range comicFiles {
@@ -594,12 +617,12 @@ func (s *Service) InspectDownload(ctx context.Context, clientID, title, savePath
 
 		sid := histSeriesID
 		if sid == "" {
-			sid = matchSeriesInText(seriesList, relName)
+			sid = matchSeriesInText(ic.seriesList, relName)
 		}
 
 		var issID string
 		var alreadyOnDisk bool
-		issues := getIssues(sid)
+		issues := s.getIssuesForInspect(ctx, ic, sid)
 		if len(issues) > 0 {
 			issID, alreadyOnDisk = matchFileAgainstIssues(relName, issues)
 			// If single-file (or multi-format single album), also try matching against the torrent/folder title,
@@ -620,7 +643,7 @@ func (s *Service) InspectDownload(ctx context.Context, clientID, title, savePath
 
 		alreadyImported := false
 		if !alreadyOnDisk && sid != "" && issID != "" {
-			latestStatus := latestHistoryStatusFor(historyEntries, title, sid, issID)
+			latestStatus := latestHistoryStatusFor(ic.history, title, sid, issID)
 			if latestStatus == "imported" || latestStatus == "deleted" {
 				alreadyImported = true
 			}
@@ -714,10 +737,32 @@ func (s *Service) listEnrichedQueueWithHealth(ctx context.Context) ([]EnrichedQu
 	}
 	allHealthy := len(report.FailedClients) == 0
 	rawItems := report.Items
-	mappings, _ := s.ListMappings(ctx)
 
-	// Load imported history titles once (close rows immediately for MaxOpenConns(1)).
-	importedTitles := s.loadImportedHistoryTitles(ctx)
+	// Load mappings, series matching context, and download history ONCE for the entire queue snapshot.
+	var ic *inspectContext
+	var mappings []RemotePathMapping
+	hasCompleted := false
+	for _, item := range rawItems {
+		if item.Status == "completed" {
+			hasCompleted = true
+			break
+		}
+	}
+	if hasCompleted {
+		ic = s.newInspectContext(ctx)
+		mappings = ic.mappings
+	} else {
+		mappings, _ = s.ListMappings(ctx)
+	}
+
+	var importedTitles []string
+	if ic != nil {
+		for _, h := range ic.history {
+			if (h.status == "imported" || h.status == "deleted") && h.title != "" {
+				importedTitles = append(importedTitles, h.title)
+			}
+		}
+	}
 
 	out := make([]EnrichedQueueItem, 0, len(rawItems))
 	for _, item := range rawItems {
@@ -753,7 +798,7 @@ func (s *Service) listEnrichedQueueWithHealth(ctx context.Context) ([]EnrichedQu
 			continue
 		}
 
-		insp, err := s.InspectDownload(ctx, item.ClientID, item.Title, item.SavePath)
+		insp, err := s.inspectDownloadWithContext(ctx, ic, item.ClientID, item.Title, item.SavePath)
 		if err != nil || len(insp.Files) == 0 {
 			if hasImportedHistoryMatch(importedTitles, item.Title) {
 				eq.ImportState = "imported"
@@ -1015,7 +1060,7 @@ func (s *Service) loadDownloadHistoryEntries(ctx context.Context) []downloadHist
 		SELECT COALESCE(series_id, ''), COALESCE(issue_id, ''), release_title, status
 		FROM download_history
 		WHERE status IN ('grabbed', 'imported', 'deleted')
-		ORDER BY created_at DESC LIMIT 1000`); err == nil {
+		ORDER BY created_at DESC, rowid DESC`); err == nil {
 		for hRows.Next() {
 			var e downloadHistoryEntry
 			if err := hRows.Scan(&e.seriesID, &e.issueID, &e.title, &e.status); err == nil {
@@ -1040,18 +1085,29 @@ func matchDownloadHistoryFromEntries(history []downloadHistoryEntry, releaseTitl
 }
 
 // latestHistoryStatusFor returns the status of the newest download_history entry matching
-// this completed download and target (seriesID, issueID). If the user explicitly re-grabbed
-// the same release, the newest row will be "grabbed" (allowing import); otherwise an earlier
-// "imported" or "deleted" row prevents auto-import from re-importing a seeding torrent.
+// this completed download and target (seriesID, issueID).
+//   - A newer explicit grab ("grabbed") matches either exact issue_id or pack-level (issue_id == "")
+//     so explicitly re-grabbing a release always allows auto-import again.
+//   - Import suppression ("imported" or "deleted") requires exact per-issue evidence (e.issueID == issueID)
+//     so a partial failure on one file of a multi-volume pack never suppresses retrying the failed issue.
 func latestHistoryStatusFor(history []downloadHistoryEntry, torrentTitle, seriesID, issueID string) string {
 	for _, e := range history {
 		if e.seriesID != "" && e.seriesID != seriesID {
 			continue
 		}
-		if e.issueID != "" && e.issueID != issueID {
+		if e.status == "grabbed" {
+			if e.issueID != "" && e.issueID != issueID {
+				continue
+			}
+			if e.issueID == "" && e.seriesID != seriesID {
+				continue
+			}
+			if titlesOverlap(e.title, torrentTitle) {
+				return e.status
+			}
 			continue
 		}
-		if e.issueID == "" && e.seriesID != seriesID {
+		if e.issueID == "" || e.issueID != issueID {
 			continue
 		}
 		if titlesOverlap(e.title, torrentTitle) {
@@ -1059,22 +1115,6 @@ func latestHistoryStatusFor(history []downloadHistoryEntry, torrentTitle, series
 		}
 	}
 	return ""
-}
-
-func (s *Service) loadImportedHistoryTitles(ctx context.Context) []string {
-	var titles []string
-	rows, err := s.db.QueryContext(ctx, "SELECT release_title FROM download_history WHERE status IN ('imported', 'deleted') ORDER BY created_at DESC LIMIT 500")
-	if err != nil {
-		return nil
-	}
-	for rows.Next() {
-		var t string
-		if err := rows.Scan(&t); err == nil && t != "" {
-			titles = append(titles, t)
-		}
-	}
-	_ = rows.Close()
-	return titles
 }
 
 func hasImportedHistoryMatch(importedTitles []string, torrentTitle string) bool {
@@ -1087,11 +1127,12 @@ func hasImportedHistoryMatch(importedTitles []string, torrentTitle string) bool 
 }
 
 func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, torrentTitle string) {
-	// Update any matching grabbed history entries (by issue_id or token-overlap title).
+	// Update any matching grabbed history entries (by issue_id or token-overlap title),
+	// and always ensure durable per-issue 'imported' evidence exists for issueID.
 	type hRow struct{ id, issueID, title string }
 	var grabbed []hRow
 	if rows, err := s.db.QueryContext(ctx,
-		"SELECT id, COALESCE(issue_id, ''), release_title FROM download_history WHERE status = 'grabbed' ORDER BY created_at DESC LIMIT 80",
+		"SELECT id, COALESCE(issue_id, ''), release_title FROM download_history WHERE status = 'grabbed' ORDER BY created_at DESC, rowid DESC",
 	); err == nil {
 		for rows.Next() {
 			var r hRow
@@ -1103,11 +1144,13 @@ func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, to
 	}
 
 	now := time.Now().UTC()
-	updated := false
+	recordedForIssue := false
 	for _, g := range grabbed {
 		if torrentTitle != "" && titlesOverlap(g.title, torrentTitle) {
 			_, _ = s.db.ExecContext(ctx, "UPDATE download_history SET status = 'imported' WHERE id = ?", g.id)
-			updated = true
+			if issueID == "" || g.issueID == issueID {
+				recordedForIssue = true
+			}
 			if g.issueID != "" && g.issueID != issueID {
 				s.resetDownloadingIssue(ctx, g.issueID, now)
 			}
@@ -1117,11 +1160,11 @@ func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, to
 		res, err := s.db.ExecContext(ctx, "UPDATE download_history SET status = 'imported' WHERE issue_id = ? AND status = 'grabbed'", issueID)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n > 0 {
-				updated = true
+				recordedForIssue = true
 			}
 		}
 	}
-	if !updated && torrentTitle != "" {
+	if !recordedForIssue && torrentTitle != "" {
 		_, _ = s.db.ExecContext(ctx, `
 			INSERT INTO download_history (id, series_id, issue_id, release_title, indexer_name, protocol, status, created_at)
 			VALUES (?, ?, ?, ?, 'manual', 'torrent', 'imported', ?)`,
@@ -1150,11 +1193,15 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 	var work []importWorkItem
 	skipped := 0
 
+	var ic *inspectContext
 	for _, item := range queue {
 		if item.Status != "completed" || strings.TrimSpace(item.SavePath) == "" {
 			continue
 		}
-		insp, err := s.InspectDownload(ctx, item.ClientID, item.Title, item.SavePath)
+		if ic == nil {
+			ic = s.newInspectContext(ctx)
+		}
+		insp, err := s.inspectDownloadWithContext(ctx, ic, item.ClientID, item.Title, item.SavePath)
 		if err != nil || len(insp.Files) == 0 {
 			continue
 		}

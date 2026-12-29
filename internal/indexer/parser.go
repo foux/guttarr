@@ -32,7 +32,7 @@ var (
 	reRelNumber    = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((?:T(?:ome)?\.?\s*|Vol(?:ume)?\.?\s*|v|#)\s*0*(\d+(?:\.\d{1,2})?))(?:[^\p{L}\p{N}]|$)`)
 	reRelHashNum   = regexp.MustCompile(`(#\s*0*(\d+(?:\.\d{1,2})?))(?:[^\p{L}\p{N}]|$)`)
 	reRelYear      = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])(19\d{2}|20\d{2})(?:[^\p{L}\p{N}]|$)`)
-	reRelLeadTag   = regexp.MustCompile(`^(?:\s*(?:\[[^\]]{1,24}\]|\([^)]{1,24}\))\s*)+`)
+	reRelLeadTag         = regexp.MustCompile(`^\s*(?:\[[^\]]{1,24}\]|\([^)]{1,24}\))\s*`)
 	reRelExt       = regexp.MustCompile(`(?i)\.(?:cbz|cbr|pdf|epub)$`)
 	reRelStandaloneIssue = regexp.MustCompile(`(?:[^\p{L}\p{N}])0*(\d{1,3}(?:\.\d{1,2})?)(?:[^\p{L}\p{N}]|$)`)
 	reRelCBZ   = regexp.MustCompile(`(?i)\bCBZ\b`)
@@ -243,13 +243,42 @@ func (p ParsedRelease) CoversIssue(targetNum string) bool {
 // issue, pack, special/omnibus, or year marker (after stripping trailing file extensions and
 // leading non-issue bracket tags such as [FR] or (BD)).
 func ExtractSeriesPrefix(title string) (prefix string, hasMarker bool) {
-	s := strings.TrimSpace(reRelExt.ReplaceAllString(strings.TrimSpace(title), ""))
-	if s == "" {
+	prefixes, hasExplicit, hasFallback := extractSeriesPrefixesInternal(title)
+	if len(prefixes) == 0 {
 		return "", false
 	}
+	return prefixes[0], hasExplicit || hasFallback
+}
 
-	// Strip leading bracketed/parenthesized tags (e.g. "[FR] ", "(BD) ") unless the tag itself
-	// contains an explicit issue/pack/omnibus/special marker (e.g. "[INTEGRALE]").
+// ExtractSeriesPrefixes returns candidate series-prefix substrings extracted from a release title.
+// When an explicit issue/pack/special/omnibus marker (T01, #1, Vol.1, HS, Intégrale, Pack) is present,
+// only the prefix before that marker is returned. When no explicit marker exists and a standalone digit
+// appears before a year or album title (e.g. "Terminus.1.L'Homme.du.desert.2026.FR.CBZ"), both the
+// prefix before the standalone digit and the prefix before the year/end are returned so series titles
+// containing digits (e.g. "Terminus 1") can still match cleanly.
+func ExtractSeriesPrefixes(title string) []string {
+	prefixes, _, _ := extractSeriesPrefixesInternal(title)
+	return prefixes
+}
+
+func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit bool, hasFallback bool) {
+	s := strings.TrimSpace(reRelExt.ReplaceAllString(strings.TrimSpace(title), ""))
+	if s == "" {
+		return nil, false, false
+	}
+
+	startsWithMarker := func(v string) bool {
+		for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelNumber, reRelHashNum, reRelYear} {
+			if loc := re.FindStringIndex(v); loc != nil && loc[0] == 0 {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Strip leading bracketed/parenthesized metadata tags one by one (e.g. "[FR] ", "(BD) ")
+	// while preserving bracketed series titles (e.g. "[Saga] #001 (2012) [EN] [CBZ]") and
+	// explicit issue/pack markers (e.g. "[INTEGRALE]").
 	for {
 		loc := reRelLeadTag.FindStringIndex(s)
 		if loc == nil || loc[0] != 0 || loc[1] <= 0 {
@@ -261,6 +290,15 @@ func ExtractSeriesPrefix(title string) (prefix string, hasMarker bool) {
 		}
 		rest := strings.TrimLeft(s[loc[1]:], " .-_:")
 		if rest == "" {
+			break
+		}
+		if startsWithMarker(rest) {
+			// The bracketed segment is immediately followed by an issue/year marker, so it is
+			// the series title itself (e.g. "[Saga] #001"). Unwrap the brackets and stop stripping.
+			inner := strings.TrimSpace(strings.Trim(strings.TrimSpace(tag), "[]()"))
+			if inner != "" {
+				s = inner + " " + rest
+			}
 			break
 		}
 		s = rest
@@ -284,20 +322,54 @@ func ExtractSeriesPrefix(title string) (prefix string, hasMarker bool) {
 		}
 	}
 	if earliest > 0 {
-		return trimPrefix(s[:earliest]), true
+		if p := trimPrefix(s[:earliest]); p != "" {
+			return []string{p}, true, false
+		}
+		return nil, true, false
 	}
 
 	// 2. Fallback when no explicit marker exists: earliest standalone 1-3 digit issue number
 	//    (e.g. "Chronosquad-6-...", "Saga 067 (2026)") or 4-digit year (e.g. "...Bonhomme.2026...").
-	if loc := reRelStandaloneIssue.FindStringIndex(s); loc != nil {
-		consider(loc[0])
+	standaloneIdx := -1
+	if loc := reRelStandaloneIssue.FindStringIndex(s); loc != nil && loc[0] > 0 {
+		standaloneIdx = loc[0]
 	}
-	if loc := reRelYear.FindStringIndex(s); loc != nil {
-		consider(loc[0])
-	}
-	if earliest > 0 {
-		return trimPrefix(s[:earliest]), true
+	yearIdx := -1
+	if loc := reRelYear.FindStringIndex(s); loc != nil && loc[0] > 0 {
+		yearIdx = loc[0]
 	}
 
-	return trimPrefix(s), false
+	addUnique := func(raw string) {
+		p := trimPrefix(raw)
+		if p == "" {
+			return
+		}
+		for _, existing := range prefixes {
+			if existing == p {
+				return
+			}
+		}
+		prefixes = append(prefixes, p)
+	}
+
+	if standaloneIdx > 0 && (yearIdx < 0 || standaloneIdx <= yearIdx) {
+		addUnique(s[:standaloneIdx])
+		if yearIdx > standaloneIdx {
+			// Also include the pre-year prefix so series titles with digits (e.g. "Terminus 1")
+			// can match "Terminus.1.L'Homme.du.desert.2026.FR.CBZ" without losing the digit.
+			addUnique(s[:yearIdx])
+		} else {
+			addUnique(s)
+		}
+		return prefixes, false, true
+	}
+	if yearIdx > 0 {
+		addUnique(s[:yearIdx])
+		return prefixes, false, true
+	}
+
+	if p := trimPrefix(s); p != "" {
+		return []string{p}, false, false
+	}
+	return nil, false, false
 }

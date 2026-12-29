@@ -265,6 +265,8 @@ func TestExtractSeriesPrefix(t *testing.T) {
 		{"Marque.Pages.Disney.Les.Grands.Classiques.T2.Tracy.De.Sousa.2020.FR.[PDF]-NoTag", "Marque.Pages.Disney.Les.Grands.Classiques", true},
 		{"[FR] Marqués - T02.cbz", "Marqués", true},
 		{"(BD) Les Marqués T02 FR.cbz", "Les Marqués", true},
+		{"[Saga] #001 (2012) [EN] [CBZ]", "Saga", true},
+		{"[FR] [Saga] #001 (2012) [CBZ]", "Saga", true},
 		{"Crusaders.Bec.Carvalho.[INTEGRALE].2019.FR.[PDF]-Folkscanomy", "Crusaders.Bec.Carvalho", true},
 		{"Terminus 1 - T01.cbz", "Terminus 1", true},
 		{"Chronosquad-6-Chapeaux.melons.et.hordes.de.huns.[PDF]-NOTAG.pdf", "Chronosquad", true},
@@ -281,6 +283,13 @@ func TestExtractSeriesPrefix(t *testing.T) {
 		assert.Equal(t, tc.wantMarker, hasMarker, "hasMarker mismatch for %q", tc.title)
 		assert.Equal(t, tc.wantPrefix, prefix, "prefix mismatch for %q", tc.title)
 	}
+
+	// Verify ExtractSeriesPrefixes retains both standalone-number and pre-year prefixes
+	// when a series title contains digits and no explicit issue marker is present.
+	assert.Equal(t,
+		[]string{"Terminus", "Terminus.1.L'Homme.du.desert"},
+		indexer.ExtractSeriesPrefixes("Terminus.1.L'Homme.du.desert.2026.FR.CBZ"),
+	)
 }
 
 func TestSearchSmartDoesNotBoostUnrelatedSeriesRelease(t *testing.T) {

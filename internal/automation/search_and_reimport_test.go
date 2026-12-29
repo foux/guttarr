@@ -172,19 +172,24 @@ func TestRSSSyncStrictSeriesPrefixMatching(t *testing.T) {
 		       ('ser-saga', 'rf-1', 'Saga', 'Saga', 'saga', 'comic', 'comicvine', 'continuing', 'Image', 2012, 1, ?, ?),
 		       ('ser-alix', 'rf-1', 'Alix', 'Alix', 'alix', 'bd', 'bedetheque', 'continuing', 'Casterman', 1948, 1, ?, ?),
 		       ('ser-hulk', 'rf-1', 'Hulk', 'Hulk', 'hulk', 'comic', 'comicvine', 'continuing', 'Marvel', 2008, 1, ?, ?),
-		       ('ser-crusaders', 'rf-1', 'Crusaders', 'Crusaders', 'crusaders', 'bd', 'bedetheque', 'ended', 'Soleil', 2018, 1, ?, ?)`,
-		now, now, now, now, now, now, now, now, now, now)
+		       ('ser-crusaders', 'rf-1', 'Crusaders', 'Crusaders', 'crusaders', 'bd', 'bedetheque', 'ended', 'Soleil', 2018, 1, ?, ?),
+		       ('ser-terminus', 'rf-1', 'Terminus 1', 'Terminus 1', 'terminus 1', 'bd', 'bedetheque', 'continuing', 'Dargaud', 2020, 1, ?, ?),
+		       ('ser-coeur', 'rf-1', 'Example Series', 'Example Series', 'example series', 'bd', 'bedetheque', 'continuing', 'Dargaud', 2020, 1, ?, ?)`,
+		now, now, now, now, now, now, now, now, now, now, now, now, now, now)
 	require.NoError(t, err)
 
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, writers, artists, status, monitored, created_at, updated_at)
 		VALUES ('iss-m2', 'ser-marques', '2', 2, 'volume', 'Tome 2', 'David Hine, Brian Haberlin', 'Brian Haberlin', 'wanted', 1, ?, ?),
+		       ('iss-s1', 'ser-saga', '1', 1, 'volume', '', 'Brian K. Vaughan', 'Fiona Staples', 'wanted', 1, ?, ?),
 		       ('iss-s2', 'ser-saga', '2', 2, 'volume', '', 'Brian K. Vaughan', 'Fiona Staples', 'wanted', 1, ?, ?),
 		       ('iss-a5', 'ser-alix', '5', 5, 'volume', 'La Griffe noire', 'Jacques Martin', 'Jacques Martin', 'wanted', 1, ?, ?),
 		       ('iss-h1', 'ser-hulk', '1', 1, 'volume', '', 'Jeph Loeb', 'Ed McGuinness', 'wanted', 1, ?, ?),
 		       ('iss-h3', 'ser-hulk', '3', 3, 'volume', '', 'Jeph Loeb', 'Ed McGuinness', 'wanted', 1, ?, ?),
-		       ('iss-c-int', 'ser-crusaders', 'INT', 100, 'omnibus', 'Intégrale', 'Christophe Bec', 'Leno Carvalho', 'wanted', 1, ?, ?)`,
-		now, now, now, now, now, now, now, now, now, now, now, now)
+		       ('iss-c-int', 'ser-crusaders', 'INT', 100, 'omnibus', 'Intégrale', 'Christophe Bec', 'Leno Carvalho', 'wanted', 1, ?, ?),
+		       ('iss-term1', 'ser-terminus', '1', 1, 'volume', 'L''Homme du désert', 'Auteur', 'Dessinateur', 'wanted', 1, ?, ?),
+		       ('iss-coeur1', 'ser-coeur', '1', 1, 'volume', 'Le Cœur du monde', 'Auteur', 'Dessinateur', 'wanted', 1, ?, ?)`,
+		now, now, now, now, now, now, now, now, now, now, now, now, now, now, now, now, now, now)
 	require.NoError(t, err)
 
 	pSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -200,6 +205,9 @@ func TestRSSSyncStrictSeriesPrefixMatching(t *testing.T) {
 			{"guid": "ok-les-marques", "title": "Les.Marques.T02.2022.FR.CBZ", "indexer": "C411", "protocol": "torrent", "downloadUrl": "magnet:?xt=urn:btih:7", "seeders": 10},
 			{"guid": "ok-marvel-hulk", "title": "Marvel.-.Hulk.Vol.01.Red.Hulk.2009.EN.CBZ", "indexer": "GC", "protocol": "torrent", "downloadUrl": "magnet:?xt=urn:btih:8", "seeders": 10},
 			{"guid": "ok-crusaders-int", "title": "Crusaders.Bec.Carvalho.[INTEGRALE].2019.FR.[PDF]-Folkscanomy", "indexer": "C411", "protocol": "torrent", "downloadUrl": "magnet:?xt=urn:btih:9", "seeders": 10},
+			{"guid": "ok-bracket-saga", "title": "[Saga] #001 (2012) [EN] [CBZ]", "indexer": "GC", "protocol": "torrent", "downloadUrl": "magnet:?xt=urn:btih:10", "seeders": 10},
+			{"guid": "ok-terminus-album", "title": "Terminus.1.L'Homme.du.desert.2026.FR.CBZ", "indexer": "C411", "protocol": "torrent", "downloadUrl": "magnet:?xt=urn:btih:11", "seeders": 10},
+			{"guid": "ok-coeur-ligature", "title": "Example.Series.Le.Cœur.du.monde.2026.FR.CBZ", "indexer": "C411", "protocol": "torrent", "downloadUrl": "magnet:?xt=urn:btih:12", "seeders": 10},
 		})
 	}))
 	defer pSrv.Close()
@@ -230,6 +238,12 @@ func TestRSSSyncStrictSeriesPrefixMatching(t *testing.T) {
 	assert.Equal(t, "ser-hulk", byGUID["ok-marvel-hulk"].SeriesID)
 	assert.Equal(t, "grab", byGUID["ok-crusaders-int"].Decision)
 	assert.Equal(t, "ser-crusaders", byGUID["ok-crusaders-int"].SeriesID)
+	assert.Equal(t, "grab", byGUID["ok-bracket-saga"].Decision)
+	assert.Equal(t, "ser-saga", byGUID["ok-bracket-saga"].SeriesID)
+	assert.Equal(t, "grab", byGUID["ok-terminus-album"].Decision)
+	assert.Equal(t, "ser-terminus", byGUID["ok-terminus-album"].SeriesID)
+	assert.Equal(t, "grab", byGUID["ok-coeur-ligature"].Decision)
+	assert.Equal(t, "ser-coeur", byGUID["ok-coeur-ligature"].SeriesID)
 }
 
 func TestDeleteIssueFilePreventsAutoReimportOfSeedingTorrent(t *testing.T) {
@@ -271,6 +285,7 @@ func TestDeleteIssueFilePreventsAutoReimportOfSeedingTorrent(t *testing.T) {
 	fakeFile := filepath.Join(dlDir, "Marque-pages - Les grands classiques T2.cbz")
 	createMinimalCBZ(t, fakeFile)
 
+	var torrentsMu sync.Mutex
 	torrents := []torrentStub{
 		{
 			Hash:        "hash-fake-t2",
@@ -288,7 +303,10 @@ func TestDeleteIssueFilePreventsAutoReimportOfSeedingTorrent(t *testing.T) {
 		_, _ = w.Write([]byte("Ok."))
 	})
 	qbitMux.HandleFunc("/api/v2/torrents/info", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(torrents)
+		torrentsMu.Lock()
+		snapshot := append([]torrentStub(nil), torrents...)
+		torrentsMu.Unlock()
+		_ = json.NewEncoder(w).Encode(snapshot)
 	})
 	qbitSrv := httptest.NewServer(qbitMux)
 	defer qbitSrv.Close()
@@ -347,9 +365,31 @@ func TestDeleteIssueFilePreventsAutoReimportOfSeedingTorrent(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM book_files WHERE issue_id = 'iss-m2'").Scan(&fileCount))
 	assert.Equal(t, 0, fileCount, "deleted issue file must never be auto-reimported from seeding torrent")
 
+	// 3b. Even after 1,050 newer unrelated history rows are inserted, suppression MUST NOT expire.
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO download_history (id, release_title, indexer_name, protocol, status, created_at)
+		VALUES (?, ?, 'C411', 'torrent', 'imported', ?)`)
+	require.NoError(t, err)
+	later := now.Add(time.Minute)
+	for i := 0; i < 1050; i++ {
+		_, err = stmt.ExecContext(ctx, "dh-filler-"+string(rune('a'+(i%26)))+time.Duration(i).String(), "Unrelated.Release.T01.FR.CBZ", later.Add(time.Duration(i)*time.Second))
+		require.NoError(t, err)
+	}
+	require.NoError(t, stmt.Close())
+	require.NoError(t, tx.Commit())
+
+	inspAfterMany, err := autoSvc.InspectDownload(ctx, client.ID, torrents[0].Name, torrents[0].ContentPath)
+	require.NoError(t, err)
+	require.Len(t, inspAfterMany.Files, 1)
+	assert.True(t, inspAfterMany.Files[0].AlreadyImported, "import suppression must not expire after >1000 unrelated history rows")
+	assert.False(t, inspAfterMany.Files[0].DefaultSelected)
+
 	// 4. A brand-new legitimate torrent for the same issue IS still auto-imported cleanly!
 	goodFile := filepath.Join(dlDir, "Marques.T02.2022.FR.CBZ")
 	createMinimalCBZ(t, goodFile)
+	torrentsMu.Lock()
 	torrents = append(torrents, torrentStub{
 		Hash:        "hash-good-t2",
 		Name:        "Marques.T02.2022.FR.CBZ",
@@ -359,6 +399,7 @@ func TestDeleteIssueFilePreventsAutoReimportOfSeedingTorrent(t *testing.T) {
 		ContentPath: goodFile,
 		Category:    "guttarr",
 	})
+	torrentsMu.Unlock()
 
 	t3, err := autoSvc.RunTaskNow(ctx, "import_completed")
 	require.NoError(t, err)
@@ -366,4 +407,120 @@ func TestDeleteIssueFilePreventsAutoReimportOfSeedingTorrent(t *testing.T) {
 
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM book_files WHERE issue_id = 'iss-m2'").Scan(&fileCount))
 	assert.Equal(t, 1, fileCount)
+}
+
+func TestPackPartialFailureStillAllowsRetryAfterRepairAndSuppressesDeletedIssue(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "pack-partial.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	libDir := filepath.Join(tmp, "library")
+	dlDir := filepath.Join(tmp, "downloads")
+	packDir := filepath.Join(dlDir, "Alix.Pack.T01-T02.FR")
+	require.NoError(t, os.MkdirAll(libDir, 0o755))
+	require.NoError(t, os.MkdirAll(packDir, 0o755))
+
+	rfSvc := rootfolder.NewService(db)
+	rf, err := rfSvc.Create(ctx, rootfolder.CreateInput{
+		Name:                  "BDs",
+		Path:                  libDir,
+		MediaType:             "bd",
+		DefaultNamingTemplate: "{Series Title} - T{Issue:00}.{Ext}",
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(libDir, "Alix"), 0o755))
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
+		VALUES ('ser-alix', ?, 'Alix', 'Alix', 'alix', 'bd', 'bedetheque', 'continuing', 'Casterman', 1948, 1, ?, ?)`,
+		rf.ID, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-a1', 'ser-alix', '1', 1, 'volume', 'Tome 1', '1956-01-01', 1, 'downloading', ?, ?),
+		       ('iss-a2', 'ser-alix', '2', 2, 'volume', 'Tome 2', '1957-01-01', 1, 'downloading', ?, ?)`,
+		now, now, now, now)
+	require.NoError(t, err)
+
+	// T01 is a valid CBZ, T02 is a corrupt/unreadable CBR (triggers conversion error when AutoConvertMode=cbr_to_cbz).
+	t1Path := filepath.Join(packDir, "Alix - T01.cbz")
+	t2Path := filepath.Join(packDir, "Alix - T02.cbr")
+	createMinimalCBZ(t, t1Path)
+	require.NoError(t, os.WriteFile(t2Path, []byte("Rar!\x1a\x07\x00corrupt-payload"), 0o644))
+
+	torrents := []torrentStub{
+		{
+			Hash:        "hash-alix-pack",
+			Name:        "Alix.Pack.T01-T02.FR",
+			State:       "uploading",
+			Progress:    1.0,
+			Size:        200000,
+			ContentPath: packDir,
+			Category:    "guttarr",
+		},
+	}
+	var torrentsMu sync.Mutex
+	qbitMux := http.NewServeMux()
+	qbitMux.HandleFunc("/api/v2/auth/login", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("Ok."))
+	})
+	qbitMux.HandleFunc("/api/v2/torrents/info", func(w http.ResponseWriter, _ *http.Request) {
+		torrentsMu.Lock()
+		snap := append([]torrentStub(nil), torrents...)
+		torrentsMu.Unlock()
+		_ = json.NewEncoder(w).Encode(snap)
+	})
+	qbitSrv := httptest.NewServer(qbitMux)
+	defer qbitSrv.Close()
+
+	dlSvc := downloader.NewService(db, qbitSrv.Client())
+	client, err := dlSvc.CreateClient(ctx, downloader.ClientConfig{
+		Name: "qBittorrent", ClientType: "qbittorrent", URL: qbitSrv.URL,
+		Category: "guttarr", Priority: 1, Enabled: true,
+	})
+	require.NoError(t, err)
+
+	// Pack grab row has issue_id = NULL.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO download_history (id, series_id, issue_id, guid, release_title, indexer_name, protocol, client_id, status, created_at)
+		VALUES ('dh-pack', 'ser-alix', NULL, 'pack-guid', 'Alix.Pack.T01-T02.FR', 'C411', 'torrent', ?, 'grabbed', ?)`,
+		client.ID, now)
+	require.NoError(t, err)
+
+	libSvc := library.NewService(db, metadata.NewManager(db, nil))
+	fileSvc := files.NewService(db)
+	_, err = fileSvc.UpdateSettings(ctx, files.FileManagementSettings{
+		SeriesFolderTemplate: "{Series Title}",
+		FileNamingTemplate:   "{Series Title} - T{Issue:00}.{Ext}",
+		UseHardlinks:         true,
+		AutoConvertMode:      "cbr_to_cbz",
+		EmbedComicInfo:       true,
+	})
+	require.NoError(t, err)
+	autoSvc := automation.NewService(db, libSvc, fileSvc, indexer.NewService(db, nil), dlSvc, nil)
+
+	// 1. Run 1: T01 succeeds, T02 fails conversion.
+	r1, err := autoSvc.RunTaskNow(ctx, "import_completed")
+	require.NoError(t, err)
+	assert.Contains(t, r1.LastMessage, "1 imported, 1 failed")
+
+	// 2. Repair T02 in place (replace corrupt CBR with valid CBZ) -> Run 2 MUST import T02!
+	require.NoError(t, os.Remove(t2Path))
+	createMinimalCBZ(t, filepath.Join(packDir, "Alix - T02.cbz"))
+
+	r2, err := autoSvc.RunTaskNow(ctx, "import_completed")
+	require.NoError(t, err)
+	assert.Equal(t, "1 imported", r2.LastMessage, "repaired pack file must not be suppressed by T01's pack import")
+
+	// 3. Delete T01 in Guttarr -> Run 3 MUST NOT re-import T01!
+	_, delCount, err := libSvc.DeleteIssueFiles(ctx, "iss-a1")
+	require.NoError(t, err)
+	assert.Equal(t, 1, delCount)
+
+	r3, err := autoSvc.RunTaskNow(ctx, "import_completed")
+	require.NoError(t, err)
+	assert.Equal(t, "0 imported", r3.LastMessage, "deleted issue from pack must stay suppressed")
 }
