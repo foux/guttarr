@@ -10,10 +10,11 @@ export function sanitizeFolderSegment(s: string): string {
 export function formatSeriesFolderPreview(
   template: string,
   info: { title: string; publisher?: string; start_year?: number },
-  options?: { preserveMissingTokens?: boolean },
+  options?: { preserveMissingTokens?: boolean; emptyFallback?: string },
 ): string {
   const tpl = template.trim() || DEFAULT_SERIES_FOLDER_TEMPLATE;
   const keepMissing = Boolean(options?.preserveMissingTokens);
+  const safeTitle = sanitizeFolderSegment(info.title);
   const yearStr =
     info.start_year && info.start_year > 0 ? String(info.start_year) : keepMissing ? '{Year}' : '';
   const pubStr = info.publisher?.trim()
@@ -22,16 +23,16 @@ export function formatSeriesFolderPreview(
       ? '{Publisher}'
       : '';
   const rendered = tpl
-    .replaceAll('{Series Title}', sanitizeFolderSegment(info.title))
-    .replaceAll('{Year}', yearStr)
-    .replaceAll('{Publisher}', pubStr)
+    .replaceAll('{Series Title}', () => safeTitle)
+    .replaceAll('{Year}', () => yearStr)
+    .replaceAll('{Publisher}', () => pubStr)
     .replace(/\(\s*\)|\[\s*\]/g, '')
     .replace(/\s{2,}/g, ' ')
     .replaceAll(' - - ', ' - ')
     .trim()
     .replace(/[\s\-_]+$/, '')
     .trim();
-  return rendered || sanitizeFolderSegment(info.title);
+  return rendered || (options?.emptyFallback ?? safeTitle);
 }
 
 /**

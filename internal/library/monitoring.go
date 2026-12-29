@@ -198,13 +198,19 @@ func isReleaseAfter(releaseDate string, cutoff time.Time) bool {
 // UpdateSeriesMonitoring updates a series' monitored flag and/or monitoring policy,
 // optionally re-applying the effective policy to existing undownloaded issues.
 func (s *Service) UpdateSeriesMonitoring(ctx context.Context, id string, in UpdateSeriesMonitoringInput) (*SeriesDetail, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var rfPolicy string
 	var rfSpec, rfOmni int
 	var curMon int
 	var curTitle, curCustomTitle, curPolicy, curLang, curAliasesRaw string
 	var curSpec, curOmni sql.NullInt64
 
-	err := s.db.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		SELECT s.title, COALESCE(s.custom_title, ''), s.monitored, s.monitor_policy, s.monitor_specials, s.monitor_omnibuses, s.language_iso,
 		       COALESCE(s.search_aliases, '[]'),
 		       rf.default_monitor_policy, rf.default_monitor_specials, rf.default_monitor_omnibuses
@@ -292,12 +298,6 @@ func (s *Service) UpdateSeriesMonitoring(ctx context.Context, id string, in Upda
 			effective = rfRule
 		}
 	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE series

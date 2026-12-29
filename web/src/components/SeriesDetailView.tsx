@@ -70,6 +70,8 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
   const [draftCustomTitle, setDraftCustomTitle] = useState('');
   const [renameOnSave, setRenameOnSave] = useState(false);
   const [syncComicInfoOnSave, setSyncComicInfoOnSave] = useState(false);
+  const [titleModalNotice, setTitleModalNotice] = useState<string | null>(null);
+  const [titleModalError, setTitleModalError] = useState<string | null>(null);
 
   const loadSeries = useCallback(async (silent = false) => {
     if (!silent) {
@@ -226,6 +228,8 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     setDraftCustomTitle(detail.custom_title || '');
     setRenameOnSave(false);
     setSyncComicInfoOnSave(false);
+    setTitleModalNotice(null);
+    setTitleModalError(null);
     setShowTitleModal(true);
   }
 
@@ -235,10 +239,12 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     setBusy(true);
     setError(null);
     setMessage(null);
+    setTitleModalNotice(null);
+    setTitleModalError(null);
 
     const trimmed = draftCustomTitle.trim();
     const parts: string[] = [];
-    let actionError: string | null = null;
+    const batchErrors: string[] = [];
     try {
       const updated = await api.updateSeriesMonitoring(detail.id, { custom_title: trimmed });
       setDetail(updated);
@@ -254,6 +260,9 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
         parts.push(
           `${folderRes.renamed ? `Folder renamed to "${folderRes.folder_name}"` : 'Folder already matches'}; ${filesRes.processed} file(s) renamed.`,
         );
+        if (filesRes.errors && filesRes.errors.length > 0) {
+          batchErrors.push(...filesRes.errors);
+        }
       }
 
       if (syncComicInfoOnSave) {
@@ -261,21 +270,35 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
         parts.push(
           `ComicInfo.xml synced on ${syncRes.processed} CBZ file(s) (${syncRes.skipped} already up to date).`,
         );
+        if (syncRes.errors && syncRes.errors.length > 0) {
+          batchErrors.push(...syncRes.errors);
+        }
       }
 
-      setShowTitleModal(false);
       await loadSeries(true);
       if (bulkMode) {
         await loadBulkFileIndicators();
       }
-      setMessage(parts.join(' '));
+
+      if (batchErrors.length > 0) {
+        setTitleModalNotice(parts.join(' '));
+        setTitleModalError(
+          `Completed with ${batchErrors.length} file error(s): ${batchErrors.slice(0, 3).join('; ')}`,
+        );
+      } else {
+        setShowTitleModal(false);
+        setMessage(parts.join(' '));
+      }
     } catch (err) {
-      actionError = err instanceof Error ? err.message : 'Failed to update custom title';
+      const actionError = err instanceof Error ? err.message : 'Failed to update custom title';
       await loadSeries(true);
       if (bulkMode) {
         await loadBulkFileIndicators();
       }
-      setError(actionError);
+      if (parts.length > 0) {
+        setTitleModalNotice(parts.join(' '));
+      }
+      setTitleModalError(actionError);
     } finally {
       setBusy(false);
     }
@@ -1570,11 +1593,15 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
         const providerTitle = detail.provider_title || detail.title;
         const effectiveTitle = draftCustomTitle.trim() || providerTitle;
         const suggestedTitle = suggestCleanSeriesTitle(providerTitle);
-        const targetFolderPreview = formatSeriesFolderPreview(seriesFolderTemplate, {
-          title: effectiveTitle,
-          publisher: detail.publisher,
-          start_year: detail.start_year,
-        });
+        const targetFolderPreview = formatSeriesFolderPreview(
+          seriesFolderTemplate,
+          {
+            title: effectiveTitle,
+            publisher: detail.publisher,
+            start_year: detail.start_year,
+          },
+          { emptyFallback: detail.folder_name },
+        );
         const submitLabel = busy
           ? 'Saving…'
           : renameOnSave && syncComicInfoOnSave
@@ -1610,6 +1637,19 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
               </div>
 
               <form onSubmit={handleSaveCustomTitle} className="space-y-4 text-xs">
+                {titleModalNotice && (
+                  <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
+                    {titleModalNotice}
+                  </div>
+                )}
+                {titleModalError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-[11px] text-red-300"
+                  >
+                    {titleModalError}
+                  </div>
+                )}
                 <div>
                   <div className="mb-1 flex items-center justify-between">
                     <span className="font-medium text-zinc-400">

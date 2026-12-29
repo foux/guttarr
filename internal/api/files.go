@@ -155,8 +155,11 @@ func (s *Server) registerFileRoutes() {
 		if errors.Is(err, files.ErrValidation) {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		if err != nil {
+		if errors.Is(err, files.ErrConflict) {
 			return nil, huma.Error409Conflict(err.Error())
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to rename series folder", err)
 		}
 		detail, err := s.library.GetSeries(ctx, in.ID)
 		if err != nil {

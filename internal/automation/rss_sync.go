@@ -150,6 +150,7 @@ func (s *Service) runRSSSync(ctx context.Context) (string, error) {
 type rssSeriesMeta struct {
 	id            string
 	title         string
+	providerTitle string
 	monitored     bool
 	effectiveLang string // uppercase ISO 639-1, e.g. "FR", "EN", ""
 }
@@ -196,6 +197,7 @@ func (s *Service) loadRSSMatchingContext(ctx context.Context) (
 		var mon int
 		var provTitle, lang, aliasesRaw string
 		if scanErr := rows.Scan(&sm.id, &sm.title, &provTitle, &mon, &lang, &aliasesRaw); scanErr == nil {
+			sm.providerTitle = provTitle
 			sm.monitored = mon == 1
 			sm.effectiveLang = strings.ToUpper(strings.TrimSpace(lang))
 			seriesByID[sm.id] = sm
@@ -273,7 +275,7 @@ func issueTypeMatchesRelease(issueType, releaseType string) bool {
 	}
 }
 
-func matchRSSSingleIssue(rel indexer.Release, seriesTitle string, issues []rssIssueRow) *rssIssueRow {
+func matchRSSSingleIssue(rel indexer.Release, seriesTitles []string, issues []rssIssueRow) *rssIssueRow {
 	parsedNum := normalizeIssueKey(rel.Parsed.IssueNumber)
 	if parsedNum != "" {
 		// Exact issue number match respecting issue type so a volume release (T01)
@@ -288,8 +290,15 @@ func matchRSSSingleIssue(rel indexer.Release, seriesTitle string, issues []rssIs
 
 	// Fallback: non-generic album title contained as a whole phrase in release title,
 	// excluding issue titles that merely repeat the series title itself (e.g. Issue #1 titled "Saga").
-	seriesFoldRaw := indexer.FoldForTitleMatch(seriesTitle)
-	seriesFoldClean := indexer.FoldForTitleMatch(indexer.NormalizeSearchTitle(seriesTitle))
+	excluded := make(map[string]bool, len(seriesTitles)*2)
+	for _, st := range seriesTitles {
+		if raw := indexer.FoldForTitleMatch(st); raw != "" {
+			excluded[raw] = true
+		}
+		if clean := indexer.FoldForTitleMatch(indexer.NormalizeSearchTitle(st)); clean != "" {
+			excluded[clean] = true
+		}
+	}
 	foldedRel := indexer.FoldForTitleMatch(rel.Title)
 	if foldedRel != "" {
 		bestLen := 0
@@ -299,7 +308,7 @@ func matchRSSSingleIssue(rel indexer.Release, seriesTitle string, issues []rssIs
 			if iss.foldedName == "" || !issueTypeMatchesRelease(iss.issueType, rel.Parsed.IssueType) {
 				continue
 			}
-			if iss.foldedName == seriesFoldRaw || iss.foldedName == seriesFoldClean {
+			if excluded[iss.foldedName] {
 				continue
 			}
 			if len(iss.foldedName) > bestLen && containsWholePhrase(foldedRel, iss.foldedName) {
@@ -504,7 +513,7 @@ func (s *Service) executeRSSSync(ctx context.Context, cfg RSSSyncSettings, dryRu
 		}
 
 		// Single issue match.
-		matched := matchRSSSingleIssue(rel, sm.title, issues)
+		matched := matchRSSSingleIssue(rel, []string{sm.title, sm.providerTitle}, issues)
 		if matched == nil {
 			d.Decision = "unmatched"
 			d.Reason = "Series matched, but no matching issue number/title"

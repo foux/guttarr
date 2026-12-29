@@ -589,7 +589,21 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 	}
 
 	now := time.Now().UTC()
-	_, err = s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var latestCustomTitle string
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(custom_title, '') FROM series WHERE id = ?", id).Scan(&latestCustomTitle); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("reload custom_title during refresh: %w", err)
+	}
+
+	_, err = tx.ExecContext(ctx, `
 		UPDATE series
 		SET title = ?, sort_title = ?, status = ?, publisher = ?,
 		    imprint = COALESCE(NULLIF(?, ''), imprint),
@@ -602,7 +616,7 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 		    community_rating = CASE WHEN ? > 0 THEN ? ELSE community_rating END,
 		    updated_at = ?
 		WHERE id = ?`,
-		details.Title, computeSortTitle(effectiveSeriesTitle(details.Title, current.CustomTitle)), normalizeStatus(details.Status),
+		details.Title, computeSortTitle(effectiveSeriesTitle(details.Title, latestCustomTitle)), normalizeStatus(details.Status),
 		details.Publisher, details.Imprint, details.StartYear, details.Synopsis, details.CoverURL,
 		details.Genres, details.Tags, details.AgeRating, details.SeriesGroup,
 		details.CommunityRating, details.CommunityRating,
@@ -610,6 +624,9 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update series metadata: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit series metadata refresh: %w", err)
 	}
 
 	if details.ExternalURL != "" {
