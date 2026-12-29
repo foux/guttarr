@@ -27,6 +27,8 @@ const (
 	maxSmallControlRespBytes = 1 << 20  // 1 MiB max plain control response
 	maxJSONRespBytes         = 15 << 20 // 15 MiB max JSON API response
 	maxBencodeDepth          = 64
+	sabHistoryLimit          = 50
+	nzbgetHistoryLimit       = 50
 )
 
 var lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
@@ -658,6 +660,14 @@ func fetchQBittorrentQueue(ctx context.Context, c *http.Client, cfg ClientConfig
 
 // --- SABnzbd JSON API ---
 
+func categoryMatches(want, got string) bool {
+	want = strings.TrimSpace(want)
+	if want == "" || want == "*" {
+		return true
+	}
+	return strings.EqualFold(want, strings.TrimSpace(got))
+}
+
 func testSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig) (string, error) {
 	endpoint := fmt.Sprintf("%s/api?mode=version&output=json&apikey=%s", cfg.URL, url.QueryEscape(cfg.APIKey))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -682,6 +692,46 @@ func testSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig) (st
 	if payload.Error != "" {
 		return "", errors.New(payload.Error)
 	}
+
+	// Validate API key and verify that the configured category exists in SABnzbd
+	// (mode=version does not authenticate API keys, and unknown categories silently fall back to '*').
+	catsEndpoint := fmt.Sprintf("%s/api?mode=get_cats&output=json&apikey=%s", cfg.URL, url.QueryEscape(cfg.APIKey))
+	catsReq, err := http.NewRequestWithContext(ctx, http.MethodGet, catsEndpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	catsResp, err := client.Do(catsReq)
+	if err != nil {
+		return "", fmt.Errorf("sabnzbd get_cats failed: %w", redact.Error(err))
+	}
+	defer func() { _ = catsResp.Body.Close() }()
+	if catsResp.StatusCode >= 400 {
+		return "", fmt.Errorf("sabnzbd get_cats HTTP %d", catsResp.StatusCode)
+	}
+	var catsPayload struct {
+		Categories []string `json:"categories"`
+		Error      string   `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(catsResp.Body, maxJSONRespBytes)).Decode(&catsPayload); err != nil {
+		return "", err
+	}
+	if catsPayload.Error != "" {
+		return "", errors.New(catsPayload.Error)
+	}
+	wantCat := strings.TrimSpace(cfg.Category)
+	if wantCat != "" && wantCat != "*" {
+		found := false
+		for _, c := range catsPayload.Categories {
+			if strings.EqualFold(strings.TrimSpace(c), wantCat) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "", fmt.Errorf("SABnzbd v%s reachable, but category %q does not exist in SABnzbd (create it under Config -> Categories or SABnzbd will fall back to default '*')", payload.Version, wantCat)
+		}
+	}
+
 	return "SABnzbd v" + payload.Version, nil
 }
 
@@ -697,6 +747,9 @@ func addSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig, down
 		return redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("sabnzbd add HTTP %d", resp.StatusCode)
+	}
 	var payload struct {
 		Status bool   `json:"status"`
 		Error  string `json:"error"`
@@ -710,9 +763,44 @@ func addSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig, down
 	return nil
 }
 
+func mapSABnzbdQueueState(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "paused":
+		return "paused"
+	case "queued":
+		return "queued"
+	case "failed", "error":
+		return "error"
+	case "completed":
+		return "completed"
+	default:
+		return "downloading"
+	}
+}
+
+func mapSABnzbdHistoryState(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "completed":
+		return "completed"
+	case "failed", "error":
+		return "error"
+	case "paused":
+		return "paused"
+	default:
+		// Post-processing stages (Verifying, Repairing, Extracting, Moving, Running, etc.)
+		return "downloading"
+	}
+}
+
 func queueSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig) ([]QueueItem, error) {
-	u := fmt.Sprintf("%s/api?mode=queue&output=json&apikey=%s&cat=%s", cfg.URL, url.QueryEscape(cfg.APIKey), url.QueryEscape(cfg.Category))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	catParam := ""
+	if wantCat := strings.TrimSpace(cfg.Category); wantCat != "" && wantCat != "*" {
+		catParam = "&cat=" + url.QueryEscape(wantCat)
+	}
+
+	// 1. Fetch active queue slots.
+	queueURL := fmt.Sprintf("%s/api?mode=queue&output=json&apikey=%s%s", cfg.URL, url.QueryEscape(cfg.APIKey), catParam)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, queueURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -721,10 +809,15 @@ func queueSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig) ([
 		return nil, redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("sabnzbd queue HTTP %d", resp.StatusCode)
+	}
 
-	var payload struct {
+	var queuePayload struct {
+		Error string `json:"error"`
 		Queue struct {
-			Slots []struct {
+			KBPerSec string `json:"kbpersec"`
+			Slots    []struct {
 				NzoID      string `json:"nzo_id"`
 				Filename   string `json:"filename"`
 				Status     string `json:"status"`
@@ -734,29 +827,130 @@ func queueSABnzbd(ctx context.Context, client *http.Client, cfg ClientConfig) ([
 			} `json:"slots"`
 		} `json:"queue"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONRespBytes)).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONRespBytes)).Decode(&queuePayload); err != nil {
 		return nil, err
 	}
+	if queuePayload.Error != "" {
+		return nil, errors.New(queuePayload.Error)
+	}
 
-	out := make([]QueueItem, 0, len(payload.Queue.Slots))
-	for _, s := range payload.Queue.Slots {
-		if cfg.Category != "" && s.Cat != "" && !strings.EqualFold(s.Cat, cfg.Category) {
+	kbPerSec, _ := strconv.ParseFloat(strings.TrimSpace(queuePayload.Queue.KBPerSec), 64)
+	out := make([]QueueItem, 0, len(queuePayload.Queue.Slots))
+	seen := make(map[string]bool, len(queuePayload.Queue.Slots))
+
+	for _, s := range queuePayload.Queue.Slots {
+		if !categoryMatches(cfg.Category, s.Cat) {
 			continue
 		}
-		pct, _ := strconv.ParseFloat(s.Percentage, 64)
-		mb, _ := strconv.ParseFloat(s.MB, 64)
+		if s.NzoID != "" {
+			seen[s.NzoID] = true
+		}
+		pct, _ := strconv.ParseFloat(strings.TrimSpace(s.Percentage), 64)
+		mb, _ := strconv.ParseFloat(strings.TrimSpace(s.MB), 64)
+		status := mapSABnzbdQueueState(s.Status)
+		var speedBytes int64
+		if status == "downloading" && kbPerSec > 0 {
+			speedBytes = int64(kbPerSec * 1024)
+		}
 		out = append(out, QueueItem{
 			ID:          s.NzoID,
 			ClientID:    cfg.ID,
 			ClientName:  cfg.Name,
 			ClientType:  cfg.ClientType,
 			Title:       s.Filename,
-			Status:      strings.ToLower(s.Status),
+			Status:      status,
 			ProgressPct: pct,
 			SizeBytes:   int64(mb * 1024 * 1024),
+			SpeedBytes:  speedBytes,
 			Category:    s.Cat,
 		})
 	}
+
+	// 2. Fetch recent history slots (SABnzbd moves finished downloads out of mode=queue immediately).
+	historyURL := fmt.Sprintf("%s/api?mode=history&output=json&apikey=%s&limit=%d%s",
+		cfg.URL, url.QueryEscape(cfg.APIKey), sabHistoryLimit, catParam)
+	histReq, err := http.NewRequestWithContext(ctx, http.MethodGet, historyURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	histResp, err := client.Do(histReq)
+	if err != nil {
+		return nil, redact.Error(err)
+	}
+	defer func() { _ = histResp.Body.Close() }()
+	if histResp.StatusCode >= 400 {
+		return nil, fmt.Errorf("sabnzbd history HTTP %d", histResp.StatusCode)
+	}
+
+	var histPayload struct {
+		Error   string `json:"error"`
+		History struct {
+			Slots []struct {
+				NzoID     string `json:"nzo_id"`
+				Name      string `json:"name"`
+				NZBName   string `json:"nzb_name"`
+				Category  string `json:"category"`
+				Status    string `json:"status"`
+				Bytes     int64  `json:"bytes"`
+				Storage   string `json:"storage"`
+				Path      string `json:"path"`
+				Completed int64  `json:"completed"`
+			} `json:"slots"`
+		} `json:"history"`
+	}
+	if err := json.NewDecoder(io.LimitReader(histResp.Body, maxJSONRespBytes)).Decode(&histPayload); err != nil {
+		return nil, err
+	}
+	if histPayload.Error != "" {
+		return nil, errors.New(histPayload.Error)
+	}
+
+	for _, s := range histPayload.History.Slots {
+		if s.NzoID != "" && seen[s.NzoID] {
+			continue
+		}
+		if !categoryMatches(cfg.Category, s.Category) {
+			continue
+		}
+		if s.NzoID != "" {
+			seen[s.NzoID] = true
+		}
+		status := mapSABnzbdHistoryState(s.Status)
+		title := strings.TrimSpace(s.Name)
+		if title == "" {
+			title = strings.TrimSuffix(strings.TrimSpace(s.NZBName), ".nzb")
+		}
+		savePath := strings.TrimSpace(s.Storage)
+		if savePath == "" {
+			savePath = strings.TrimSpace(s.Path)
+		}
+		var pct float64
+		switch status {
+		case "completed":
+			pct = 100
+		case "downloading":
+			pct = 99
+		}
+		var addedAt *time.Time
+		if s.Completed > 0 {
+			tm := time.Unix(s.Completed, 0).UTC()
+			addedAt = &tm
+		}
+		out = append(out, QueueItem{
+			ID:          s.NzoID,
+			ClientID:    cfg.ID,
+			ClientName:  cfg.Name,
+			ClientType:  cfg.ClientType,
+			Title:       title,
+			Status:      status,
+			ProgressPct: pct,
+			SizeBytes:   s.Bytes,
+			SavePath:    savePath,
+			Category:    s.Category,
+			AddedAt:     addedAt,
+		})
+	}
+
 	return out, nil
 }
 
@@ -815,40 +1009,154 @@ func addNZBGet(ctx context.Context, client *http.Client, cfg ClientConfig, downl
 	return callNZBGet(ctx, client, cfg, "append", []any{title + ".nzb", downloadURL, cfg.Category, 0, false, false, "", 0, "SCORE"}, nil)
 }
 
+func mapNZBGetQueueState(status string) string {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "PAUSED":
+		return "paused"
+	case "QUEUED":
+		return "queued"
+	default:
+		return "downloading"
+	}
+}
+
+func mapNZBGetHistoryState(status string) (mapped string, skip bool) {
+	up := strings.ToUpper(strings.TrimSpace(status))
+	switch {
+	case strings.HasPrefix(up, "DELETED"):
+		return "", true
+	case strings.HasPrefix(up, "SUCCESS"):
+		return "completed", false
+	case strings.HasPrefix(up, "FAILURE"), strings.HasPrefix(up, "WARNING"):
+		return "error", false
+	default:
+		return "downloading", false
+	}
+}
+
+func nzbgetSizeBytes(sizeHi, sizeLo uint32, sizeMB int64) int64 {
+	if sizeHi > 0 || sizeLo > 0 {
+		return (int64(sizeHi) << 32) | int64(sizeLo)
+	}
+	return sizeMB * 1024 * 1024
+}
+
 func queueNZBGet(ctx context.Context, client *http.Client, cfg ClientConfig) ([]QueueItem, error) {
 	var groups []struct {
-		NZBID          int    `json:"NZBID"`
-		NZBName        string `json:"NZBName"`
-		Category       string `json:"Category"`
-		Status         string `json:"Status"`
-		FileSizeMB     int64  `json:"FileSizeMB"`
-		RemainingSize  int64  `json:"RemainingSizeMB"`
-		DestDir        string `json:"DestDir"`
+		NZBID         int    `json:"NZBID"`
+		NZBName       string `json:"NZBName"`
+		Category      string `json:"Category"`
+		Status        string `json:"Status"`
+		FileSizeMB    int64  `json:"FileSizeMB"`
+		FileSizeLo    uint32 `json:"FileSizeLo"`
+		FileSizeHi    uint32 `json:"FileSizeHi"`
+		RemainingSize int64  `json:"RemainingSizeMB"`
+		DestDir       string `json:"DestDir"`
+		FinalDir      string `json:"FinalDir"`
 	}
 	if err := callNZBGet(ctx, client, cfg, "listgroups", []any{}, &groups); err != nil {
 		return nil, err
 	}
+
 	out := make([]QueueItem, 0, len(groups))
+	seen := make(map[string]bool, len(groups))
 	for _, g := range groups {
-		if cfg.Category != "" && !strings.EqualFold(g.Category, cfg.Category) {
+		if !categoryMatches(cfg.Category, g.Category) {
 			continue
 		}
+		id := strconv.Itoa(g.NZBID)
+		seen[id] = true
 		var pct float64
 		if g.FileSizeMB > 0 {
 			pct = float64(g.FileSizeMB-g.RemainingSize) / float64(g.FileSizeMB) * 100
 		}
+		savePath := strings.TrimSpace(g.FinalDir)
+		if savePath == "" {
+			savePath = strings.TrimSpace(g.DestDir)
+		}
 		out = append(out, QueueItem{
-			ID:          strconv.Itoa(g.NZBID),
+			ID:          id,
 			ClientID:    cfg.ID,
 			ClientName:  cfg.Name,
 			ClientType:  cfg.ClientType,
 			Title:       g.NZBName,
-			Status:      strings.ToLower(g.Status),
+			Status:      mapNZBGetQueueState(g.Status),
 			ProgressPct: pct,
-			SizeBytes:   g.FileSizeMB * 1024 * 1024,
-			SavePath:    g.DestDir,
+			SizeBytes:   nzbgetSizeBytes(g.FileSizeHi, g.FileSizeLo, g.FileSizeMB),
+			SavePath:    savePath,
 			Category:    g.Category,
 		})
 	}
+
+	var hist []struct {
+		NZBID       int    `json:"NZBID"`
+		Name        string `json:"Name"`
+		Category    string `json:"Category"`
+		Kind        string `json:"Kind"`
+		Status      string `json:"Status"`
+		FileSizeMB  int64  `json:"FileSizeMB"`
+		FileSizeLo  uint32 `json:"FileSizeLo"`
+		FileSizeHi  uint32 `json:"FileSizeHi"`
+		DestDir     string `json:"DestDir"`
+		FinalDir    string `json:"FinalDir"`
+		HistoryTime int64  `json:"HistoryTime"`
+	}
+	if err := callNZBGet(ctx, client, cfg, "history", []any{false}, &hist); err != nil {
+		return nil, err
+	}
+
+	addedHist := 0
+	for _, h := range hist {
+		if addedHist >= nzbgetHistoryLimit {
+			break
+		}
+		if h.Kind != "" && !strings.EqualFold(h.Kind, "NZB") {
+			continue
+		}
+		id := strconv.Itoa(h.NZBID)
+		if seen[id] {
+			continue
+		}
+		if !categoryMatches(cfg.Category, h.Category) {
+			continue
+		}
+		status, skip := mapNZBGetHistoryState(h.Status)
+		if skip {
+			continue
+		}
+		seen[id] = true
+		addedHist++
+
+		savePath := strings.TrimSpace(h.FinalDir)
+		if savePath == "" {
+			savePath = strings.TrimSpace(h.DestDir)
+		}
+		var pct float64
+		switch status {
+		case "completed":
+			pct = 100
+		case "downloading":
+			pct = 99
+		}
+		var addedAt *time.Time
+		if h.HistoryTime > 0 {
+			tm := time.Unix(h.HistoryTime, 0).UTC()
+			addedAt = &tm
+		}
+		out = append(out, QueueItem{
+			ID:          id,
+			ClientID:    cfg.ID,
+			ClientName:  cfg.Name,
+			ClientType:  cfg.ClientType,
+			Title:       h.Name,
+			Status:      status,
+			ProgressPct: pct,
+			SizeBytes:   nzbgetSizeBytes(h.FileSizeHi, h.FileSizeLo, h.FileSizeMB),
+			SavePath:    savePath,
+			Category:    h.Category,
+			AddedAt:     addedAt,
+		})
+	}
+
 	return out, nil
 }
