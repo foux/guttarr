@@ -3,6 +3,7 @@ package metadata
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -199,15 +200,30 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 	seriesURL := fmt.Sprintf("%s/serie-%s-BD-___10000.html", baseURL, url.PathEscape(externalID))
 
 	doc, err := p.fetchHTML(ctx, seriesURL)
-	if err != nil {
-		fallbackURL := fmt.Sprintf("%s/serie-%s-BD-_.html", baseURL, url.PathEscape(externalID))
-		doc, err = p.fetchHTML(ctx, fallbackURL)
-		if err != nil {
+	if err == nil {
+		if details, found := p.parseSeriesHTML(doc, baseURL, externalID, seriesURL); found {
+			return details, nil
+		}
+	} else {
+		var rle *RateLimitError
+		if errors.As(err, &rle) {
 			return nil, err
 		}
-		seriesURL = fallbackURL
 	}
 
+	fallbackURL := fmt.Sprintf("%s/serie-%s-BD-_.html", baseURL, url.PathEscape(externalID))
+	fallbackDoc, fallbackErr := p.fetchHTML(ctx, fallbackURL)
+	if fallbackErr != nil {
+		return nil, fallbackErr
+	}
+	details, found := p.parseSeriesHTML(fallbackDoc, baseURL, externalID, fallbackURL)
+	if !found {
+		return nil, fmt.Errorf("%w: bedetheque series #%s returned no title or albums", ErrSeriesNotFound, externalID)
+	}
+	return details, nil
+}
+
+func (p *BedethequeProvider) parseSeriesHTML(doc *html.Node, baseURL, externalID, seriesURL string) (*SeriesDetails, bool) {
 	details := &SeriesDetails{
 		Provider:    p.ID(),
 		ExternalID:  externalID,
@@ -228,6 +244,7 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 	idx := 0
 	var currentIssue *IssueMetadata
 	var currentParsed *parsedIssue
+	var pageTitle string
 
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
@@ -240,6 +257,8 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 				return
 			}
 			switch {
+			case n.Data == "title" && pageTitle == "":
+				pageTitle = cleanWhitespace(nodeText(n))
 			case n.Data == "h1" && details.Title == "":
 				raw := cleanWhitespace(nodeText(n))
 				raw = strings.TrimSpace(strings.TrimPrefix(raw, "Série :"))
@@ -404,6 +423,17 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 		details.Issues = append(details.Issues, pi.issue)
 	}
 
+	// Bedetheque serves HTTP 200 with a generic homepage shell (no <h1>, no albums)
+	// when a series ID has been deleted or merged. Treat that as a soft-404.
+	if details.Title == "" && len(parsedIssues) == 0 {
+		return nil, false
+	}
+
+	if details.Title == "" {
+		if idx := strings.Index(pageTitle, " - BD, informations, cotes"); idx > 0 {
+			details.Title = strings.TrimSpace(pageTitle[:idx])
+		}
+	}
 	if details.Title == "" {
 		details.Title = "Bedetheque #" + externalID
 	}
@@ -431,7 +461,7 @@ func (p *BedethequeProvider) GetSeries(ctx context.Context, cfg ProviderConfig, 
 		details.CommunityRating = NormalizeCommunityRating(ratingSum/float64(ratingCount), 5)
 	}
 
-	return details, nil
+	return details, true
 }
 
 // GetIssue fetches detailed per-album metadata (including the per-album summary in p.bdt-ah-resume)

@@ -27,6 +27,9 @@ func (apiStubProvider) SearchSeries(_ context.Context, _ metadata.ProviderConfig
 	}, nil
 }
 func (apiStubProvider) GetSeries(_ context.Context, _ metadata.ProviderConfig, id string) (*metadata.SeriesDetails, error) {
+	if id == "missing" {
+		return nil, metadata.ErrSeriesNotFound
+	}
 	return &metadata.SeriesDetails{
 		Provider:   "bedetheque",
 		ExternalID: id,
@@ -138,4 +141,18 @@ func TestPhase2ProvidersAndLibraryFlow(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"files_matched":1`)
+
+	// Adding a missing/deleted upstream series maps metadata.ErrSeriesNotFound to 404.
+	missingBody, _ := json.Marshal(map[string]string{
+		"root_folder_id": rf.ID,
+		"provider":       "bedetheque",
+		"external_id":    "missing",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/series", bytes.NewReader(missingBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNotFound, rec.Code)
 }

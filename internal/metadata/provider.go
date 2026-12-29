@@ -15,9 +15,10 @@ import (
 )
 
 var (
-	ErrProviderNotFound     = errors.New("metadata provider not found")
-	ErrProviderDisabled     = errors.New("metadata provider is disabled")
-	ErrIssueDetailNotFound  = errors.New("issue metadata detail not supported by provider")
+	ErrProviderNotFound    = errors.New("metadata provider not found")
+	ErrProviderDisabled    = errors.New("metadata provider is disabled")
+	ErrSeriesNotFound      = errors.New("series not found on metadata provider")
+	ErrIssueDetailNotFound = errors.New("issue metadata detail not supported by provider")
 )
 
 const userAgent = "Guttarr/0.2 (+https://github.com/foux/guttarr)"

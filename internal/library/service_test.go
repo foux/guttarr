@@ -2,6 +2,7 @@ package library_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,6 +18,7 @@ import (
 
 type stubProvider struct {
 	details *metadata.SeriesDetails
+	err     error
 }
 
 func (p *stubProvider) ID() string          { return "bedetheque" }
@@ -25,6 +27,9 @@ func (p *stubProvider) SearchSeries(_ context.Context, _ metadata.ProviderConfig
 	return nil, nil
 }
 func (p *stubProvider) GetSeries(_ context.Context, _ metadata.ProviderConfig, _ string) (*metadata.SeriesDetails, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
 	return p.details, nil
 }
 func (p *stubProvider) TestConnection(_ context.Context, _ metadata.ProviderConfig) (*metadata.TestResult, error) {
@@ -268,4 +273,105 @@ func TestAddSeriesUsesSeriesFolderTemplateWhenOmitted(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "Custom Existing Folder", custom.FolderName)
+}
+
+func TestRefreshSeriesPreservesMetadataOnEmptyFieldsAndNotFound(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "lib-refresh-guard.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	rootDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(rootDir, "L'incal"), 0o750))
+
+	rf, err := rootfolder.NewService(db).Create(ctx, rootfolder.CreateInput{
+		Name:      "BDs",
+		Path:      rootDir,
+		MediaType: "bd",
+	})
+	require.NoError(t, err)
+
+	stub := &stubProvider{
+		details: &metadata.SeriesDetails{
+			Provider:    "bedetheque",
+			ExternalID:  "15",
+			ExternalURL: "https://www.bedetheque.com/serie-15-BD-___10000.html",
+			Title:       "L'incal",
+			Publisher:   "Les Humanoïdes Associés",
+			Status:      "ended",
+			StartYear:   1981,
+			Synopsis:    "Une aventure de John Difool.",
+			MediaType:   "bd",
+			Issues: []metadata.IssueMetadata{
+				{
+					ExternalID:  "13464",
+					Number:      "1",
+					SortOrder:   1,
+					IssueType:   "volume",
+					Title:       "L'Incal Noir",
+					ReleaseDate: "1981-05-01",
+				},
+			},
+		},
+	}
+
+	metaMgr := metadata.NewManager(db, nil)
+	metaMgr.Register(stub)
+	libSvc := library.NewService(db, metaMgr)
+
+	added, err := libSvc.AddSeries(ctx, library.AddSeriesInput{
+		RootFolderID:    rf.ID,
+		FolderName:      "L'incal",
+		Provider:        "bedetheque",
+		ExternalID:      "15",
+		MonitorStrategy: "all",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "L'incal", added.Title)
+	assert.Equal(t, "Les Humanoïdes Associés", added.Publisher)
+	assert.Equal(t, "ended", added.Status)
+	assert.Equal(t, 1981, added.StartYear)
+
+	// 1. Upstream provider reports ErrSeriesNotFound -> RefreshSeries fails cleanly and leaves DB untouched.
+	stub.err = metadata.ErrSeriesNotFound
+	_, err = libSvc.RefreshSeries(ctx, added.ID)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, metadata.ErrSeriesNotFound))
+
+	afterErr, err := libSvc.GetSeries(ctx, added.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "L'incal", afterErr.Title)
+	assert.Equal(t, "Les Humanoïdes Associés", afterErr.Publisher)
+	assert.Equal(t, "ended", afterErr.Status)
+	assert.Equal(t, 1981, afterErr.StartYear)
+
+	// 2. Provider returns degraded/empty fields -> RefreshSeries preserves existing non-empty values.
+	stub.err = nil
+	stub.details = &metadata.SeriesDetails{
+		Provider:   "bedetheque",
+		ExternalID: "15",
+		Title:      "",
+		Publisher:  "",
+		Status:     "",
+		StartYear:  0,
+		Issues: []metadata.IssueMetadata{
+			{
+				ExternalID: "13464",
+				Number:     "1",
+				SortOrder:  1,
+				IssueType:  "volume",
+				Title:      "",
+			},
+		},
+	}
+
+	refreshed, err := libSvc.RefreshSeries(ctx, added.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "L'incal", refreshed.Title)
+	assert.Equal(t, added.SortTitle, refreshed.SortTitle)
+	assert.Equal(t, "Les Humanoïdes Associés", refreshed.Publisher)
+	assert.Equal(t, "ended", refreshed.Status)
+	assert.Equal(t, 1981, refreshed.StartYear)
+	require.Len(t, refreshed.Issues, 1)
+	assert.Equal(t, "L'Incal Noir", refreshed.Issues[0].Title)
 }
