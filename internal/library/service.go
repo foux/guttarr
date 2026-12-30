@@ -706,7 +706,7 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			issueID := uuid.NewString()
-			monIssue := current.Monitored && shouldMonitorIssue(issueType, iss.ReleaseDate, effectiveRule, current.CreatedAt)
+			monIssue := current.Monitored && shouldMonitorNewIssueOnRefresh(issueType, iss.ReleaseDate, effectiveRule, current.CreatedAt)
 			status := "unmonitored"
 			if monIssue {
 				status = "wanted"

@@ -46,7 +46,7 @@ func TestProviderDefaultsAndAuthMetadata(t *testing.T) {
 
 	configs, err := m.ListConfigs(ctx)
 	require.NoError(t, err)
-	require.Len(t, configs, 3)
+	require.Len(t, configs, 4)
 
 	byID := make(map[string]ProviderConfig, len(configs))
 	for _, c := range configs {
@@ -57,6 +57,11 @@ func TestProviderDefaultsAndAuthMetadata(t *testing.T) {
 	assert.True(t, bd.Enabled, "credential-free bedetheque should be enabled by default")
 	assert.Equal(t, AuthTypeNone, bd.AuthType)
 	assert.False(t, bd.RequiresAuth)
+
+	md := byID["mangadex"]
+	assert.True(t, md.Enabled, "credential-free mangadex should be enabled by default")
+	assert.Equal(t, AuthTypeNone, md.AuthType)
+	assert.False(t, md.RequiresAuth)
 
 	cv := byID["comicvine"]
 	assert.False(t, cv.Enabled, "credentialed comicvine should be disabled by default")

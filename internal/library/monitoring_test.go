@@ -339,3 +339,63 @@ func TestUnmonitorClearsDownloadingStatus(t *testing.T) {
 	assert.True(t, issueByNumber(t, updated.Issues, "4").Monitored)
 	assert.Equal(t, "downloaded", issueByNumber(t, updated.Issues, "1").Status)
 }
+
+func TestFuturePolicyMonitorsNewlyDiscoveredDatelessVolumeOnRefresh(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "future-dateless.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	rfSvc := rootfolder.NewService(db)
+	rf, err := rfSvc.Create(ctx, rootfolder.CreateInput{
+		Name:                   "Mangas",
+		Path:                   t.TempDir(),
+		MediaType:              "manga",
+		DefaultMonitorPolicy:   "future",
+		DefaultMonitorSpecials: boolPtr(false),
+	})
+	require.NoError(t, err)
+
+	stub := &stubProvider{
+		details: &metadata.SeriesDetails{
+			Provider:   "bedetheque",
+			ExternalID: "md-1",
+			Title:      "Dateless Manga",
+			MediaType:  "manga",
+			Status:     "continuing",
+			Issues: []metadata.IssueMetadata{
+				{ExternalID: "v1", Number: "1", SortOrder: 1, IssueType: "volume", ReleaseDate: ""},
+				{ExternalID: "v2", Number: "2", SortOrder: 2, IssueType: "volume", ReleaseDate: ""},
+			},
+		},
+	}
+
+	metaMgr := metadata.NewManager(db, nil)
+	metaMgr.SetRateLimiter(nil)
+	metaMgr.Register(stub)
+	libSvc := library.NewService(db, metaMgr)
+
+	// On AddSeries with policy=future, pre-existing dateless volumes are unmonitored.
+	detail, err := libSvc.AddSeries(ctx, library.AddSeriesInput{
+		RootFolderID: rf.ID,
+		Provider:     "bedetheque",
+		ExternalID:   "md-1",
+	})
+	require.NoError(t, err)
+	assert.False(t, issueByNumber(t, detail.Issues, "1").Monitored)
+	assert.False(t, issueByNumber(t, detail.Issues, "2").Monitored)
+
+	// On RefreshSeries, a brand-new dateless volume is automatically monitored ("wanted"),
+	// while a brand-new dateless special stays unmonitored when MonitorSpecials=false.
+	stub.details.Issues = append(stub.details.Issues,
+		metadata.IssueMetadata{ExternalID: "v3", Number: "3", SortOrder: 3, IssueType: "volume", ReleaseDate: ""},
+		metadata.IssueMetadata{ExternalID: "hs1", Number: "HS1", SortOrder: 4, IssueType: "special", ReleaseDate: ""},
+	)
+	refreshed, err := libSvc.RefreshSeries(ctx, detail.ID)
+	require.NoError(t, err)
+	assert.False(t, issueByNumber(t, refreshed.Issues, "1").Monitored)
+	assert.True(t, issueByNumber(t, refreshed.Issues, "3").Monitored)
+	assert.Equal(t, "wanted", issueByNumber(t, refreshed.Issues, "3").Status)
+	assert.False(t, issueByNumber(t, refreshed.Issues, "HS1").Monitored)
+	assert.Equal(t, "unmonitored", issueByNumber(t, refreshed.Issues, "HS1").Status)
+}
