@@ -46,7 +46,7 @@ func TestProviderDefaultsAndAuthMetadata(t *testing.T) {
 
 	configs, err := m.ListConfigs(ctx)
 	require.NoError(t, err)
-	require.Len(t, configs, 2)
+	require.Len(t, configs, 3)
 
 	byID := make(map[string]ProviderConfig, len(configs))
 	for _, c := range configs {
@@ -64,6 +64,13 @@ func TestProviderDefaultsAndAuthMetadata(t *testing.T) {
 	assert.True(t, cv.RequiresAuth)
 	assert.False(t, cv.HasAPIKey)
 	assert.Empty(t, cv.APIKey)
+
+	mt := byID["metron"]
+	assert.False(t, mt.Enabled, "credentialed metron should be disabled by default")
+	assert.Equal(t, AuthTypeBasic, mt.AuthType)
+	assert.True(t, mt.RequiresAuth)
+	assert.False(t, mt.HasAPIKey)
+	assert.Empty(t, mt.APIKey)
 }
 
 func TestProviderUpdateUsernameAndSecretStripping(t *testing.T) {

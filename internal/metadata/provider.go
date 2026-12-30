@@ -177,6 +177,7 @@ func NewManager(db *sql.DB, httpClient *http.Client) *Manager {
 	}
 	m.Register(NewBedethequeProvider(httpClient))
 	m.Register(NewComicVineProvider(httpClient))
+	m.Register(NewMetronProvider(httpClient))
 	return m
 }
 

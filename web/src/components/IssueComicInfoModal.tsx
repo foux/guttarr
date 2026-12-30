@@ -261,7 +261,8 @@ export function IssueComicInfoModal({
           <div className="flex flex-wrap items-center gap-2">
             {isAdmin &&
               (series.primary_metadata_provider === 'comicvine' ||
-                series.primary_metadata_provider === 'bedetheque') && (
+                series.primary_metadata_provider === 'bedetheque' ||
+                series.primary_metadata_provider === 'metron') && (
                 <button
                   type="button"
                   disabled={busy}
