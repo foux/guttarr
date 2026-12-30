@@ -91,6 +91,50 @@ func FormatProviderName(provider string) string {
 	}
 }
 
+func safeExternalURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return ""
+	}
+	lower := strings.ToLower(u)
+	if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") {
+		return ""
+	}
+	return u
+}
+
+func providerLinkURL(ev Event) string {
+	if u := safeExternalURL(ev.IssueExternalURL); u != "" {
+		return u
+	}
+	return safeExternalURL(ev.SeriesExternalURL)
+}
+
+var (
+	mdLinkLabelReplacer = strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`)
+	mdLinkURLReplacer   = strings.NewReplacer(" ", "%20", "(", "%28", ")", "%29", "<", "%3C", ">", "%3E")
+)
+
+func escapeMarkdownLinkLabel(s string) string {
+	return mdLinkLabelReplacer.Replace(s)
+}
+
+func escapeMarkdownLinkURL(u string) string {
+	return mdLinkURLReplacer.Replace(u)
+}
+
+func formatProviderLink(provider, rawURL string) string {
+	u := safeExternalURL(rawURL)
+	if u == "" {
+		return ""
+	}
+	label := FormatProviderName(provider)
+	if label == "" {
+		label = "Metadata"
+	}
+	return fmt.Sprintf("[%s](%s)", escapeMarkdownLinkLabel(label), escapeMarkdownLinkURL(u))
+}
+
 func combineAuthors(writers, artists string) string {
 	seen := make(map[string]bool)
 	var out []string
@@ -353,6 +397,7 @@ func buildDiscordFields(ev Event) []discordField {
 		add("Source", ev.GrabSource, true)
 		add("Size", FormatBytesIEC(ev.SizeBytes), true)
 		add("Publisher", ev.Publisher, true)
+		add("Provider", formatProviderLink(ev.Provider, providerLinkURL(ev)), true)
 		if ev.ReleaseTitle != "" {
 			add("Release", codeBlock(ev.ReleaseTitle), false)
 		}
@@ -369,6 +414,7 @@ func buildDiscordFields(ev Event) []discordField {
 			add("Import", formatImportStatus(ev.Hardlinked, ev.ComicInfoSynced), true)
 			add("Authors", ev.Authors, true)
 			add("Indexer", ev.Indexer, true)
+			add("Provider", formatProviderLink(ev.Provider, providerLinkURL(ev)), true)
 			add("Release", ev.ReleaseTitle, false)
 			if ev.FilePath != "" {
 				add("Filename", codeBlock(ev.FilePath), false)
@@ -380,6 +426,7 @@ func buildDiscordFields(ev Event) []discordField {
 			add("Format", formatFormatTransition(ev.SourceFormat, ev.Format), true)
 			add("Import", formatImportStatus(ev.Hardlinked, ev.ComicInfoSynced), true)
 			add("Indexer", ev.Indexer, true)
+			add("Provider", formatProviderLink(ev.Provider, providerLinkURL(ev)), true)
 			if ev.ReleaseTitle != "" {
 				add("Release", ev.ReleaseTitle, false)
 			}
@@ -389,30 +436,63 @@ func buildDiscordFields(ev Event) []discordField {
 		}
 
 	case EventNewIssue:
-		add("Provider", FormatProviderName(ev.Provider), true)
+		providerVal := formatProviderLink(ev.Provider, providerLinkURL(ev))
+		if providerVal == "" {
+			providerVal = FormatProviderName(ev.Provider)
+		}
+		add("Provider", providerVal, true)
 		add("Publisher", ev.Publisher, true)
 		add("Library", ev.Library, true)
 		if len(ev.AddedIssues) > 0 {
+			const maxFieldRunes = 1024
+			const maxItems = 10
 			var lines []string
-			limit := len(ev.AddedIssues)
-			if limit > 10 {
-				limit = 10
-			}
-			for _, iss := range ev.AddedIssues[:limit] {
+			usedRunes := 0
+			total := len(ev.AddedIssues)
+			shown := 0
+			for i, iss := range ev.AddedIssues {
+				if i >= maxItems {
+					break
+				}
 				lbl := FormatIssueLabel(iss.IssueType, iss.Number)
-				line := fmt.Sprintf("• `%s`", lbl)
-				if iss.Title != "" {
-					line += " " + iss.Title
+				issURL := safeExternalURL(iss.ExternalURL)
+				var line string
+				switch {
+				case iss.Title != "" && issURL != "":
+					line = fmt.Sprintf("• `%s` [%s](%s)", lbl, escapeMarkdownLinkLabel(iss.Title), escapeMarkdownLinkURL(issURL))
+				case iss.Title != "":
+					line = fmt.Sprintf("• `%s` %s", lbl, iss.Title)
+				case issURL != "":
+					line = fmt.Sprintf("• [%s](%s)", escapeMarkdownLinkLabel(lbl), escapeMarkdownLinkURL(issURL))
+				default:
+					line = fmt.Sprintf("• `%s`", lbl)
 				}
 				if iss.ReleaseDate != "" {
 					line += fmt.Sprintf(" *(%s)*", iss.ReleaseDate)
 				}
+
+				sep := 0
+				if len(lines) > 0 {
+					sep = 1 // newline
+				}
+				lineRunes := utf8.RuneCountInString(line)
+				remainingAfter := total - (i + 1)
+				reserve := 0
+				if remainingAfter > 0 {
+					moreLine := fmt.Sprintf("• *… +%d more*", remainingAfter)
+					reserve = 1 + utf8.RuneCountInString(moreLine)
+				}
+				if usedRunes+sep+lineRunes+reserve > maxFieldRunes {
+					break
+				}
 				lines = append(lines, line)
+				usedRunes += sep + lineRunes
+				shown = i + 1
 			}
-			if len(ev.AddedIssues) > limit {
-				lines = append(lines, fmt.Sprintf("• *… +%d more*", len(ev.AddedIssues)-limit))
+			if shown < total {
+				lines = append(lines, fmt.Sprintf("• *… +%d more*", total-shown))
 			}
-			add(fmt.Sprintf("Added Issues (%d)", len(ev.AddedIssues)), strings.Join(lines, "\n"), false)
+			add(fmt.Sprintf("Added Issues (%d)", total), strings.Join(lines, "\n"), false)
 		}
 
 	case EventError:
@@ -591,6 +671,9 @@ func buildGotifyPayload(ev Event) map[string]any {
 		if ev.ReleaseTitle != "" {
 			lines = append(lines, fmt.Sprintf("**Release:** `%s`", ev.ReleaseTitle))
 		}
+		if link := formatProviderLink(ev.Provider, providerLinkURL(ev)); link != "" {
+			lines = append(lines, fmt.Sprintf("**Provider:** %s", link))
+		}
 
 	case EventImport:
 		if ev.IssueTitle != "" {
@@ -630,14 +713,31 @@ func buildGotifyPayload(ev Event) map[string]any {
 		} else if ev.FilePath != "" {
 			lines = append(lines, fmt.Sprintf("**Path:** `%s`", ev.FilePath))
 		}
+		if link := formatProviderLink(ev.Provider, providerLinkURL(ev)); link != "" {
+			lines = append(lines, fmt.Sprintf("**Provider:** %s", link))
+		}
 
 	case EventNewIssue:
+		if link := formatProviderLink(ev.Provider, providerLinkURL(ev)); link != "" {
+			lines = append(lines, fmt.Sprintf("**Provider:** %s", link))
+		}
 		if ev.Library != "" {
 			lines = append(lines, fmt.Sprintf("**Library:** %s", ev.Library))
 		}
 		for _, iss := range ev.AddedIssues {
 			lbl := FormatIssueLabel(iss.IssueType, iss.Number)
-			line := fmt.Sprintf("- `%s` %s", lbl, iss.Title)
+			issURL := safeExternalURL(iss.ExternalURL)
+			var line string
+			switch {
+			case iss.Title != "" && issURL != "":
+				line = fmt.Sprintf("- `%s` [%s](%s)", lbl, escapeMarkdownLinkLabel(iss.Title), escapeMarkdownLinkURL(issURL))
+			case iss.Title != "":
+				line = fmt.Sprintf("- `%s` %s", lbl, iss.Title)
+			case issURL != "":
+				line = fmt.Sprintf("- [%s](%s)", escapeMarkdownLinkLabel(lbl), escapeMarkdownLinkURL(issURL))
+			default:
+				line = fmt.Sprintf("- `%s`", lbl)
+			}
 			if iss.ReleaseDate != "" {
 				line += fmt.Sprintf(" (%s)", iss.ReleaseDate)
 			}
@@ -706,6 +806,9 @@ func buildWebhookPayload(ev Event) map[string]any {
 		if ev.SeriesURL != "" {
 			seriesObj["url"] = ev.SeriesURL
 		}
+		if extURL := safeExternalURL(ev.SeriesExternalURL); extURL != "" {
+			seriesObj["external_url"] = extURL
+		}
 		out["series"] = seriesObj
 	}
 
@@ -731,6 +834,9 @@ func buildWebhookPayload(ev Event) map[string]any {
 		}
 		if ev.Authors != "" {
 			issueObj["authors"] = ev.Authors
+		}
+		if extURL := safeExternalURL(ev.IssueExternalURL); extURL != "" {
+			issueObj["external_url"] = extURL
 		}
 		out["issue"] = issueObj
 	}
