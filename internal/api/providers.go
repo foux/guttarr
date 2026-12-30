@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/guttarr/guttarr/internal/metadata"
@@ -22,12 +23,12 @@ type ProviderOutput struct {
 type UpdateProviderInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Enabled            bool   `json:"enabled"`
-		BaseURL            string `json:"base_url,omitempty"`
-		Username           string `json:"username,omitempty"`
-		APIKey             string `json:"api_key,omitempty"`
-		RateLimitRPM       int    `json:"rate_limit_rpm,omitempty"`
-		DefaultLanguageISO string `json:"default_language_iso,omitempty"`
+		Enabled            bool    `json:"enabled"`
+		BaseURL            string  `json:"base_url,omitempty"`
+		Username           *string `json:"username,omitempty"`
+		APIKey             string  `json:"api_key,omitempty"`
+		RateLimitRPM       int     `json:"rate_limit_rpm,omitempty"`
+		DefaultLanguageISO string  `json:"default_language_iso,omitempty"`
 	}
 }
 
@@ -71,14 +72,21 @@ func (s *Server) registerProviderRoutes() {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
-		updated, err := s.metadata.UpdateConfig(ctx, in.ID, metadata.UpdateConfigInput{
+		updateIn := metadata.UpdateConfigInput{
 			Enabled:            in.Body.Enabled,
 			BaseURL:            in.Body.BaseURL,
-			Username:           in.Body.Username,
 			APIKey:             in.Body.APIKey,
 			RateLimitRPM:       in.Body.RateLimitRPM,
 			DefaultLanguageISO: in.Body.DefaultLanguageISO,
-		})
+		}
+		if in.Body.Username != nil {
+			if strings.TrimSpace(*in.Body.Username) == "" {
+				updateIn.ClearUsername = true
+			} else {
+				updateIn.Username = *in.Body.Username
+			}
+		}
+		updated, err := s.metadata.UpdateConfig(ctx, in.ID, updateIn)
 		if errors.Is(err, metadata.ErrProviderNotFound) {
 			return nil, huma.Error404NotFound("provider not found")
 		}

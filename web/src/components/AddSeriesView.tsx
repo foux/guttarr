@@ -61,8 +61,10 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
     api
       .listProviders()
       .then((res) => {
-        setProviders(res.providers ?? []);
-        setProvidersLoaded(true);
+        if (Array.isArray(res?.providers)) {
+          setProviders(res.providers);
+          setProvidersLoaded(true);
+        }
       })
       .catch(() => {});
   }, []);

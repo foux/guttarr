@@ -674,6 +674,7 @@ func (s *Service) executeBulkJob(
 
 	processed := 0
 	skipped := initialSkipped
+	skippedDisabled := 0
 	errs := make([]string, 0)
 
 	skipUpToDate := boolOrDefault(opts.SkipUpToDate, true)
@@ -738,6 +739,8 @@ func (s *Service) executeBulkJob(
 		if itemErr != nil {
 			if errors.Is(itemErr, metadata.ErrProviderDisabled) {
 				skipped++
+				skippedDisabled++
+				s.tracker.AdvanceStats(jobID, idx+1, processed, skipped, len(errs), displayLabel)
 				continue
 			}
 			if errors.Is(itemErr, context.Canceled) || ctx.Err() != nil {
@@ -776,6 +779,9 @@ func (s *Service) executeBulkJob(
 		finalStatus = "failed"
 	}
 	summary := fmt.Sprintf("%d processed, %d skipped", processed, skipped)
+	if skippedDisabled > 0 {
+		summary += fmt.Sprintf(" (%d provider disabled)", skippedDisabled)
+	}
 	if len(errs) > 0 {
 		summary += fmt.Sprintf(", %d error(s)", len(errs))
 	}

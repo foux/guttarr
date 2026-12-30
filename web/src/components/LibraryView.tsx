@@ -721,7 +721,10 @@ export function LibraryView({
                   >
                     <option value="all">All Providers</option>
                     {Array.from(
-                      new Set(series.map((s) => s.primary_metadata_provider).filter(Boolean)),
+                      new Set([
+                        ...series.map((s) => s.primary_metadata_provider).filter(Boolean),
+                        ...(providerFilter !== 'all' ? [providerFilter] : []),
+                      ]),
                     )
                       .sort()
                       .map((pid) => (

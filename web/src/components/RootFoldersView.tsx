@@ -20,6 +20,7 @@ const DEFAULT_NAMING_TEMPLATE = '{Series Title} - T{Issue:00} - {Issue Title}.{E
 export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps) {
   const [folders, setFolders] = useState<RootFolder[]>([]);
   const [providers, setProviders] = useState<MetadataProviderConfig[]>([]);
+  const [providersLoaded, setProvidersLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
@@ -54,18 +55,30 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
     void loadFolders();
     api
       .listProviders()
-      .then((res) => setProviders(res.providers ?? []))
+      .then((res) => {
+        if (Array.isArray(res?.providers)) {
+          setProviders(res.providers);
+          setProvidersLoaded(true);
+        }
+      })
       .catch(() => {});
   }, [loadFolders]);
 
   const enabledProviders = providers.filter((p) => p.enabled);
+
+  useEffect(() => {
+    if (!showModal || editingFolder || !providersLoaded) return;
+    if (!enabledProviders.some((p) => p.id === provider)) {
+      setProvider(enabledProviders[0]?.id ?? '');
+    }
+  }, [showModal, editingFolder, providersLoaded, enabledProviders, provider]);
 
   function openAddModal() {
     setEditingFolder(null);
     setName('');
     setPath('');
     setMediaType('bd');
-    setProvider(enabledProviders[0]?.id ?? 'bedetheque');
+    setProvider(providersLoaded ? (enabledProviders[0]?.id ?? '') : 'bedetheque');
     setTemplate(DEFAULT_NAMING_TEMPLATE);
     setMonitorPolicy('main_only');
     setMonitorSpecials(false);
@@ -106,6 +119,10 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
+    if (!editingFolder && providersLoaded && !enabledProviders.some((p) => p.id === provider)) {
+      setError('Select an enabled metadata provider before creating a Root Folder.');
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -352,28 +369,34 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
                   </label>
                   <select
                     id="rf-provider"
+                    required
                     value={provider}
                     onChange={(e) => setProvider(e.target.value)}
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
                   >
-                    {providers.length === 0 ? (
+                    {!providersLoaded ? (
                       <>
                         <option value="bedetheque">Bedetheque</option>
                         <option value="comicvine">Comic Vine</option>
                       </>
                     ) : (
                       <>
+                        {enabledProviders.length === 0 && !editingFolder && (
+                          <option value="">No enabled providers</option>
+                        )}
                         {enabledProviders.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.display_name}
                           </option>
                         ))}
-                        {provider && !enabledProviders.some((p) => p.id === provider) && (
-                          <option value={provider}>
-                            {(providers.find((p) => p.id === provider)?.display_name ?? provider) +
-                              ' (disabled)'}
-                          </option>
-                        )}
+                        {editingFolder &&
+                          provider &&
+                          !enabledProviders.some((p) => p.id === provider) && (
+                            <option value={provider}>
+                              {(providers.find((p) => p.id === provider)?.display_name ??
+                                provider) + ' (disabled)'}
+                            </option>
+                          )}
                       </>
                     )}
                   </select>

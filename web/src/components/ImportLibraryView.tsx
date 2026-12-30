@@ -115,7 +115,11 @@ export function ImportLibraryView({ onImported }: ImportLibraryViewProps) {
   }
 
   function openMatcher(folder: DiscoveredFolder) {
-    const defaultProv = currentRoot?.default_metadata_provider || 'all';
+    const candidate = currentRoot?.default_metadata_provider || '';
+    const isEnabled =
+      candidate !== '' &&
+      (providers.length === 0 || providers.some((p) => p.id === candidate && p.enabled));
+    const defaultProv = isEnabled ? candidate : 'all';
     setMatchingFolder(folder);
     setSearchQuery(folder.parsed_title);
     setSearchProvider(defaultProv);
