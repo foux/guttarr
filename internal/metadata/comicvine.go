@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/foux/guttarr/internal/redact"
+	"github.com/guttarr/guttarr/internal/redact"
 )
 
 // ComicVineProvider fetches US and international comics metadata via the Comic Vine API.

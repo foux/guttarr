@@ -6,8 +6,8 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/foux/guttarr/internal/indexer"
-	"github.com/foux/guttarr/internal/netutil"
+	"github.com/guttarr/guttarr/internal/indexer"
+	"github.com/guttarr/guttarr/internal/netutil"
 )
 
 type ProwlarrConfigOutput struct {

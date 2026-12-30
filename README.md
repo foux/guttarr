@@ -23,10 +23,10 @@ Multi-architecture images (`linux/amd64`, `linux/arm64`) are published to GitHub
 
 ```bash
 # Latest stable release
-docker pull ghcr.io/foux/guttarr:latest
+docker pull ghcr.io/guttarr/guttarr:latest
 
 # Latest development build from main
-docker pull ghcr.io/foux/guttarr:edge
+docker pull ghcr.io/guttarr/guttarr:edge
 ```
 
 Available tags:
@@ -38,7 +38,7 @@ Available tags:
 ```yaml
 services:
   guttarr:
-    image: ghcr.io/foux/guttarr:latest
+    image: ghcr.io/guttarr/guttarr:latest
     container_name: guttarr
     restart: unless-stopped
     ports:

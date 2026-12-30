@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/foux/guttarr/internal/auth"
+	"github.com/guttarr/guttarr/internal/auth"
 )
 
 type ctxKey string

@@ -20,9 +20,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/foux/guttarr/internal/netutil"
-	"github.com/foux/guttarr/internal/redact"
-	"github.com/foux/guttarr/internal/secretbox"
+	"github.com/guttarr/guttarr/internal/netutil"
+	"github.com/guttarr/guttarr/internal/redact"
+	"github.com/guttarr/guttarr/internal/secretbox"
 	"github.com/google/uuid"
 )
 
@@ -45,7 +45,7 @@ const (
 )
 
 // DefaultDiscordAvatarURL points to Guttarr's official icon hosted in the public repository.
-const DefaultDiscordAvatarURL = "https://raw.githubusercontent.com/foux/guttarr/main/web/public/icon-192.png"
+const DefaultDiscordAvatarURL = "https://raw.githubusercontent.com/guttarr/guttarr/main/web/public/icon-192.png"
 
 const maxCoverDownloadBytes = 5 * 1024 * 1024 // 5 MiB
 
@@ -935,7 +935,7 @@ func (s *Service) fetchCoverAttachment(ctx context.Context, rawURL string) *cove
 	if err != nil {
 		return nil
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Guttarr/1.0; +https://github.com/foux/guttarr)")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Guttarr/1.0; +https://github.com/guttarr/guttarr)")
 	if u, parseErr := url.Parse(rawURL); parseErr == nil && strings.Contains(strings.ToLower(u.Host), "bedetheque") {
 		req.Header.Set("Referer", "https://www.bedetheque.com/")
 	}

@@ -6,9 +6,9 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/foux/guttarr/internal/automation"
-	"github.com/foux/guttarr/internal/downloader"
-	"github.com/foux/guttarr/internal/notify"
+	"github.com/guttarr/guttarr/internal/automation"
+	"github.com/guttarr/guttarr/internal/downloader"
+	"github.com/guttarr/guttarr/internal/notify"
 )
 
 type DownloadClientsOutput struct {

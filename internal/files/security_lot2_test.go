@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/foux/guttarr/internal/database"
-	"github.com/foux/guttarr/internal/files"
+	"github.com/guttarr/guttarr/internal/database"
+	"github.com/guttarr/guttarr/internal/files"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

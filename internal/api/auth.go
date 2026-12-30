@@ -7,8 +7,8 @@ import (
 	"net/url"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/foux/guttarr/internal/auth"
-	"github.com/foux/guttarr/internal/netutil"
+	"github.com/guttarr/guttarr/internal/auth"
+	"github.com/guttarr/guttarr/internal/netutil"
 )
 
 const (

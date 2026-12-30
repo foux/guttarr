@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/foux/guttarr/internal/database"
-	"github.com/foux/guttarr/internal/downloader"
+	"github.com/guttarr/guttarr/internal/database"
+	"github.com/guttarr/guttarr/internal/downloader"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

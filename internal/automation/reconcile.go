@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/foux/guttarr/internal/indexer"
+	"github.com/guttarr/guttarr/internal/indexer"
 )
 
 type downloadingIssueRow struct {

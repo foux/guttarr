@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/foux/guttarr/internal/metadata"
+	"github.com/guttarr/guttarr/internal/metadata"
 )
 
 // MonitoringRule holds the effective monitoring policy for a series or root folder.

@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/foux/guttarr/internal/redact"
+	"github.com/guttarr/guttarr/internal/redact"
 	"golang.org/x/net/html"
 	"golang.org/x/text/runes"
 	"golang.org/x/text/transform"

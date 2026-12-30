@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/foux/guttarr/internal/netutil"
+	"github.com/guttarr/guttarr/internal/netutil"
 )
 
 // Config holds the runtime configuration for Guttarr.

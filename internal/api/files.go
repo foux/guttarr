@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/foux/guttarr/internal/files"
+	"github.com/guttarr/guttarr/internal/files"
 )
 
 type FileSettingsOutput struct {

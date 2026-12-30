@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/foux/guttarr/internal/database"
-	"github.com/foux/guttarr/internal/rootfolder"
+	"github.com/guttarr/guttarr/internal/database"
+	"github.com/guttarr/guttarr/internal/rootfolder"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

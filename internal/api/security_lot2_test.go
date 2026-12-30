@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/foux/guttarr/internal/automation"
-	"github.com/foux/guttarr/internal/database"
+	"github.com/guttarr/guttarr/internal/automation"
+	"github.com/guttarr/guttarr/internal/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

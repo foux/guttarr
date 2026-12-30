@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/foux/guttarr/internal/api"
-	"github.com/foux/guttarr/internal/database"
-	"github.com/foux/guttarr/internal/secretbox"
+	"github.com/guttarr/guttarr/internal/api"
+	"github.com/guttarr/guttarr/internal/database"
+	"github.com/guttarr/guttarr/internal/secretbox"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

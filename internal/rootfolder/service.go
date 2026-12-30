@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/foux/guttarr/internal/files"
+	"github.com/guttarr/guttarr/internal/files"
 	"github.com/google/uuid"
 )
 

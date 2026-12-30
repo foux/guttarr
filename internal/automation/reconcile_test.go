@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/foux/guttarr/internal/automation"
-	"github.com/foux/guttarr/internal/downloader"
+	"github.com/guttarr/guttarr/internal/automation"
+	"github.com/guttarr/guttarr/internal/downloader"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

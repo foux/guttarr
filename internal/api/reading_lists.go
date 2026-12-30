@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/foux/guttarr/internal/files"
+	"github.com/guttarr/guttarr/internal/files"
 	"github.com/go-chi/chi/v5"
 )
 
