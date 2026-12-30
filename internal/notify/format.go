@@ -110,6 +110,12 @@ func providerLinkURL(ev Event) string {
 	return safeExternalURL(ev.SeriesExternalURL)
 }
 
+var mdLinkLabelReplacer = strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`)
+
+func escapeMarkdownLinkLabel(s string) string {
+	return mdLinkLabelReplacer.Replace(s)
+}
+
 func formatProviderLink(provider, rawURL string) string {
 	u := safeExternalURL(rawURL)
 	if u == "" {
@@ -119,7 +125,7 @@ func formatProviderLink(provider, rawURL string) string {
 	if label == "" {
 		label = "Metadata"
 	}
-	return fmt.Sprintf("[%s](%s)", label, u)
+	return fmt.Sprintf("[%s](%s)", escapeMarkdownLinkLabel(label), u)
 }
 
 func combineAuthors(writers, artists string) string {
@@ -431,34 +437,55 @@ func buildDiscordFields(ev Event) []discordField {
 		add("Publisher", ev.Publisher, true)
 		add("Library", ev.Library, true)
 		if len(ev.AddedIssues) > 0 {
+			const maxFieldRunes = 1024
+			const maxItems = 10
 			var lines []string
-			limit := len(ev.AddedIssues)
-			if limit > 10 {
-				limit = 10
-			}
-			for _, iss := range ev.AddedIssues[:limit] {
+			usedRunes := 0
+			total := len(ev.AddedIssues)
+			shown := 0
+			for i, iss := range ev.AddedIssues {
+				if i >= maxItems {
+					break
+				}
 				lbl := FormatIssueLabel(iss.IssueType, iss.Number)
 				issURL := safeExternalURL(iss.ExternalURL)
 				var line string
 				switch {
 				case iss.Title != "" && issURL != "":
-					line = fmt.Sprintf("• `%s` [%s](%s)", lbl, iss.Title, issURL)
+					line = fmt.Sprintf("• `%s` [%s](%s)", lbl, escapeMarkdownLinkLabel(iss.Title), issURL)
 				case iss.Title != "":
 					line = fmt.Sprintf("• `%s` %s", lbl, iss.Title)
 				case issURL != "":
-					line = fmt.Sprintf("• [%s](%s)", lbl, issURL)
+					line = fmt.Sprintf("• [%s](%s)", escapeMarkdownLinkLabel(lbl), issURL)
 				default:
 					line = fmt.Sprintf("• `%s`", lbl)
 				}
 				if iss.ReleaseDate != "" {
 					line += fmt.Sprintf(" *(%s)*", iss.ReleaseDate)
 				}
+
+				sep := 0
+				if len(lines) > 0 {
+					sep = 1 // newline
+				}
+				lineRunes := utf8.RuneCountInString(line)
+				remainingAfter := total - (i + 1)
+				reserve := 0
+				if remainingAfter > 0 {
+					moreLine := fmt.Sprintf("• *… +%d more*", remainingAfter)
+					reserve = 1 + utf8.RuneCountInString(moreLine)
+				}
+				if usedRunes+sep+lineRunes+reserve > maxFieldRunes {
+					break
+				}
 				lines = append(lines, line)
+				usedRunes += sep + lineRunes
+				shown = i + 1
 			}
-			if len(ev.AddedIssues) > limit {
-				lines = append(lines, fmt.Sprintf("• *… +%d more*", len(ev.AddedIssues)-limit))
+			if shown < total {
+				lines = append(lines, fmt.Sprintf("• *… +%d more*", total-shown))
 			}
-			add(fmt.Sprintf("Added Issues (%d)", len(ev.AddedIssues)), strings.Join(lines, "\n"), false)
+			add(fmt.Sprintf("Added Issues (%d)", total), strings.Join(lines, "\n"), false)
 		}
 
 	case EventError:
@@ -696,11 +723,11 @@ func buildGotifyPayload(ev Event) map[string]any {
 			var line string
 			switch {
 			case iss.Title != "" && issURL != "":
-				line = fmt.Sprintf("- `%s` [%s](%s)", lbl, iss.Title, issURL)
+				line = fmt.Sprintf("- `%s` [%s](%s)", lbl, escapeMarkdownLinkLabel(iss.Title), issURL)
 			case iss.Title != "":
 				line = fmt.Sprintf("- `%s` %s", lbl, iss.Title)
 			case issURL != "":
-				line = fmt.Sprintf("- [%s](%s)", lbl, issURL)
+				line = fmt.Sprintf("- [%s](%s)", escapeMarkdownLinkLabel(lbl), issURL)
 			default:
 				line = fmt.Sprintf("- `%s`", lbl)
 			}

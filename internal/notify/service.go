@@ -700,12 +700,22 @@ func (s *Service) enrichEvent(ctx context.Context, ev *Event) {
 		}
 		if ev.SeriesExternalURL == "" {
 			var extURL string
-			if err := s.db.QueryRowContext(ctx, `
-				SELECT external_url
-				FROM series_external_ids
-				WHERE series_id = ? AND external_url != ''
-				ORDER BY CASE WHEN provider = ? THEN 0 ELSE 1 END, provider ASC
-				LIMIT 1`, ev.SeriesID, ev.Provider).Scan(&extURL); err == nil {
+			var qErr error
+			if ev.Provider != "" {
+				qErr = s.db.QueryRowContext(ctx, `
+					SELECT external_url
+					FROM series_external_ids
+					WHERE series_id = ? AND provider = ? AND external_url != ''
+					LIMIT 1`, ev.SeriesID, ev.Provider).Scan(&extURL)
+			} else {
+				qErr = s.db.QueryRowContext(ctx, `
+					SELECT external_url
+					FROM series_external_ids
+					WHERE series_id = ? AND external_url != ''
+					ORDER BY provider ASC
+					LIMIT 1`, ev.SeriesID).Scan(&extURL)
+			}
+			if qErr == nil {
 				ev.SeriesExternalURL = strings.TrimSpace(extURL)
 			}
 		}
@@ -745,12 +755,22 @@ func (s *Service) enrichEvent(ctx context.Context, ev *Event) {
 
 		if ev.IssueExternalURL == "" {
 			var extURL string
-			if err := s.db.QueryRowContext(ctx, `
-				SELECT external_url
-				FROM issue_external_ids
-				WHERE issue_id = ? AND external_url != ''
-				ORDER BY CASE WHEN provider = ? THEN 0 ELSE 1 END, provider ASC
-				LIMIT 1`, ev.IssueID, ev.Provider).Scan(&extURL); err == nil {
+			var qErr error
+			if ev.Provider != "" {
+				qErr = s.db.QueryRowContext(ctx, `
+					SELECT external_url
+					FROM issue_external_ids
+					WHERE issue_id = ? AND provider = ? AND external_url != ''
+					LIMIT 1`, ev.IssueID, ev.Provider).Scan(&extURL)
+			} else {
+				qErr = s.db.QueryRowContext(ctx, `
+					SELECT external_url
+					FROM issue_external_ids
+					WHERE issue_id = ? AND external_url != ''
+					ORDER BY provider ASC
+					LIMIT 1`, ev.IssueID).Scan(&extURL)
+			}
+			if qErr == nil {
 				ev.IssueExternalURL = strings.TrimSpace(extURL)
 			}
 		}

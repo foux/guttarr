@@ -3,12 +3,14 @@ package notify_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -893,5 +895,60 @@ func TestNotificationProviderLinks(t *testing.T) {
 	addedArr := webhookPayload["added_issues"].([]any)
 	require.Len(t, addedArr, 1)
 	assert.Equal(t, "https://www.bedetheque.com/BD-Thorgal-Tome-42-99999.html", addedArr[0].(map[string]any)["external_url"])
+	mu.Unlock()
+
+	// 5. Missing primary-provider issue URL must NOT pick another provider's issue URL; falls back to primary series URL.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-al-2', 'ser-al', '2', 2, 'volume', 'Volume 2', '1991-02-26', 1, 'wanted', ?, ?)`, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issue_external_ids (issue_id, provider, external_id, external_url)
+		VALUES ('iss-al-2', 'bedetheque', '5556', 'https://www.bedetheque.com/BD-Berserk-Tome-2-5556.html')`)
+	require.NoError(t, err)
+
+	require.NoError(t, svc.DispatchEvent(ctx, notify.Event{
+		Type:     notify.EventImport,
+		SeriesID: "ser-al",
+		IssueID:  "iss-al-2",
+	}))
+	mu.Lock()
+	emb = discordPayload["embeds"].([]any)[0].(map[string]any)
+	fields = fieldMap(emb["fields"].([]any))
+	assert.Equal(t, "[AniList](https://anilist.co/manga/30002)", fields["Provider"])
+	issObj = webhookPayload["issue"].(map[string]any)
+	assert.Nil(t, issObj["external_url"])
+	mu.Unlock()
+
+	// 6. Bracket escaping in issue titles + 1024-char Discord field budget without truncating links.
+	manyIssues := make([]notify.AddedIssueSummary, 0, 12)
+	for i := 1; i <= 12; i++ {
+		manyIssues = append(manyIssues, notify.AddedIssueSummary{
+			Number:      strconv.Itoa(i),
+			IssueType:   "volume",
+			Title:       fmt.Sprintf("Album [Édition %d] \\ Special", i),
+			ReleaseDate: "2026-11-01",
+			ExternalURL: fmt.Sprintf("https://www.bedetheque.com/BD-Thorgal-Tome-%d-Very-Long-Slug-For-Budget-Check-%05d.html", i, i),
+		})
+	}
+	require.NoError(t, svc.DispatchEvent(ctx, notify.Event{
+		Type:        notify.EventNewIssue,
+		SeriesID:    "ser-bd",
+		AddedIssues: manyIssues,
+	}))
+	mu.Lock()
+	emb = discordPayload["embeds"].([]any)[0].(map[string]any)
+	fields = fieldMap(emb["fields"].([]any))
+	addedField := fields["Added Issues (12)"]
+	assert.LessOrEqual(t, len([]rune(addedField)), 1024)
+	assert.Contains(t, addedField, `[Album \[Édition 1\] \\ Special](https://www.bedetheque.com/BD-Thorgal-Tome-1-Very-Long-Slug-For-Budget-Check-00001.html)`)
+	assert.Contains(t, addedField, "• *… +")
+	// Every rendered link must end cleanly with a closing parenthesis (no truncated URL).
+	for _, line := range strings.Split(addedField, "\n") {
+		if strings.Contains(line, "](https://") {
+			assert.Contains(t, line, ".html)")
+		}
+	}
+	assert.Contains(t, gotifyPayload["message"], `[Album \[Édition 1\] \\ Special](https://www.bedetheque.com/BD-Thorgal-Tome-1-Very-Long-Slug-For-Budget-Check-00001.html)`)
 	mu.Unlock()
 }
