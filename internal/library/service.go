@@ -649,6 +649,11 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 		)
 	}
 
+	// Reload latest monitoring flags after upstream network I/O to avoid stale rules if the user
+	// changed monitoring settings while the provider request was in flight.
+	if fresh, reloadErr := s.GetSeries(ctx, id); reloadErr == nil {
+		current = fresh
+	}
 	effectiveRule := MonitoringRule{
 		Policy:           current.MonitorPolicy,
 		MonitorSpecials:  current.MonitorSpecials,

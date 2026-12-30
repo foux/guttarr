@@ -217,16 +217,15 @@ func (p *MangaDexProvider) GetSeries(ctx context.Context, cfg ProviderConfig, ex
 		}
 	}
 
-	issues, err := p.fetchVolumesFromCovers(ctx, baseURL, m.ID, prefLang, writers, artists)
+	coverIssues, err := p.fetchVolumesFromCovers(ctx, baseURL, m.ID, prefLang, writers, artists)
 	if err != nil {
 		return nil, err
 	}
-	if len(issues) == 0 {
-		issues, err = p.fetchVolumesFromAggregate(ctx, baseURL, m.ID, writers, artists)
-		if err != nil {
-			return nil, err
-		}
+	aggIssues, err := p.fetchVolumesFromAggregate(ctx, baseURL, m.ID, writers, artists)
+	if err != nil {
+		return nil, err
 	}
+	issues := mergeMangaDexVolumes(coverIssues, aggIssues)
 	sortIssues(issues)
 
 	if coverURL == "" && len(issues) > 0 {
@@ -361,7 +360,7 @@ func (p *MangaDexProvider) fetchVolumesFromAggregate(ctx context.Context, baseUR
 		Volume string `json:"volume"`
 	}
 	if err := json.Unmarshal(payload.Volumes, &volMap); err != nil {
-		return []IssueMetadata{}, nil
+		return nil, fmt.Errorf("decode mangadex aggregate volumes: %w", err)
 	}
 
 	vols := make([]string, 0, len(volMap))
@@ -391,6 +390,23 @@ func (p *MangaDexProvider) fetchVolumesFromAggregate(ctx context.Context, baseUR
 		})
 	}
 	return issues, nil
+}
+
+func mergeMangaDexVolumes(coverIssues, aggIssues []IssueMetadata) []IssueMetadata {
+	byNum := make(map[string]IssueMetadata, len(coverIssues)+len(aggIssues))
+	for _, iss := range coverIssues {
+		byNum[iss.Number] = iss
+	}
+	for _, iss := range aggIssues {
+		if _, exists := byNum[iss.Number]; !exists {
+			byNum[iss.Number] = iss
+		}
+	}
+	merged := make([]IssueMetadata, 0, len(byNum))
+	for _, iss := range byNum {
+		merged = append(merged, iss)
+	}
+	return merged
 }
 
 func (p *MangaDexProvider) httpClient() *http.Client {

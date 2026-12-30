@@ -83,6 +83,15 @@ func TestMangaDexProviderPingSearchAndGetSeries(t *testing.T) {
 					{"id": "c2-ja", "attributes": map[string]any{"volume": "2", "fileName": "v2-ja.jpg", "locale": "ja"}},
 				},
 			})
+		case r.URL.Path == "/manga/a1c7c817-4e59-43b7-9365-09675a149a6f/aggregate":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"volumes": map[string]any{
+					"1": map[string]any{"volume": "1"},
+					"2": map[string]any{"volume": "2"},
+					"3": map[string]any{"volume": "3"},
+				},
+			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -113,7 +122,7 @@ func TestMangaDexProviderPingSearchAndGetSeries(t *testing.T) {
 	assert.Equal(t, "manga", results[0].MediaType)
 	assert.Contains(t, results[0].CoverURL, "main.jpg.256.jpg")
 
-	// 3. GetSeries deduplicates volume covers preferring cfg.DefaultLanguageISO ("fr") then "ja"
+	// 3. GetSeries merges cover volumes (preferring locale "fr" then "ja") with aggregate-only volume 3
 	details, err := p.GetSeries(ctx, cfg, "a1c7c817-4e59-43b7-9365-09675a149a6f")
 	require.NoError(t, err)
 	assert.Equal(t, "One Piece", details.Title)
@@ -122,13 +131,15 @@ func TestMangaDexProviderPingSearchAndGetSeries(t *testing.T) {
 	assert.Equal(t, "Adventure", details.Genres)
 	assert.Equal(t, "Pirates", details.Tags)
 	assert.Equal(t, "Everyone", details.AgeRating)
-	require.Len(t, details.Issues, 2)
+	require.Len(t, details.Issues, 3)
 	assert.Equal(t, "1", details.Issues[0].Number)
 	assert.Empty(t, details.Issues[0].ReleaseDate, "MangaDex must not fabricate bookstore release dates")
 	assert.Contains(t, details.Issues[0].CoverURL, "v1-fr.jpg", "prefers fr cover when default_language_iso=fr")
 	assert.Equal(t, "Eiichiro Oda", details.Issues[0].Writers)
 	assert.Equal(t, "2", details.Issues[1].Number)
 	assert.Contains(t, details.Issues[1].CoverURL, "v2-ja.jpg")
+	assert.Equal(t, "3", details.Issues[2].Number)
+	assert.Empty(t, details.Issues[2].CoverURL, "aggregate-only volume has no cover yet")
 }
 
 func TestMangaDexAggregateFallbackAndErrors(t *testing.T) {
