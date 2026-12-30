@@ -377,6 +377,11 @@ describe('ReleaseSearchModal smart search', () => {
       expect(await screen.findByText('Gaston.T23.FR.CBZ')).toBeInTheDocument();
       expect(document.querySelector('table')).toBeNull();
       expect(screen.getByTestId('peers-badge-r-mob')).toHaveTextContent('12/2');
+
+      // Mobile filters start collapsed to maximize vertical list space and expand on click.
+      expect(screen.queryByLabelText('Filter by indexer')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Filters/i }));
+      expect(screen.getByLabelText('Filter by indexer')).toBeInTheDocument();
     } finally {
       Object.defineProperty(window, 'matchMedia', {
         writable: true,

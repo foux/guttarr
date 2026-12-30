@@ -155,6 +155,7 @@ export function ReleaseSearchModal({
   const [sortDir, setSortDir] = useState<SortDir>('desc');
 
   const [loading, setLoading] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [grabbing, setGrabbing] = useState<string | null>(null);
   const [grabbedKeys, setGrabbedKeys] = useState<Set<string>>(() => new Set());
   const [message, setMessage] = useState<string | null>(null);
@@ -304,14 +305,18 @@ export function ReleaseSearchModal({
     };
   }, [releases]);
 
+  const activeFilterCount = [
+    Boolean(activeQueryChip),
+    Boolean(quickFilter.trim()),
+    Boolean(indexerFilter),
+    Boolean(protocolFilter),
+    Boolean(formatFilter),
+    Boolean(langFilter),
+    hideDeadTorrents,
+  ].filter(Boolean).length;
+
   const hasActiveFilters = Boolean(
-    activeQueryChip ||
-      quickFilter.trim() ||
-      indexerFilter ||
-      protocolFilter ||
-      formatFilter ||
-      langFilter ||
-      hideDeadTorrents ||
+    activeFilterCount > 0 ||
       !includePacks ||
       (issueNumber && !onlyMatching) ||
       sortField !== 'score' ||
@@ -576,11 +581,11 @@ export function ReleaseSearchModal({
       <div
         role="dialog"
         aria-modal="true"
-        className="flex max-h-[90vh] w-full max-w-6xl flex-col space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-4 shadow-2xl sm:p-5"
+        className="flex max-h-[94dvh] w-full max-w-6xl flex-col space-y-2.5 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 p-3.5 shadow-2xl sm:max-h-[90vh] sm:space-y-3 sm:p-5"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-2">
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-semibold text-white">Interactive Release Search</h2>
               {issueNumber && (
@@ -589,7 +594,7 @@ export function ReleaseSearchModal({
                 </span>
               )}
             </div>
-            <p className="mt-0.5 text-xs text-zinc-400">
+            <p className="mt-0.5 hidden text-xs text-zinc-400 sm:block">
               Parallel smart search across Prowlarr and enabled indexers (title normalization, album
               titles &amp; packs).
             </p>
@@ -597,7 +602,7 @@ export function ReleaseSearchModal({
           <button
             type="button"
             onClick={onClose}
-            className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs text-zinc-300 hover:text-white"
+            className="shrink-0 cursor-pointer whitespace-nowrap rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs text-zinc-300 hover:text-white"
           >
             Close ✕
           </button>
@@ -680,142 +685,198 @@ export function ReleaseSearchModal({
 
         {/* Client-side Filter & Sort Toolbar */}
         {releases.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950/80 p-2.5">
-            <input
-              type="search"
-              aria-label="Filter results"
-              value={quickFilter}
-              onChange={(e) => setQuickFilter(e.target.value)}
-              placeholder="Filter results (title, team, tag…)"
-              className="min-w-[140px] flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-amber-500 focus:outline-none"
-            />
-
-            <select
-              aria-label="Filter by indexer"
-              value={indexerFilter}
-              onChange={(e) => setIndexerFilter(e.target.value)}
-              className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none ${
-                indexerFilter
-                  ? 'border-amber-500/50 bg-amber-500/10 text-amber-300'
-                  : 'border-zinc-700 bg-zinc-900 text-zinc-200'
-              }`}
-            >
-              <option value="">All indexers ({releases.length})</option>
-              {filterOptions.indexers.map(([name, count]) => (
-                <option key={name} value={name}>
-                  {name} ({count})
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="Filter by protocol"
-              value={protocolFilter}
-              onChange={(e) => setProtocolFilter(e.target.value)}
-              className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none ${
-                protocolFilter
-                  ? 'border-amber-500/50 bg-amber-500/10 text-amber-300'
-                  : 'border-zinc-700 bg-zinc-900 text-zinc-200'
-              }`}
-            >
-              <option value="">All protocols</option>
-              {filterOptions.protocols.map(([proto, count]) => (
-                <option key={proto} value={proto}>
-                  {proto === 'usenet' ? 'Usenet' : 'Torrent'} ({count})
-                </option>
-              ))}
-            </select>
-
-            {filterOptions.formats.length > 0 && (
-              <select
-                aria-label="Filter by format"
-                value={formatFilter}
-                onChange={(e) => setFormatFilter(e.target.value)}
-                className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none ${
-                  formatFilter
-                    ? 'border-amber-500/50 bg-amber-500/10 text-amber-300'
-                    : 'border-zinc-700 bg-zinc-900 text-zinc-200'
-                }`}
-              >
-                <option value="">All formats</option>
-                {filterOptions.formats.map(([fmt, count]) => (
-                  <option key={fmt} value={fmt}>
-                    {fmt.toUpperCase()} ({count})
-                  </option>
-                ))}
-              </select>
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950/80 p-2 sm:p-2.5">
+            {isMobile && (
+              <div className="flex w-full items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-expanded={mobileFiltersOpen}
+                  onClick={() => setMobileFiltersOpen((prev) => !prev)}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition ${
+                    mobileFiltersOpen || activeFilterCount > 0
+                      ? 'border-amber-500/50 bg-amber-500/10 text-amber-300'
+                      : 'border-zinc-700 bg-zinc-900 text-zinc-200'
+                  }`}
+                >
+                  <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}</span>
+                  <span className="text-[10px]">{mobileFiltersOpen ? '▲' : '▼'}</span>
+                </button>
+                <div className="ml-auto flex min-w-0 items-center gap-1">
+                  <select
+                    aria-label="Sort releases"
+                    value={sortField}
+                    onChange={(e) => handleSortSelect(e.target.value as SortField)}
+                    className="max-w-[150px] cursor-pointer truncate rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 focus:border-amber-500 focus:outline-none"
+                  >
+                    <option value="score">Sort: Best match</option>
+                    <option value="seeders">Sort: Seeders</option>
+                    <option value="age">Sort: Age</option>
+                    <option value="size">Sort: Size</option>
+                    <option value="indexer">Sort: Indexer</option>
+                    <option value="title">Sort: Title</option>
+                  </select>
+                  <button
+                    type="button"
+                    aria-label="Toggle sort direction"
+                    title={
+                      sortDir === 'asc'
+                        ? 'Ascending (click to reverse)'
+                        : 'Descending (click to reverse)'
+                    }
+                    onClick={() => setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                    className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 font-mono text-xs font-bold text-zinc-200 hover:border-amber-500/60 hover:text-amber-300"
+                  >
+                    {sortDir === 'asc' ? '↑' : '↓'}
+                  </button>
+                </div>
+              </div>
             )}
 
-            {filterOptions.langs.length > 0 && (
-              <select
-                aria-label="Filter by language"
-                value={langFilter}
-                onChange={(e) => setLangFilter(e.target.value)}
-                className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none ${
-                  langFilter
-                    ? 'border-amber-500/50 bg-amber-500/10 text-amber-300'
-                    : 'border-zinc-700 bg-zinc-900 text-zinc-200'
-                }`}
-              >
-                <option value="">All langs</option>
-                {filterOptions.langs.map(([lang, count]) => (
-                  <option key={lang} value={lang}>
-                    {lang} ({count})
-                  </option>
-                ))}
-              </select>
-            )}
+            {(!isMobile || mobileFiltersOpen) && (
+              <>
+                <input
+                  type="search"
+                  aria-label="Filter results"
+                  value={quickFilter}
+                  onChange={(e) => setQuickFilter(e.target.value)}
+                  placeholder="Filter results (title, team, tag…)"
+                  className="min-w-[140px] flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-amber-500 focus:outline-none"
+                />
 
-            <button
-              type="button"
-              aria-pressed={hideDeadTorrents}
-              onClick={() => setHideDeadTorrents((prev) => !prev)}
-              title="Hide torrent releases with 0 seeders (keeps Usenet releases)"
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs whitespace-nowrap transition ${
-                hideDeadTorrents
-                  ? 'border-emerald-500/40 bg-emerald-500/15 font-semibold text-emerald-300'
-                  : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-600 hover:text-white'
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${hideDeadTorrents ? 'bg-emerald-400' : 'bg-zinc-500'}`}
-              />
-              <span>Hide 0 seeders</span>
-            </button>
+                <select
+                  aria-label="Filter by indexer"
+                  value={indexerFilter}
+                  onChange={(e) => setIndexerFilter(e.target.value)}
+                  className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none ${
+                    indexerFilter
+                      ? 'border-amber-500/50 bg-amber-500/10 text-amber-300'
+                      : 'border-zinc-700 bg-zinc-900 text-zinc-200'
+                  }`}
+                >
+                  <option value="">All indexers ({releases.length})</option>
+                  {filterOptions.indexers.map(([name, count]) => (
+                    <option key={name} value={name}>
+                      {name} ({count})
+                    </option>
+                  ))}
+                </select>
 
-            <div className="ml-auto flex items-center gap-1">
-              <select
-                aria-label="Sort releases"
-                value={sortField}
-                onChange={(e) => handleSortSelect(e.target.value as SortField)}
-                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-amber-500 focus:outline-none"
-              >
-                <option value="score">Sort: Best match</option>
-                <option value="seeders">Sort: Seeders</option>
-                <option value="age">Sort: Age</option>
-                <option value="size">Sort: Size</option>
-                <option value="indexer">Sort: Indexer</option>
-                <option value="title">Sort: Title</option>
-              </select>
-              <button
-                type="button"
-                aria-label="Toggle sort direction"
-                title={sortDir === 'asc' ? 'Ascending (click to reverse)' : 'Descending (click to reverse)'}
-                onClick={() => setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
-                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 font-mono text-xs font-bold text-zinc-200 hover:border-amber-500/60 hover:text-amber-300"
-              >
-                {sortDir === 'asc' ? '↑' : '↓'}
-              </button>
-            </div>
+                <select
+                  aria-label="Filter by protocol"
+                  value={protocolFilter}
+                  onChange={(e) => setProtocolFilter(e.target.value)}
+                  className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none ${
+                    protocolFilter
+                      ? 'border-amber-500/50 bg-amber-500/10 text-amber-300'
+                      : 'border-zinc-700 bg-zinc-900 text-zinc-200'
+                  }`}
+                >
+                  <option value="">All protocols</option>
+                  {filterOptions.protocols.map(([proto, count]) => (
+                    <option key={proto} value={proto}>
+                      {proto === 'usenet' ? 'Usenet' : 'Torrent'} ({count})
+                    </option>
+                  ))}
+                </select>
 
-            {hasActiveFilters && (
-              <button
-                type="button"
-                onClick={handleResetFilters}
-                className="cursor-pointer rounded-lg border border-dashed border-zinc-700 px-2.5 py-1.5 text-[11px] text-zinc-400 hover:border-zinc-500 hover:text-white"
-              >
-                Reset filters
-              </button>
+                {filterOptions.formats.length > 0 && (
+                  <select
+                    aria-label="Filter by format"
+                    value={formatFilter}
+                    onChange={(e) => setFormatFilter(e.target.value)}
+                    className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none ${
+                      formatFilter
+                        ? 'border-amber-500/50 bg-amber-500/10 text-amber-300'
+                        : 'border-zinc-700 bg-zinc-900 text-zinc-200'
+                    }`}
+                  >
+                    <option value="">All formats</option>
+                    {filterOptions.formats.map(([fmt, count]) => (
+                      <option key={fmt} value={fmt}>
+                        {fmt.toUpperCase()} ({count})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {filterOptions.langs.length > 0 && (
+                  <select
+                    aria-label="Filter by language"
+                    value={langFilter}
+                    onChange={(e) => setLangFilter(e.target.value)}
+                    className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none ${
+                      langFilter
+                        ? 'border-amber-500/50 bg-amber-500/10 text-amber-300'
+                        : 'border-zinc-700 bg-zinc-900 text-zinc-200'
+                    }`}
+                  >
+                    <option value="">All langs</option>
+                    {filterOptions.langs.map(([lang, count]) => (
+                      <option key={lang} value={lang}>
+                        {lang} ({count})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <button
+                  type="button"
+                  aria-pressed={hideDeadTorrents}
+                  onClick={() => setHideDeadTorrents((prev) => !prev)}
+                  title="Hide torrent releases with 0 seeders (keeps Usenet releases)"
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs whitespace-nowrap transition ${
+                    hideDeadTorrents
+                      ? 'border-emerald-500/40 bg-emerald-500/15 font-semibold text-emerald-300'
+                      : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-600 hover:text-white'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${hideDeadTorrents ? 'bg-emerald-400' : 'bg-zinc-500'}`}
+                  />
+                  <span>Hide 0 seeders</span>
+                </button>
+
+                {!isMobile && (
+                  <div className="ml-auto flex items-center gap-1">
+                    <select
+                      aria-label="Sort releases"
+                      value={sortField}
+                      onChange={(e) => handleSortSelect(e.target.value as SortField)}
+                      className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-amber-500 focus:outline-none"
+                    >
+                      <option value="score">Sort: Best match</option>
+                      <option value="seeders">Sort: Seeders</option>
+                      <option value="age">Sort: Age</option>
+                      <option value="size">Sort: Size</option>
+                      <option value="indexer">Sort: Indexer</option>
+                      <option value="title">Sort: Title</option>
+                    </select>
+                    <button
+                      type="button"
+                      aria-label="Toggle sort direction"
+                      title={
+                        sortDir === 'asc'
+                          ? 'Ascending (click to reverse)'
+                          : 'Descending (click to reverse)'
+                      }
+                      onClick={() => setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                      className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 font-mono text-xs font-bold text-zinc-200 hover:border-amber-500/60 hover:text-amber-300"
+                    >
+                      {sortDir === 'asc' ? '↑' : '↓'}
+                    </button>
+                  </div>
+                )}
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className="cursor-pointer rounded-lg border border-dashed border-zinc-700 px-2.5 py-1.5 text-[11px] text-zinc-400 hover:border-zinc-500 hover:text-white"
+                  >
+                    Reset filters
+                  </button>
+                )}
+              </>
             )}
           </div>
         )}
@@ -835,7 +896,11 @@ export function ReleaseSearchModal({
         )}
 
         {/* Scrollable Results Table (Desktop) or Cards (Mobile) */}
-        <div className="flex-1 overflow-auto overscroll-contain rounded-xl border border-zinc-800 bg-zinc-950/40">
+        <div
+          className={`min-h-[160px] flex-1 overscroll-contain rounded-xl border border-zinc-800 bg-zinc-950/40 ${
+            isMobile ? 'overflow-x-hidden overflow-y-auto' : 'overflow-auto'
+          }`}
+        >
           {loading ? (
             <p className="p-6 text-center text-xs text-zinc-500">Querying indexers…</p>
           ) : visibleReleases.length === 0 ? (
@@ -856,7 +921,7 @@ export function ReleaseSearchModal({
                 return (
                   <div
                     key={key}
-                    className={`space-y-2 p-3 transition ${isDead ? 'opacity-80 hover:opacity-100' : ''}`}
+                    className={`min-w-0 space-y-2 p-3 transition ${isDead ? 'opacity-80 hover:opacity-100' : ''}`}
                   >
                     <div className="flex min-w-0 items-start justify-between gap-2">
                       <div className="min-w-0 flex-1 font-mono text-xs text-zinc-200 [overflow-wrap:anywhere]">
@@ -1052,7 +1117,7 @@ export function ReleaseSearchModal({
                 ? ` (${releases.length - visibleReleases.length} hidden by filters)`
                 : ''}
             </span>
-            <div className="flex flex-wrap items-center gap-3 text-[10.5px] text-zinc-500">
+            <div className="hidden flex-wrap items-center gap-3 text-[10.5px] text-zinc-500 sm:flex">
               <span className="inline-flex items-center gap-1">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                 5+ seeders
