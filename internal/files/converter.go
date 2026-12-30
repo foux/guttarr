@@ -491,7 +491,7 @@ func extractPDFImagesFast(ctx context.Context, srcPath, outDir string, pageCount
 		return fmt.Errorf("pdf has non-zero page rotation (%d)", pageRot)
 	}
 
-	listCtx, listCancel := withSubprocessTimeout(ctx)
+	listCtx, listCancel := withSubprocessTimeoutDuration(ctx, pdfSubprocessTimeout(pageCount))
 	listOut, err := exec.CommandContext(listCtx, pdfimagesBin, "-list", "--", srcPath).CombinedOutput()
 	listCtxErr := listCtx.Err()
 	listCancel()

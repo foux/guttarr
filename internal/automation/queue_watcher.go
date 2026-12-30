@@ -70,6 +70,8 @@ type queueWatcher struct {
 	lastSig             string
 	baseSnap            *QueueSnapshot
 	lastSnap            *QueueSnapshot
+	refreshRunning      bool
+	refreshPending      bool
 
 	wakeCh chan struct{}
 

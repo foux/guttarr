@@ -337,16 +337,39 @@ func (s *Service) refreshQueueAfterImport(ctx context.Context) {
 	if s.downloaders == nil || s.watcher == nil {
 		return
 	}
-	if s.watcher.hasBaseContext() {
-		runCtx := s.watcher.context()
-		if runCtx.Err() == nil {
-			go func() {
-				_, _ = s.pollQueue(runCtx, false)
-			}()
+	w := s.watcher
+	if w.hasBaseContext() {
+		runCtx := w.context()
+		if runCtx.Err() != nil {
+			return
 		}
+		w.mu.Lock()
+		if w.refreshRunning {
+			w.refreshPending = true
+			w.mu.Unlock()
+			return
+		}
+		w.refreshRunning = true
+		w.refreshPending = false
+		w.mu.Unlock()
+
+		go func() {
+			for {
+				_, _ = s.pollQueue(runCtx, false)
+				w.mu.Lock()
+				if !w.refreshPending || runCtx.Err() != nil {
+					w.refreshRunning = false
+					w.refreshPending = false
+					w.mu.Unlock()
+					return
+				}
+				w.refreshPending = false
+				w.mu.Unlock()
+			}
+		}()
 		return
 	}
-	if s.watcher.hasSubscribers() && ctx.Err() == nil {
+	if w.hasSubscribers() && ctx.Err() == nil {
 		_, _ = s.pollQueue(ctx, false)
 	}
 }

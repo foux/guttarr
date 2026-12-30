@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   api,
   formatBytes,
@@ -60,6 +60,15 @@ export function ManualImportModal({
   const [applyAllSeriesId, setApplyAllSeriesId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [refreshingCandidates, setRefreshingCandidates] = useState(false);
+  const refreshGenRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [downloadClient, setDownloadClient] = useState<DownloadClientInfo | null>(null);
   const [clientLookupState, setClientLookupState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [clientLookupError, setClientLookupError] = useState<string | null>(null);
@@ -234,6 +243,7 @@ export function ManualImportModal({
   }, [item.client_id, item.local_path, item.save_path, item.title]);
 
   const refreshCandidates = useCallback(async () => {
+    const gen = ++refreshGenRef.current;
     setRefreshingCandidates(true);
     try {
       const insp = await api.inspectDownload({
@@ -241,6 +251,7 @@ export function ManualImportModal({
         title: item.title,
         save_path: item.save_path || item.local_path || '',
       });
+      if (!mountedRef.current || gen !== refreshGenRef.current) return;
       const byPath = new Map(insp.files.map((c) => [c.path, c]));
       setRows((prev) =>
         prev.map((r) => {
@@ -269,7 +280,9 @@ export function ManualImportModal({
     } catch {
       // Non-fatal: keep existing rows intact if refresh fails transiently.
     } finally {
-      setRefreshingCandidates(false);
+      if (mountedRef.current && gen === refreshGenRef.current) {
+        setRefreshingCandidates(false);
+      }
     }
   }, [item.client_id, item.local_path, item.save_path, item.title]);
 
@@ -289,6 +302,13 @@ export function ManualImportModal({
   const isRowAlreadyOnDisk = useCallback(
     (row: DraftRow): boolean => {
       if (!row.seriesId || !row.issueId) return false;
+      if (
+        row.seriesId === row.candidate.series_id &&
+        row.issueId === row.candidate.issue_id &&
+        row.candidate.already_on_disk
+      ) {
+        return true;
+      }
       const issues = issuesBySeries[row.seriesId];
       if (issues) {
         const iss = issues.find((i) => i.id === row.issueId);
@@ -305,7 +325,7 @@ export function ManualImportModal({
   const stats = useMemo(() => {
     const targetCounts: Record<string, number> = {};
     for (const r of rows) {
-      if (r.selected && r.seriesId && r.issueId) {
+      if (r.selected && !r.candidate.importing && r.seriesId && r.issueId) {
         const k = `${r.seriesId}|${r.issueId}`;
         targetCounts[k] = (targetCounts[k] || 0) + 1;
       }
@@ -314,7 +334,7 @@ export function ManualImportModal({
     let replaceCount = 0;
     let blockingIssues = 0;
     for (const r of rows) {
-      if (!r.selected) continue;
+      if (!r.selected || r.candidate.importing) continue;
       if (!r.seriesId || !r.issueId) {
         blockingIssues++;
         continue;
@@ -339,7 +359,7 @@ export function ManualImportModal({
       const issues = await ensureSeriesIssues(seriesId);
       setRows((prev) =>
         prev.map((r, i) => {
-          if (i !== idx || r.seriesId !== seriesId) return r;
+          if (i !== idx || r.seriesId !== seriesId || r.candidate.importing) return r;
           const match = quickMatchIssueInSeries(r.candidate.relative_name, issues);
           if (!match) return r;
           return {
@@ -395,7 +415,9 @@ export function ManualImportModal({
   }
 
   async function handleSubmit() {
-    const selectedRows = rows.filter((r) => r.selected && r.seriesId && r.issueId);
+    const selectedRows = rows.filter(
+      (r) => r.selected && !r.candidate.importing && r.seriesId && r.issueId,
+    );
     if (selectedRows.length === 0) return;
 
     setSubmitting(true);

@@ -1109,6 +1109,14 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 				res.PostImportAction = desc
 			}
 			if postErr != nil {
+				if errors.Is(postErr, ErrImportInProgress) {
+					s.recordPendingPostImport(req.ClientID+"|"+req.DownloadID, pendingPostImportAction{
+						clientID:   req.ClientID,
+						downloadID: req.DownloadID,
+						title:      req.ReleaseTitle,
+						localPath:  localPath,
+					})
+				}
 				slog.Warn("manual import post-import client action failed",
 					"client_id", req.ClientID, "download_id", req.DownloadID, "error", postErr)
 				res.Errors = append(res.Errors, fmt.Sprintf("post-import action failed: %v", postErr))
