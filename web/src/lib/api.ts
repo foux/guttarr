@@ -1125,6 +1125,24 @@ export interface NotificationChannel {
   created_at: string;
 }
 
+const MANGADEX_COVER_RE =
+  /^https:\/\/uploads\.mangadex\.org\/covers\/([0-9a-fA-F-]{36})\/([a-zA-Z0-9._-]+)$/;
+
+/**
+ * Resolves a cover URL for browser <img> rendering.
+ * MangaDex blocks direct browser hotlinking on uploads.mangadex.org, so those URLs
+ * are transparently routed through Guttarr's authenticated cover proxy.
+ */
+export function resolveCoverURL(raw?: string | null): string {
+  const url = (raw ?? '').trim();
+  if (!url) return '';
+  const m = MANGADEX_COVER_RE.exec(url);
+  if (m) {
+    return `/api/v1/metadata/cover/mangadex/${encodeURIComponent(m[1])}/${encodeURIComponent(m[2])}`;
+  }
+  return url;
+}
+
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];

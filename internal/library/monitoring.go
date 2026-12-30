@@ -153,6 +153,24 @@ func shouldMonitorIssue(issueType string, releaseDate string, rule MonitoringRul
 	return true
 }
 
+// shouldMonitorNewIssueOnRefresh evaluates whether a newly discovered issue during RefreshSeries
+// should be monitored. Unlike AddSeries, if a provider (e.g. MangaDex) omits release_date on a
+// brand-new volume discovered after the series was added, policy "future" treats it as a new
+// release so upcoming volumes are tracked automatically.
+func shouldMonitorNewIssueOnRefresh(issueType string, releaseDate string, rule MonitoringRule, cutoff time.Time) bool {
+	if strings.TrimSpace(releaseDate) != "" || rule.Policy != "future" {
+		return shouldMonitorIssue(issueType, releaseDate, rule, cutoff)
+	}
+	switch normalizeIssueType(issueType) {
+	case "special":
+		return rule.MonitorSpecials
+	case "omnibus":
+		return rule.MonitorOmnibuses
+	default:
+		return true
+	}
+}
+
 // isReleaseAfter returns true if releaseDate represents a date strictly after cutoff (UTC calendar date).
 // Supports YYYY-MM-DD, YYYY-MM, MM/YYYY, and YYYY. Empty or unparseable dates return false.
 func isReleaseAfter(releaseDate string, cutoff time.Time) bool {

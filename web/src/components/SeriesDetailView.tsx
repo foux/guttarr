@@ -3,6 +3,7 @@ import { LANGUAGE_ISO_OPTIONS } from '../lib/languages';
 import {
   api,
   formatBytes,
+  resolveCoverURL,
   type BackgroundJob,
   type BookFile,
   type BulkAction,
@@ -828,7 +829,11 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
       <div className="flex flex-col gap-5 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 sm:flex-row">
         <div className="flex h-48 w-32 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-zinc-800 bg-zinc-800 text-center text-xs font-bold text-zinc-300">
           {detail.cover_url ? (
-            <img src={detail.cover_url} alt={detail.title} className="h-full w-full object-cover" />
+            <img
+              src={resolveCoverURL(detail.cover_url)}
+              alt={detail.title}
+              className="h-full w-full object-cover"
+            />
           ) : (
             <span className="p-2">{detail.title}</span>
           )}

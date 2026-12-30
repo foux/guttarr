@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
   api,
+  resolveCoverURL,
   type BackgroundJob,
   type BulkAction,
   type RootFolder,
@@ -944,7 +945,7 @@ export function LibraryView({
                 <div className="relative flex h-44 w-full flex-col justify-between bg-zinc-800/80 p-3">
                   {s.cover_url && (
                     <img
-                      src={s.cover_url}
+                      src={resolveCoverURL(s.cover_url)}
                       alt={s.title}
                       className="absolute inset-0 h-full w-full object-cover opacity-55 transition group-hover:opacity-75"
                     />
@@ -1107,7 +1108,7 @@ export function LibraryView({
                         <div className="flex items-center gap-3">
                           {s.cover_url ? (
                             <img
-                              src={s.cover_url}
+                              src={resolveCoverURL(s.cover_url)}
                               alt=""
                               className="h-10 w-7 shrink-0 rounded object-cover"
                             />

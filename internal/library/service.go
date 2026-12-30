@@ -649,6 +649,11 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 		)
 	}
 
+	// Reload latest monitoring flags after upstream network I/O to avoid stale rules if the user
+	// changed monitoring settings while the provider request was in flight.
+	if fresh, reloadErr := s.GetSeries(ctx, id); reloadErr == nil {
+		current = fresh
+	}
 	effectiveRule := MonitoringRule{
 		Policy:           current.MonitorPolicy,
 		MonitorSpecials:  current.MonitorSpecials,
@@ -706,7 +711,7 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			issueID := uuid.NewString()
-			monIssue := current.Monitored && shouldMonitorIssue(issueType, iss.ReleaseDate, effectiveRule, current.CreatedAt)
+			monIssue := current.Monitored && shouldMonitorNewIssueOnRefresh(issueType, iss.ReleaseDate, effectiveRule, current.CreatedAt)
 			status := "unmonitored"
 			if monIssue {
 				status = "wanted"
