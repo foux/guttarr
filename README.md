@@ -33,7 +33,7 @@
 - **Automation, Wanted & Calendar**: Scheduled RSS sync with pack policies and minimum seeder thresholds, automatic missing-issue search, per-series/library monitoring rules, dedicated **Wanted** tracker, and a monthly/agenda **Release Calendar**.
 - **Hardlink-Safe File Management & Tagging**: Configurable folder/file naming templates, atomic hardlink-safe operations (never mutates seeded files in place), automatic `CBR`/`RAR`/`PDF` → `CBZ` conversion (with parallel PDF rendering), and `ComicInfo.xml` v2 preview and embedding.
 - **Rich Notifications**: **Discord** (with embedded covers and metadata provider links), **Gotify**, and generic **Webhook** alerts for grabs, imports, new issues, and errors.
-- **Security & Authentication**: Local auth (Argon2id + `HttpOnly` sessions), native **OIDC** (PKCE S256, Discovery, admin group mapping, env bootstrap), `X-Api-Key` API access, and AES-256-GCM encryption at rest for stored third-party secrets.
+- **Security & Authentication**: Local auth (Argon2id + `HttpOnly` sessions), native **OIDC** (PKCE S256, Discovery, required group gating, env bootstrap), `X-Api-Key` API access, and AES-256-GCM encryption at rest for stored third-party secrets.
 - **Single Binary & Lightweight Docker Image**: Pure Go backend with embedded responsive React UI and SQLite (WAL mode), published for `linux/amd64` and `linux/arm64`.
 
 ## Metadata Providers
@@ -171,8 +171,8 @@ OIDC can be configured in the UI under **Settings → Auth & OIDC** or bootstrap
 | `GUTTARR_OIDC_CLIENT_ID` | *(empty)* | OIDC client ID. |
 | `GUTTARR_OIDC_CLIENT_SECRET` | *(empty)* | Optional OIDC client secret (confidential clients; PKCE S256 is always enabled). |
 | `GUTTARR_OIDC_DISPLAY_NAME` | `Authentik` | Label shown on the SSO login button. |
-| `GUTTARR_OIDC_ADMIN_GROUP` | *(empty)* | Optional OIDC `groups` claim required for admin access. |
-| `GUTTARR_OIDC_AUTO_REGISTER` | `false` | Set to `true` (`1`/`yes`) to allow first-time OIDC users to sign in without initial local admin setup. |
+| `GUTTARR_OIDC_ADMIN_GROUP` | *(empty)* | Optional OIDC `groups` claim required to sign in. Guttarr uses a single-role admin model (every signed-in user is an administrator); when empty, no group check applies. |
+| `GUTTARR_OIDC_AUTO_REGISTER` | `false` | Set to `true` (`1`/`yes`) to automatically create an administrator account for each new OIDC user on first sign-in (bypassing initial local admin setup). Set `GUTTARR_OIDC_ADMIN_GROUP` to restrict who can sign in and register. |
 
 > **Upgrade note (TLS-terminating reverse proxy):** CSRF protection validates the browser `Origin` header against the expected scheme and host. If Guttarr runs over HTTP behind an HTTPS reverse proxy with both `GUTTARR_PUBLIC_URL` and `GUTTARR_TRUSTED_PROXIES` unset, mutating browser requests (including setup and login) will fail with `403` (`origin mismatch`). Set `GUTTARR_PUBLIC_URL` (and/or `GUTTARR_TRUSTED_PROXIES` for your proxy network) before upgrading.
 
