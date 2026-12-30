@@ -12,8 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/foux/guttarr/internal/files"
-	"github.com/foux/guttarr/internal/metadata"
+	"github.com/guttarr/guttarr/internal/files"
+	"github.com/guttarr/guttarr/internal/metadata"
 	"github.com/google/uuid"
 )
 

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/foux/guttarr/internal/jobs"
+	"github.com/guttarr/guttarr/internal/jobs"
 )
 
 var (

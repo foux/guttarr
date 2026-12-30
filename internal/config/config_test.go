@@ -3,7 +3,7 @@ package config_test
 import (
 	"testing"
 
-	"github.com/foux/guttarr/internal/config"
+	"github.com/guttarr/guttarr/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

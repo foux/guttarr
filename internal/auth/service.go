@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/foux/guttarr/internal/secretbox"
+	"github.com/guttarr/guttarr/internal/secretbox"
 	"github.com/google/uuid"
 )
 

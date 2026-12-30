@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/foux/guttarr/internal/bulk"
+	"github.com/guttarr/guttarr/internal/bulk"
 )
 
 type BulkLibraryStatusOutput struct {

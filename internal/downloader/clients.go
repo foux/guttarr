@@ -18,8 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/foux/guttarr/internal/netutil"
-	"github.com/foux/guttarr/internal/redact"
+	"github.com/guttarr/guttarr/internal/netutil"
+	"github.com/guttarr/guttarr/internal/redact"
 )
 
 const (

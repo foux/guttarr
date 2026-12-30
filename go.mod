@@ -1,4 +1,4 @@
-module github.com/foux/guttarr
+module github.com/guttarr/guttarr
 
 go 1.27.5
 

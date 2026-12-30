@@ -12,7 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/foux/guttarr/internal/files"
+	"github.com/guttarr/guttarr/internal/files"
 	"github.com/google/uuid"
 )
 

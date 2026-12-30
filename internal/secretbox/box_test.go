@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/foux/guttarr/internal/secretbox"
+	"github.com/guttarr/guttarr/internal/secretbox"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

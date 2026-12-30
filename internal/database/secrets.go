@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/foux/guttarr/internal/secretbox"
+	"github.com/guttarr/guttarr/internal/secretbox"
 )
 
 type secretColumnUpdate struct {

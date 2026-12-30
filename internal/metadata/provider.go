@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/foux/guttarr/internal/secretbox"
+	"github.com/guttarr/guttarr/internal/secretbox"
 )
 
 var (
@@ -21,7 +21,7 @@ var (
 	ErrIssueDetailNotFound = errors.New("issue metadata detail not supported by provider")
 )
 
-const userAgent = "Guttarr/0.2 (+https://github.com/foux/guttarr)"
+const userAgent = "Guttarr/0.2 (+https://github.com/guttarr/guttarr)"
 
 // ProviderConfig holds persisted settings for a metadata provider.
 type ProviderConfig struct {

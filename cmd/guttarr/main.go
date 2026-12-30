@@ -11,11 +11,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/foux/guttarr/internal/api"
-	"github.com/foux/guttarr/internal/config"
-	"github.com/foux/guttarr/internal/database"
-	"github.com/foux/guttarr/internal/secretbox"
-	"github.com/foux/guttarr/web"
+	"github.com/guttarr/guttarr/internal/api"
+	"github.com/guttarr/guttarr/internal/config"
+	"github.com/guttarr/guttarr/internal/database"
+	"github.com/guttarr/guttarr/internal/secretbox"
+	"github.com/guttarr/guttarr/web"
 )
 
 // Version is injected at build time via -ldflags.

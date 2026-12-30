@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/foux/guttarr/internal/files"
-	"github.com/foux/guttarr/internal/jobs"
-	"github.com/foux/guttarr/internal/library"
-	"github.com/foux/guttarr/internal/metadata"
+	"github.com/guttarr/guttarr/internal/files"
+	"github.com/guttarr/guttarr/internal/jobs"
+	"github.com/guttarr/guttarr/internal/library"
+	"github.com/guttarr/guttarr/internal/metadata"
 )
 
 const (

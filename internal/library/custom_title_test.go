@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/foux/guttarr/internal/database"
-	"github.com/foux/guttarr/internal/files"
-	"github.com/foux/guttarr/internal/library"
-	"github.com/foux/guttarr/internal/metadata"
-	"github.com/foux/guttarr/internal/rootfolder"
+	"github.com/guttarr/guttarr/internal/database"
+	"github.com/guttarr/guttarr/internal/files"
+	"github.com/guttarr/guttarr/internal/library"
+	"github.com/guttarr/guttarr/internal/metadata"
+	"github.com/guttarr/guttarr/internal/rootfolder"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

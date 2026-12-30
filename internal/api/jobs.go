@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/foux/guttarr/internal/jobs"
+	"github.com/guttarr/guttarr/internal/jobs"
 )
 
 // sseHeartbeatInterval controls how often SSE keep-alive comments are flushed.

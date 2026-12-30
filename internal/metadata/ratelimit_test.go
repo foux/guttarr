@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/foux/guttarr/internal/metadata"
+	"github.com/guttarr/guttarr/internal/metadata"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

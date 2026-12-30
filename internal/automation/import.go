@@ -14,10 +14,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/foux/guttarr/internal/downloader"
-	"github.com/foux/guttarr/internal/files"
-	"github.com/foux/guttarr/internal/indexer"
-	"github.com/foux/guttarr/internal/notify"
+	"github.com/guttarr/guttarr/internal/downloader"
+	"github.com/guttarr/guttarr/internal/files"
+	"github.com/guttarr/guttarr/internal/indexer"
+	"github.com/guttarr/guttarr/internal/notify"
 	"github.com/google/uuid"
 )
 

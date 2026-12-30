@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/foux/guttarr/internal/jobs"
+	"github.com/guttarr/guttarr/internal/jobs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

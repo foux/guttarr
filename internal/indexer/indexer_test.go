@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/foux/guttarr/internal/database"
-	"github.com/foux/guttarr/internal/indexer"
+	"github.com/guttarr/guttarr/internal/database"
+	"github.com/guttarr/guttarr/internal/indexer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

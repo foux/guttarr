@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/foux/guttarr/internal/netutil"
-	"github.com/foux/guttarr/internal/redact"
-	"github.com/foux/guttarr/internal/secretbox"
+	"github.com/guttarr/guttarr/internal/netutil"
+	"github.com/guttarr/guttarr/internal/redact"
+	"github.com/guttarr/guttarr/internal/secretbox"
 	"github.com/google/uuid"
 )
 

@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/foux/guttarr/internal/redact"
+	"github.com/guttarr/guttarr/internal/redact"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

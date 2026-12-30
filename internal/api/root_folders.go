@@ -6,8 +6,8 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/foux/guttarr/internal/filesystem"
-	"github.com/foux/guttarr/internal/rootfolder"
+	"github.com/guttarr/guttarr/internal/filesystem"
+	"github.com/guttarr/guttarr/internal/rootfolder"
 )
 
 type RootFoldersOutput struct {
