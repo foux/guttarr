@@ -251,3 +251,118 @@ func TestProwlarrSyncAndSearchAndTorznab(t *testing.T) {
 	assert.Equal(t, "cbz", rels[0].Parsed.Format)
 	assert.Equal(t, "pdf", rels[1].Parsed.Format)
 }
+
+func TestReleaseMetadataNormalizationAndFlags(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "meta.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	pSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{
+				"guid":         "p-valid",
+				"title":        "Gaston.T23.FR.CBZ",
+				"indexer":      "YGG",
+				"protocol":     "torrent",
+				"downloadUrl":  "https://prowlarr.local/dl/1",
+				"infoUrl":      "https://ygg.local/torrent/101",
+				"size":         94000000,
+				"seeders":      42,
+				"leechers":     5,
+				"grabs":        618,
+				"indexerFlags": []string{"Freeleech", "internal"},
+				"publishDate":  "2026-11-15T14:30:00.500Z",
+			},
+			{
+				"guid":        "p-zero",
+				"title":       "Gaston.T23.FR.CBR",
+				"indexer":     "Sharewood",
+				"protocol":    "torrent",
+				"downloadUrl": "https://prowlarr.local/dl/2",
+				"infoUrl":     "javascript:alert(1)",
+				"size":        80000000,
+				"seeders":     0,
+				"leechers":    1,
+				"publishDate": "0001-01-01T00:00:00Z",
+			},
+		})
+	}))
+	defer pSrv.Close()
+
+	tSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<?xml version="1.0"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <item>
+      <title>Gaston.T23.FR.PDF</title>
+      <guid>t-fl</guid>
+      <comments>https://tracker.local/details/42</comments>
+      <pubDate>Tue, 10 Nov 2026 12:00:00 +0100</pubDate>
+      <enclosure url="https://tracker.local/dl/42.torrent" length="63000000" />
+      <torznab:attr name="seeders" value="7" />
+      <torznab:attr name="peers" value="2" />
+      <torznab:attr name="grabs" value="84" />
+      <torznab:attr name="downloadvolumefactor" value="0" />
+    </item>
+    <item>
+      <title>Gaston.T23.EN.EPUB</title>
+      <guid>t-hl</guid>
+      <pubDate>Tue, 10 Nov 2026 12:00:00 EST</pubDate>
+      <enclosure url="https://tracker.local/dl/43.torrent" length="41000000" />
+      <torznab:attr name="seeders" value="2" />
+      <torznab:attr name="downloadvolumefactor" value="0.5" />
+    </item>
+    <item>
+      <title>Gaston.T23.EN.CBR</title>
+      <guid>t-quarter</guid>
+      <pubDate>not-a-date</pubDate>
+      <enclosure url="https://tracker.local/dl/44.torrent" length="42000000" />
+      <torznab:attr name="seeders" value="4" />
+      <torznab:attr name="downloadvolumefactor" value="0.25" />
+    </item>
+  </channel>
+</rss>`))
+	}))
+	defer tSrv.Close()
+
+	svc := indexer.NewService(db, pSrv.Client())
+	_, err = svc.UpdateProwlarrConfig(ctx, true, pSrv.URL, "secret", "7030,7020")
+	require.NoError(t, err)
+	_, err = svc.CreateIndexer(ctx, "ManualTorznab", "torznab", tSrv.URL, "tk", "7030")
+	require.NoError(t, err)
+
+	rels, err := svc.SearchReleases(ctx, "Gaston 23")
+	require.NoError(t, err)
+	require.Len(t, rels, 5)
+
+	byGUID := make(map[string]indexer.Release, len(rels))
+	for _, r := range rels {
+		byGUID[r.GUID] = r
+	}
+
+	pValid := byGUID["p-valid"]
+	assert.Equal(t, "2026-11-15T14:30:00Z", pValid.PublishDate)
+	assert.Equal(t, "https://ygg.local/torrent/101", pValid.InfoURL)
+	assert.Equal(t, 618, pValid.Grabs)
+	assert.Equal(t, []string{"freeleech", "internal"}, pValid.IndexerFlags)
+
+	pZero := byGUID["p-zero"]
+	assert.Equal(t, "", pZero.PublishDate)
+	assert.Equal(t, "", pZero.InfoURL)
+
+	tFL := byGUID["t-fl"]
+	assert.Equal(t, "2026-11-10T11:00:00Z", tFL.PublishDate)
+	assert.Equal(t, "https://tracker.local/details/42", tFL.InfoURL)
+	assert.Equal(t, 84, tFL.Grabs)
+	assert.Contains(t, tFL.IndexerFlags, "freeleech")
+
+	tHL := byGUID["t-hl"]
+	assert.Equal(t, "2026-11-10T17:00:00Z", tHL.PublishDate)
+	assert.Contains(t, tHL.IndexerFlags, "halfleech")
+
+	tQuarter := byGUID["t-quarter"]
+	assert.Equal(t, "", tQuarter.PublishDate)
+	assert.NotContains(t, tQuarter.IndexerFlags, "halfleech")
+	assert.NotContains(t, tQuarter.IndexerFlags, "freeleech")
+}

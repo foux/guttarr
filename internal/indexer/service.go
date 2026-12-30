@@ -62,6 +62,8 @@ type Release struct {
 	SizeBytes     int64         `json:"size_bytes"`
 	Seeders       int           `json:"seeders"`
 	Peers         int           `json:"peers"`
+	Grabs         int           `json:"grabs,omitempty"`
+	IndexerFlags  []string      `json:"indexer_flags,omitempty"`
 	PublishDate   string        `json:"publish_date"`
 	MatchesTarget bool          `json:"matches_target"`
 	MatchKind     string        `json:"match_kind,omitempty"` // exact | title | pack | ""
@@ -749,17 +751,19 @@ func (s *Service) searchProwlarr(ctx context.Context, cfg *ProwlarrConfig, query
 	}
 
 	var items []struct {
-		GUID        string `json:"guid"`
-		Title       string `json:"title"`
-		Indexer     string `json:"indexer"`
-		Protocol    string `json:"protocol"`
-		DownloadURL string `json:"downloadUrl"`
-		MagnetURL   string `json:"magnetUrl"`
-		InfoURL     string `json:"infoUrl"`
-		Size        int64  `json:"size"`
-		Seeders     int    `json:"seeders"`
-		Leechers    int    `json:"leechers"`
-		PublishDate string `json:"publishDate"`
+		GUID         string   `json:"guid"`
+		Title        string   `json:"title"`
+		Indexer      string   `json:"indexer"`
+		Protocol     string   `json:"protocol"`
+		DownloadURL  string   `json:"downloadUrl"`
+		MagnetURL    string   `json:"magnetUrl"`
+		InfoURL      string   `json:"infoUrl"`
+		Size         int64    `json:"size"`
+		Seeders      int      `json:"seeders"`
+		Leechers     int      `json:"leechers"`
+		Grabs        int      `json:"grabs"`
+		IndexerFlags []string `json:"indexerFlags"`
+		PublishDate  string   `json:"publishDate"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxIndexerBodyBytes)).Decode(&items); err != nil {
 		return nil, err
@@ -775,18 +779,24 @@ func (s *Service) searchProwlarr(ctx context.Context, cfg *ProwlarrConfig, query
 		if strings.EqualFold(it.Protocol, "usenet") {
 			proto = "usenet"
 		}
+		grabs := it.Grabs
+		if grabs < 0 {
+			grabs = 0
+		}
 		out = append(out, Release{
-			GUID:        it.GUID,
-			Title:       it.Title,
-			Indexer:     it.Indexer,
-			Protocol:    proto,
-			DownloadURL: dlURL,
-			InfoURL:     it.InfoURL,
-			SizeBytes:   it.Size,
-			Seeders:     it.Seeders,
-			Peers:       it.Leechers,
-			PublishDate: it.PublishDate,
-			Parsed:      ParseReleaseTitle(it.Title),
+			GUID:         it.GUID,
+			Title:        it.Title,
+			Indexer:      it.Indexer,
+			Protocol:     proto,
+			DownloadURL:  dlURL,
+			InfoURL:      sanitizeInfoURL(it.InfoURL),
+			SizeBytes:    it.Size,
+			Seeders:      it.Seeders,
+			Peers:        it.Leechers,
+			Grabs:        grabs,
+			IndexerFlags: normalizeFlags(it.IndexerFlags),
+			PublishDate:  normalizePublishDate(it.PublishDate),
+			Parsed:       ParseReleaseTitle(it.Title),
 		})
 	}
 	return out, nil
@@ -830,6 +840,7 @@ func (s *Service) searchTorznab(ctx context.Context, name, proto, rawURL, apiKey
 				Title     string `xml:"title"`
 				GUID      string `xml:"guid"`
 				Link      string `xml:"link"`
+				Comments  string `xml:"comments"`
 				PubDate   string `xml:"pubDate"`
 				Size      int64  `xml:"size"`
 				Enclosure struct {
@@ -862,31 +873,147 @@ func (s *Service) searchTorznab(ctx context.Context, name, proto, rawURL, apiKey
 		if size == 0 {
 			size = it.Enclosure.Length
 		}
-		var seeders, peers int
+		var seeders, peers, grabs int
+		var flags []string
 		for _, a := range it.Attrs {
 			switch strings.ToLower(a.Name) {
 			case "seeders":
 				seeders, _ = strconv.Atoi(a.Value)
 			case "peers":
 				peers, _ = strconv.Atoi(a.Value)
+			case "grabs":
+				grabs, _ = strconv.Atoi(a.Value)
+			case "downloadvolumefactor":
+				if f, err := strconv.ParseFloat(strings.TrimSpace(a.Value), 64); err == nil {
+					if f == 0 {
+						flags = append(flags, "freeleech")
+					} else if f == 0.5 {
+						flags = append(flags, "halfleech")
+					}
+				}
 			case "size":
 				if size == 0 {
 					size, _ = strconv.ParseInt(a.Value, 10, 64)
 				}
 			}
 		}
+		if grabs < 0 {
+			grabs = 0
+		}
+		infoURL := sanitizeInfoURL(it.Comments)
+		if infoURL == "" && it.GUID != dlURL {
+			infoURL = sanitizeInfoURL(it.GUID)
+		}
 		out = append(out, Release{
-			GUID:        it.GUID,
-			Title:       it.Title,
-			Indexer:     name,
-			Protocol:    relProto,
-			DownloadURL: dlURL,
-			SizeBytes:   size,
-			Seeders:     seeders,
-			Peers:       peers,
-			PublishDate: it.PubDate,
-			Parsed:      ParseReleaseTitle(it.Title),
+			GUID:         it.GUID,
+			Title:        it.Title,
+			Indexer:      name,
+			Protocol:     relProto,
+			DownloadURL:  dlURL,
+			InfoURL:      infoURL,
+			SizeBytes:    size,
+			Seeders:      seeders,
+			Peers:        peers,
+			Grabs:        grabs,
+			IndexerFlags: normalizeFlags(flags),
+			PublishDate:  normalizePublishDate(it.PubDate),
+			Parsed:       ParseReleaseTitle(it.Title),
 		})
 	}
 	return out, nil
+}
+
+var publishDateLayouts = []string{
+	time.RFC3339Nano,
+	time.RFC3339,
+	time.RFC1123Z,
+	time.RFC822Z,
+	"Mon, 2 Jan 2006 15:04:05 -0700",
+	"2006-01-02T15:04:05",
+	"2006-01-02 15:04:05",
+}
+
+var namedRSSZoneOffsets = map[string]string{
+	"UTC":  "+0000",
+	"GMT":  "+0000",
+	"UT":   "+0000",
+	"WET":  "+0000",
+	"WEST": "+0100",
+	"BST":  "+0100",
+	"CET":  "+0100",
+	"CEST": "+0200",
+	"EET":  "+0200",
+	"EEST": "+0300",
+	"EST":  "-0500",
+	"EDT":  "-0400",
+	"CST":  "-0600",
+	"CDT":  "-0500",
+	"MST":  "-0700",
+	"MDT":  "-0600",
+	"PST":  "-0800",
+	"PDT":  "-0700",
+}
+
+func resolveNamedRSSZone(s string) string {
+	idx := strings.LastIndexByte(s, ' ')
+	if idx < 0 {
+		return s
+	}
+	zone := strings.ToUpper(strings.TrimSpace(s[idx+1:]))
+	if offset, ok := namedRSSZoneOffsets[zone]; ok {
+		return s[:idx+1] + offset
+	}
+	return s
+}
+
+func normalizePublishDate(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = resolveNamedRSSZone(s)
+	for _, layout := range publishDateLayouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			if t.Year() < 1971 {
+				return ""
+			}
+			return t.UTC().Truncate(time.Second).Format(time.RFC3339)
+		}
+	}
+	return ""
+}
+
+func sanitizeInfoURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+	return u.String()
+}
+
+func normalizeFlags(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, f := range raw {
+		norm := strings.ToLower(strings.TrimSpace(f))
+		if norm == "" || seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		out = append(out, norm)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
