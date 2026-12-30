@@ -253,16 +253,16 @@ async function main() {
 
     // 1. Library (Grid View)
     await page.goto(`${baseUrl}/series`, { waitUntil: 'networkidle' });
-    await page.getByText("Les Chroniques d'Aethelgard").waitFor({ state: 'visible' });
+    await page.getByText('Chronicles of Aethelgard').waitFor({ state: 'visible' });
     await capture('library.png');
 
     // 2. Series Detail (BD with Volumes, Specials & Omnibuses)
     await page.goto(`${baseUrl}/series/${DEMO_SERIES_DETAIL.id}`, { waitUntil: 'networkidle' });
-    await page.getByText('La Citadelle des Nuages').waitFor({ state: 'visible' });
+    await page.getByText('The Cloud Citadel').waitFor({ state: 'visible' });
     await capture('series-detail.png', { fullPage: true });
 
-    // 3. Interactive Release Search Modal (on Wanted T04)
-    const issueRow = page.locator('tr', { hasText: "L'Horloge de Brume" });
+    // 3. Interactive Release Search Modal (on Wanted Vol. 4)
+    const issueRow = page.locator('tr', { hasText: 'The Mist Clockwork' });
     await issueRow.getByRole('button', { name: /search/i }).click();
     await page.getByText('Digital-2560px').waitFor({ state: 'visible' });
     await capture('release-search.png');
