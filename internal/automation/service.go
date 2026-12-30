@@ -676,6 +676,7 @@ func (s *Service) runRefreshMetadata(ctx context.Context) (string, error) {
 					IssueType:   iss.IssueType,
 					Title:       iss.Title,
 					ReleaseDate: iss.ReleaseDate,
+					ExternalURL: iss.ExternalURL,
 				})
 			}
 		}

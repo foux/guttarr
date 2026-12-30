@@ -732,3 +732,166 @@ func TestDiscordWebhookURLMaskingAndErrorRedaction(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "SuperSecretDiscordWebhookToken_XYZ")
 }
+
+func TestNotificationProviderLinks(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "notify_links.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	var mu sync.Mutex
+	var discordPayload map[string]any
+	var gotifyPayload map[string]any
+	var webhookPayload map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/discord"):
+			discordPayload = body
+		case strings.HasPrefix(r.URL.Path, "/gotify"):
+			gotifyPayload = body
+		case strings.HasPrefix(r.URL.Path, "/webhook"):
+			webhookPayload = body
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, created_at)
+		VALUES ('rf-bd', 'BDs', '/data/bds', 'bd', 'bedetheque', ?),
+		       ('rf-us', 'Comics', '/data/comics', 'comic', 'comicvine', ?),
+		       ('rf-jp', 'Mangas', '/data/mangas', 'manga', 'anilist', ?)`, now, now, now)
+	require.NoError(t, err)
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, title, sort_title, folder_name, media_type, publisher, primary_metadata_provider, status, monitored, created_at, updated_at)
+		VALUES ('ser-bd', 'rf-bd', 'Thorgal', 'thorgal', 'Thorgal', 'bd', 'Le Lombard', 'bedetheque', 'continuing', 1, ?, ?),
+		       ('ser-cv', 'rf-us', 'Saga', 'saga', 'Saga', 'comic', 'Image Comics', 'comicvine', 'continuing', 1, ?, ?),
+		       ('ser-al', 'rf-jp', 'Berserk', 'berserk', 'Berserk', 'manga', 'Glénat', 'anilist', 'continuing', 1, ?, ?)`,
+		now, now, now, now, now, now)
+	require.NoError(t, err)
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series_external_ids (series_id, provider, external_id, external_url)
+		VALUES ('ser-bd', 'bedetheque', '12', 'https://www.bedetheque.com/serie-12-BD-Thorgal.html'),
+		       ('ser-cv', 'comicvine', '49154', 'https://comicvine.gamespot.com/saga/4050-49154/'),
+		       ('ser-al', 'bedetheque', '999', 'https://www.bedetheque.com/serie-999-BD-Berserk.html'),
+		       ('ser-al', 'anilist', '30002', 'https://anilist.co/manga/30002')`)
+	require.NoError(t, err)
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-bd-1', 'ser-bd', '1', 1, 'volume', 'La Magicienne trahie', '1980-01-01', 1, 'downloaded', ?, ?),
+		       ('iss-cv-1', 'ser-cv', '1', 1, 'issue', 'Chapter One', '2012-03-14', 1, 'downloaded', ?, ?),
+		       ('iss-al-1', 'ser-al', '1', 1, 'volume', 'The Black Swordsman', '1990-11-26', 1, 'wanted', ?, ?)`,
+		now, now, now, now, now, now)
+	require.NoError(t, err)
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issue_external_ids (issue_id, provider, external_id, external_url)
+		VALUES ('iss-bd-1', 'bedetheque', '1001', 'https://www.bedetheque.com/BD-Thorgal-Tome-1-La-Magicienne-trahie-1001.html'),
+		       ('iss-al-1', 'bedetheque', '5555', 'https://www.bedetheque.com/BD-Berserk-Tome-1-5555.html'),
+		       ('iss-al-1', 'anilist', '30002-1', 'https://anilist.co/manga/30002/vol-1')`)
+	require.NoError(t, err)
+
+	svc := notify.NewService(db, srv.Client())
+	_, err = svc.CreateChannel(ctx, notify.Channel{
+		Name: "Discord", Provider: "discord", URL: srv.URL + "/discord", CoverStyle: "none",
+		OnImport: true, OnGrab: true, OnNewIssue: true, Enabled: true,
+	})
+	require.NoError(t, err)
+	_, err = svc.CreateChannel(ctx, notify.Channel{
+		Name: "Gotify", Provider: "gotify", URL: srv.URL + "/gotify",
+		OnImport: true, OnGrab: true, OnNewIssue: true, Enabled: true,
+	})
+	require.NoError(t, err)
+	_, err = svc.CreateChannel(ctx, notify.Channel{
+		Name: "Webhook", Provider: "webhook", URL: srv.URL + "/webhook",
+		OnImport: true, OnGrab: true, OnNewIssue: true, Enabled: true,
+	})
+	require.NoError(t, err)
+
+	// 1. Bedetheque single-issue import: prefers issue-level URL over series-level URL.
+	require.NoError(t, svc.DispatchEvent(ctx, notify.Event{
+		Type:     notify.EventImport,
+		SeriesID: "ser-bd",
+		IssueID:  "iss-bd-1",
+	}))
+	mu.Lock()
+	emb := discordPayload["embeds"].([]any)[0].(map[string]any)
+	fields := fieldMap(emb["fields"].([]any))
+	assert.Equal(t, "[Bedetheque](https://www.bedetheque.com/BD-Thorgal-Tome-1-La-Magicienne-trahie-1001.html)", fields["Provider"])
+	assert.Contains(t, gotifyPayload["message"], "[Bedetheque](https://www.bedetheque.com/BD-Thorgal-Tome-1-La-Magicienne-trahie-1001.html)")
+	serObj := webhookPayload["series"].(map[string]any)
+	issObj := webhookPayload["issue"].(map[string]any)
+	assert.Equal(t, "https://www.bedetheque.com/serie-12-BD-Thorgal.html", serObj["external_url"])
+	assert.Equal(t, "https://www.bedetheque.com/BD-Thorgal-Tome-1-La-Magicienne-trahie-1001.html", issObj["external_url"])
+	mu.Unlock()
+
+	// 2. Comic Vine issue without issue_external_ids: falls back to series-level URL.
+	require.NoError(t, svc.DispatchEvent(ctx, notify.Event{
+		Type:     notify.EventImport,
+		SeriesID: "ser-cv",
+		IssueID:  "iss-cv-1",
+	}))
+	mu.Lock()
+	emb = discordPayload["embeds"].([]any)[0].(map[string]any)
+	fields = fieldMap(emb["fields"].([]any))
+	assert.Equal(t, "[Comic Vine](https://comicvine.gamespot.com/saga/4050-49154/)", fields["Provider"])
+	assert.Contains(t, gotifyPayload["message"], "[Comic Vine](https://comicvine.gamespot.com/saga/4050-49154/)")
+	serObj = webhookPayload["series"].(map[string]any)
+	issObj = webhookPayload["issue"].(map[string]any)
+	assert.Equal(t, "https://comicvine.gamespot.com/saga/4050-49154/", serObj["external_url"])
+	assert.Nil(t, issObj["external_url"])
+	mu.Unlock()
+
+	// 3. Future/other provider (AniList) on Grab: selects primary_metadata_provider over other rows.
+	require.NoError(t, svc.DispatchEvent(ctx, notify.Event{
+		Type:           notify.EventGrab,
+		SeriesID:       "ser-al",
+		IssueID:        "iss-al-1",
+		DownloadClient: "qBittorrent",
+	}))
+	mu.Lock()
+	emb = discordPayload["embeds"].([]any)[0].(map[string]any)
+	fields = fieldMap(emb["fields"].([]any))
+	assert.Equal(t, "[AniList](https://anilist.co/manga/30002/vol-1)", fields["Provider"])
+	assert.Contains(t, gotifyPayload["message"], "[AniList](https://anilist.co/manga/30002/vol-1)")
+	serObj = webhookPayload["series"].(map[string]any)
+	issObj = webhookPayload["issue"].(map[string]any)
+	assert.Equal(t, "https://anilist.co/manga/30002", serObj["external_url"])
+	assert.Equal(t, "https://anilist.co/manga/30002/vol-1", issObj["external_url"])
+	mu.Unlock()
+
+	// 4. EventNewIssue: clickable Provider field + clickable per-issue links + Webhook added_issues external_url.
+	require.NoError(t, svc.DispatchEvent(ctx, notify.Event{
+		Type:     notify.EventNewIssue,
+		SeriesID: "ser-bd",
+		AddedIssues: []notify.AddedIssueSummary{
+			{
+				Number:      "42",
+				IssueType:   "volume",
+				Title:       "Ozurr le Varègue",
+				ReleaseDate: "2026-11-01",
+				ExternalURL: "https://www.bedetheque.com/BD-Thorgal-Tome-42-99999.html",
+			},
+		},
+	}))
+	mu.Lock()
+	emb = discordPayload["embeds"].([]any)[0].(map[string]any)
+	fields = fieldMap(emb["fields"].([]any))
+	assert.Equal(t, "[Bedetheque](https://www.bedetheque.com/serie-12-BD-Thorgal.html)", fields["Provider"])
+	assert.Contains(t, fields["Added Issues (1)"], "[Ozurr le Varègue](https://www.bedetheque.com/BD-Thorgal-Tome-42-99999.html)")
+	assert.Contains(t, gotifyPayload["message"], "[Bedetheque](https://www.bedetheque.com/serie-12-BD-Thorgal.html)")
+	assert.Contains(t, gotifyPayload["message"], "[Ozurr le Varègue](https://www.bedetheque.com/BD-Thorgal-Tome-42-99999.html)")
+	addedArr := webhookPayload["added_issues"].([]any)
+	require.Len(t, addedArr, 1)
+	assert.Equal(t, "https://www.bedetheque.com/BD-Thorgal-Tome-42-99999.html", addedArr[0].(map[string]any)["external_url"])
+	mu.Unlock()
+}

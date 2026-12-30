@@ -77,6 +77,7 @@ type AddedIssueSummary struct {
 	IssueType   string `json:"issue_type,omitempty"`
 	Title       string `json:"title,omitempty"`
 	ReleaseDate string `json:"release_date,omitempty"`
+	ExternalURL string `json:"external_url,omitempty"`
 }
 
 // Event carries rich metadata for a notification across Discord, Gotify, and Generic Webhooks.
@@ -92,19 +93,21 @@ type Event struct {
 	IssueIDs []string `json:"issue_ids,omitempty"`
 
 	// Series & issue metadata
-	SeriesTitle  string `json:"series_title,omitempty"`
-	SeriesFolder string `json:"series_folder,omitempty"`
-	SeriesURL    string `json:"series_url,omitempty"`
-	Publisher    string `json:"publisher,omitempty"`
-	Provider     string `json:"provider,omitempty"`
-	Library      string `json:"library,omitempty"`
-	CoverURL     string `json:"cover_url,omitempty"`
-	IssueNumber  string `json:"issue_number,omitempty"`
-	IssueType    string `json:"issue_type,omitempty"`
-	IssueLabel   string `json:"issue_label,omitempty"`
-	IssueTitle   string `json:"issue_title,omitempty"`
-	ReleaseDate  string `json:"release_date,omitempty"`
-	Authors      string `json:"authors,omitempty"`
+	SeriesTitle       string `json:"series_title,omitempty"`
+	SeriesFolder      string `json:"series_folder,omitempty"`
+	SeriesURL         string `json:"series_url,omitempty"`
+	SeriesExternalURL string `json:"series_external_url,omitempty"`
+	Publisher         string `json:"publisher,omitempty"`
+	Provider          string `json:"provider,omitempty"`
+	Library           string `json:"library,omitempty"`
+	CoverURL          string `json:"cover_url,omitempty"`
+	IssueNumber       string `json:"issue_number,omitempty"`
+	IssueType         string `json:"issue_type,omitempty"`
+	IssueLabel        string `json:"issue_label,omitempty"`
+	IssueTitle        string `json:"issue_title,omitempty"`
+	IssueExternalURL  string `json:"issue_external_url,omitempty"`
+	ReleaseDate       string `json:"release_date,omitempty"`
+	Authors           string `json:"authors,omitempty"`
 
 	// Release / grab metadata
 	ReleaseTitle   string `json:"release_title,omitempty"`
@@ -695,6 +698,17 @@ func (s *Service) enrichEvent(ctx context.Context, ev *Event) {
 		if ev.SeriesURL == "" && s.publicURL != "" {
 			ev.SeriesURL = s.publicURL + "/series/" + ev.SeriesID
 		}
+		if ev.SeriesExternalURL == "" {
+			var extURL string
+			if err := s.db.QueryRowContext(ctx, `
+				SELECT external_url
+				FROM series_external_ids
+				WHERE series_id = ? AND external_url != ''
+				ORDER BY CASE WHEN provider = ? THEN 0 ELSE 1 END, provider ASC
+				LIMIT 1`, ev.SeriesID, ev.Provider).Scan(&extURL); err == nil {
+				ev.SeriesExternalURL = strings.TrimSpace(extURL)
+			}
+		}
 	}
 
 	// 2. Enrich single Issue + its BookFile.
@@ -726,6 +740,18 @@ func (s *Service) enrichEvent(ctx context.Context, ev *Event) {
 			// Prefer the issue-specific cover over the series cover.
 			if coverURL != "" {
 				ev.CoverURL = coverURL
+			}
+		}
+
+		if ev.IssueExternalURL == "" {
+			var extURL string
+			if err := s.db.QueryRowContext(ctx, `
+				SELECT external_url
+				FROM issue_external_ids
+				WHERE issue_id = ? AND external_url != ''
+				ORDER BY CASE WHEN provider = ? THEN 0 ELSE 1 END, provider ASC
+				LIMIT 1`, ev.IssueID, ev.Provider).Scan(&extURL); err == nil {
+				ev.IssueExternalURL = strings.TrimSpace(extURL)
 			}
 		}
 
