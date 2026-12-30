@@ -19,6 +19,7 @@ import (
 	"github.com/guttarr/guttarr/internal/indexer"
 	"github.com/guttarr/guttarr/internal/jobs"
 	"github.com/guttarr/guttarr/internal/library"
+	"github.com/guttarr/guttarr/internal/metadata"
 	"github.com/guttarr/guttarr/internal/notify"
 	"github.com/guttarr/guttarr/internal/redact"
 	"github.com/google/uuid"
@@ -638,6 +639,7 @@ func (s *Service) runRefreshMetadata(ctx context.Context) (string, error) {
 
 	refreshed := 0
 	newIssues := 0
+	skippedDisabled := 0
 	for _, r := range list {
 		existingIDs := make(map[string]bool)
 		snapshotOK := false
@@ -658,6 +660,11 @@ func (s *Service) runRefreshMetadata(ctx context.Context) (string, error) {
 
 		detail, err := s.library.RefreshSeries(ctx, r.id)
 		if err != nil {
+			if errors.Is(err, metadata.ErrProviderDisabled) {
+				slog.Info("skipping series refresh because metadata provider is disabled", "series", r.title)
+				skippedDisabled++
+				continue
+			}
 			slog.Warn("refresh series failed", "series", r.title, "error", err)
 			continue
 		}
@@ -694,6 +701,9 @@ func (s *Service) runRefreshMetadata(ctx context.Context) (string, error) {
 		}
 	}
 
+	if skippedDisabled > 0 {
+		return fmt.Sprintf("%d series refreshed, %d new issues, %d skipped (provider disabled)", refreshed, newIssues, skippedDisabled), nil
+	}
 	return fmt.Sprintf("%d series refreshed, %d new issues", refreshed, newIssues), nil
 }
 

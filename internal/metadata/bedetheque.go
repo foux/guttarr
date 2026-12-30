@@ -56,6 +56,7 @@ func NewBedethequeProvider(client *http.Client) *BedethequeProvider {
 
 func (p *BedethequeProvider) ID() string          { return "bedetheque" }
 func (p *BedethequeProvider) DisplayName() string { return "Bedetheque" }
+func (p *BedethequeProvider) AuthType() string    { return AuthTypeNone }
 
 const maxMetadataBodyBytes = 15 << 20 // 15 MiB max HTML/JSON response
 

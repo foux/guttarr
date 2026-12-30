@@ -736,6 +736,10 @@ func (s *Service) executeBulkJob(
 		}
 
 		if itemErr != nil {
+			if errors.Is(itemErr, metadata.ErrProviderDisabled) {
+				skipped++
+				continue
+			}
 			if errors.Is(itemErr, context.Canceled) || ctx.Err() != nil {
 				finish(
 					"cancelled",

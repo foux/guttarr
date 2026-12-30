@@ -27,6 +27,7 @@ func NewComicVineProvider(client *http.Client) *ComicVineProvider {
 
 func (p *ComicVineProvider) ID() string          { return "comicvine" }
 func (p *ComicVineProvider) DisplayName() string { return "Comic Vine" }
+func (p *ComicVineProvider) AuthType() string    { return AuthTypeAPIKey }
 
 func (p *ComicVineProvider) TestConnection(ctx context.Context, cfg ProviderConfig) (*TestResult, error) {
 	if strings.TrimSpace(cfg.APIKey) == "" {

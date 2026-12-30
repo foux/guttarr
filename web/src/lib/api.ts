@@ -82,12 +82,17 @@ export interface FilesystemBrowseResult {
   directories: DirectoryEntry[];
 }
 
+export type ProviderAuthType = 'none' | 'api_key' | 'basic';
+
 export interface MetadataProviderConfig {
   id: string;
   display_name: string;
   enabled: boolean;
   base_url: string;
+  username?: string;
   has_api_key: boolean;
+  auth_type?: ProviderAuthType;
+  requires_auth?: boolean;
   rate_limit_rpm: number;
   default_language_iso?: string;
   updated_at: string;
@@ -606,6 +611,7 @@ export const api = {
     payload: {
       enabled: boolean;
       base_url?: string;
+      username?: string;
       api_key?: string;
       rate_limit_rpm?: number;
       default_language_iso?: string;

@@ -121,7 +121,7 @@ func (s *Server) registerLibraryRoutes() {
 			MonitorSpecials:  in.Body.MonitorSpecials,
 			MonitorOmnibuses: in.Body.MonitorOmnibuses,
 		})
-		if errors.Is(err, library.ErrValidation) {
+		if errors.Is(err, library.ErrValidation) || errors.Is(err, metadata.ErrProviderDisabled) {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if errors.Is(err, library.ErrConflict) {
@@ -182,7 +182,7 @@ func (s *Server) registerLibraryRoutes() {
 		if errors.Is(err, library.ErrNotFound) {
 			return nil, huma.Error404NotFound("series not found")
 		}
-		if errors.Is(err, library.ErrValidation) {
+		if errors.Is(err, library.ErrValidation) || errors.Is(err, metadata.ErrProviderDisabled) {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if err != nil {
@@ -208,7 +208,7 @@ func (s *Server) registerLibraryRoutes() {
 		if errors.Is(err, library.ErrNotFound) {
 			return nil, huma.Error404NotFound("series not found")
 		}
-		if errors.Is(err, library.ErrValidation) {
+		if errors.Is(err, library.ErrValidation) || errors.Is(err, metadata.ErrProviderDisabled) {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if err != nil {
@@ -232,6 +232,9 @@ func (s *Server) registerLibraryRoutes() {
 		detail, err := s.library.RefreshSeries(ctx, in.ID)
 		if errors.Is(err, library.ErrNotFound) {
 			return nil, huma.Error404NotFound("series not found")
+		}
+		if errors.Is(err, metadata.ErrProviderDisabled) {
+			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if err != nil {
 			return nil, huma.Error502BadGateway(err.Error())
@@ -338,7 +341,7 @@ func (s *Server) registerLibraryRoutes() {
 		if errors.Is(err, library.ErrNotFound) {
 			return nil, huma.Error404NotFound("issue not found")
 		}
-		if errors.Is(err, library.ErrValidation) || errors.Is(err, metadata.ErrIssueDetailNotFound) {
+		if errors.Is(err, library.ErrValidation) || errors.Is(err, metadata.ErrIssueDetailNotFound) || errors.Is(err, metadata.ErrProviderDisabled) {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if err != nil {
@@ -395,7 +398,7 @@ func (s *Server) registerLibraryRoutes() {
 		if errors.Is(err, library.ErrNotFound) {
 			return nil, huma.Error404NotFound("issue not found")
 		}
-		if errors.Is(err, library.ErrValidation) {
+		if errors.Is(err, library.ErrValidation) || errors.Is(err, metadata.ErrProviderDisabled) {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if err != nil {

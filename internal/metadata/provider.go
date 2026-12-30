@@ -21,7 +21,13 @@ var (
 	ErrIssueDetailNotFound = errors.New("issue metadata detail not supported by provider")
 )
 
-const userAgent = "Guttarr/0.2 (+https://github.com/guttarr/guttarr)"
+const (
+	userAgent = "Guttarr/0.2 (+https://github.com/guttarr/guttarr)"
+
+	AuthTypeNone   = "none"
+	AuthTypeAPIKey = "api_key"
+	AuthTypeBasic  = "basic"
+)
 
 // ProviderConfig holds persisted settings for a metadata provider.
 type ProviderConfig struct {
@@ -29,11 +35,25 @@ type ProviderConfig struct {
 	DisplayName        string    `json:"display_name"`
 	Enabled            bool      `json:"enabled"`
 	BaseURL            string    `json:"base_url"`
+	Username           string    `json:"username,omitempty"`
 	APIKey             string    `json:"api_key,omitempty"`
 	HasAPIKey          bool      `json:"has_api_key"`
+	AuthType           string    `json:"auth_type"`
+	RequiresAuth       bool      `json:"requires_auth"`
 	RateLimitRPM       int       `json:"rate_limit_rpm"`
 	DefaultLanguageISO string    `json:"default_language_iso"`
 	UpdatedAt          time.Time `json:"updated_at"`
+}
+
+// UpdateConfigInput carries mutable configuration fields for a metadata provider.
+type UpdateConfigInput struct {
+	Enabled            bool
+	BaseURL            string
+	Username           string
+	ClearUsername      bool
+	APIKey             string
+	RateLimitRPM       int
+	DefaultLanguageISO string
 }
 
 // SeriesSearchResult represents a single search match returned by a provider.
@@ -120,6 +140,12 @@ type Provider interface {
 	TestConnection(ctx context.Context, cfg ProviderConfig) (*TestResult, error)
 }
 
+// AuthDescriptor is an optional interface implemented by providers to declare
+// what credentials they require (AuthTypeNone, AuthTypeAPIKey, or AuthTypeBasic).
+type AuthDescriptor interface {
+	AuthType() string
+}
+
 // IssueDetailProvider is an optional interface implemented by providers that expose
 // richer per-issue metadata on a dedicated endpoint (e.g., Comic Vine /issue/4000-<id>/).
 type IssueDetailProvider interface {
@@ -185,10 +211,21 @@ func (m *Manager) Register(p Provider) {
 	m.providers[p.ID()] = p
 }
 
+func (m *Manager) providerAuthType(id string) string {
+	if p, ok := m.providers[id]; ok {
+		if ad, ok := p.(AuthDescriptor); ok {
+			if t := strings.TrimSpace(ad.AuthType()); t != "" {
+				return t
+			}
+		}
+	}
+	return AuthTypeNone
+}
+
 // ListConfigs returns all persisted provider configurations with secrets stripped.
 func (m *Manager) ListConfigs(ctx context.Context) ([]ProviderConfig, error) {
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT id, display_name, enabled, base_url, api_key, rate_limit_rpm, default_language_iso, updated_at
+		SELECT id, display_name, enabled, base_url, username, api_key, rate_limit_rpm, default_language_iso, updated_at
 		FROM metadata_providers
 		ORDER BY id ASC`)
 	if err != nil {
@@ -200,12 +237,14 @@ func (m *Manager) ListConfigs(ctx context.Context) ([]ProviderConfig, error) {
 	for rows.Next() {
 		var cfg ProviderConfig
 		var enabled int
-		if err := rows.Scan(&cfg.ID, &cfg.DisplayName, &enabled, &cfg.BaseURL, &cfg.APIKey, &cfg.RateLimitRPM, &cfg.DefaultLanguageISO, &cfg.UpdatedAt); err != nil {
+		if err := rows.Scan(&cfg.ID, &cfg.DisplayName, &enabled, &cfg.BaseURL, &cfg.Username, &cfg.APIKey, &cfg.RateLimitRPM, &cfg.DefaultLanguageISO, &cfg.UpdatedAt); err != nil {
 			return nil, err
 		}
 		cfg.Enabled = enabled == 1
 		cfg.HasAPIKey = cfg.APIKey != ""
 		cfg.APIKey = ""
+		cfg.AuthType = m.providerAuthType(cfg.ID)
+		cfg.RequiresAuth = cfg.AuthType != AuthTypeNone
 		configs = append(configs, cfg)
 	}
 	return configs, rows.Err()
@@ -216,9 +255,9 @@ func (m *Manager) GetConfig(ctx context.Context, id string) (*ProviderConfig, er
 	var cfg ProviderConfig
 	var enabled int
 	err := m.db.QueryRowContext(ctx, `
-		SELECT id, display_name, enabled, base_url, api_key, rate_limit_rpm, default_language_iso, updated_at
+		SELECT id, display_name, enabled, base_url, username, api_key, rate_limit_rpm, default_language_iso, updated_at
 		FROM metadata_providers WHERE id = ?`, id,
-	).Scan(&cfg.ID, &cfg.DisplayName, &enabled, &cfg.BaseURL, &cfg.APIKey, &cfg.RateLimitRPM, &cfg.DefaultLanguageISO, &cfg.UpdatedAt)
+	).Scan(&cfg.ID, &cfg.DisplayName, &enabled, &cfg.BaseURL, &cfg.Username, &cfg.APIKey, &cfg.RateLimitRPM, &cfg.DefaultLanguageISO, &cfg.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrProviderNotFound
 	}
@@ -234,37 +273,43 @@ func (m *Manager) GetConfig(ctx context.Context, id string) (*ProviderConfig, er
 		cfg.APIKey = dec
 	}
 	cfg.HasAPIKey = cfg.APIKey != ""
+	cfg.AuthType = m.providerAuthType(cfg.ID)
+	cfg.RequiresAuth = cfg.AuthType != AuthTypeNone
 	return &cfg, nil
 }
 
-// UpdateConfig updates settings for a provider, preserving the existing API key if blank.
-func (m *Manager) UpdateConfig(ctx context.Context, id string, enabled bool, baseURL, apiKey string, rateLimitRPM int, defaultLanguageISO ...string) (*ProviderConfig, error) {
+// UpdateConfig updates settings for a provider, preserving existing credentials if blank.
+func (m *Manager) UpdateConfig(ctx context.Context, id string, in UpdateConfigInput) (*ProviderConfig, error) {
 	existing, err := m.GetConfig(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 
-	if strings.TrimSpace(baseURL) == "" {
+	baseURL := strings.TrimSpace(in.BaseURL)
+	if baseURL == "" {
 		baseURL = existing.BaseURL
 	}
+	username := existing.Username
+	if in.ClearUsername {
+		username = ""
+	} else if trimmedUser := strings.TrimSpace(in.Username); trimmedUser != "" {
+		username = trimmedUser
+	}
+	apiKey := in.APIKey
 	if apiKey == "" {
 		apiKey = existing.APIKey
 	}
+	rateLimitRPM := in.RateLimitRPM
 	if rateLimitRPM <= 0 {
 		rateLimitRPM = existing.RateLimitRPM
 	}
 	langISO := existing.DefaultLanguageISO
-	if len(defaultLanguageISO) > 0 {
-		if trimmed := NormalizeLanguageISO(defaultLanguageISO[0]); trimmed != "" {
-			langISO = trimmed
-		} else if strings.TrimSpace(defaultLanguageISO[0]) == "" {
-			// Preserve existing unless explicitly cleared via another mechanism; allow setting valid ISO.
-			langISO = existing.DefaultLanguageISO
-		}
+	if trimmed := NormalizeLanguageISO(in.DefaultLanguageISO); trimmed != "" {
+		langISO = trimmed
 	}
 
 	enabledInt := 0
-	if enabled {
+	if in.Enabled {
 		enabledInt = 1
 	}
 
@@ -276,9 +321,9 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, enabled bool, bas
 	now := time.Now().UTC()
 	_, err = m.db.ExecContext(ctx, `
 		UPDATE metadata_providers
-		SET enabled = ?, base_url = ?, api_key = ?, rate_limit_rpm = ?, default_language_iso = ?, updated_at = ?
+		SET enabled = ?, base_url = ?, username = ?, api_key = ?, rate_limit_rpm = ?, default_language_iso = ?, updated_at = ?
 		WHERE id = ?`,
-		enabledInt, strings.TrimRight(strings.TrimSpace(baseURL), "/"), encAPIKey, rateLimitRPM, langISO, now, id,
+		enabledInt, strings.TrimRight(baseURL, "/"), username, encAPIKey, rateLimitRPM, langISO, now, id,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update provider config: %w", err)
@@ -381,6 +426,9 @@ func (m *Manager) GetSeries(ctx context.Context, providerID, externalID string) 
 	if err != nil {
 		return nil, err
 	}
+	if !cfg.Enabled {
+		return nil, ErrProviderDisabled
+	}
 	if err := m.waitForProvider(ctx, *cfg); err != nil {
 		return nil, err
 	}
@@ -402,6 +450,9 @@ func (m *Manager) GetIssue(ctx context.Context, providerID, externalID string) (
 	cfg, err := m.GetConfig(ctx, providerID)
 	if err != nil {
 		return nil, err
+	}
+	if !cfg.Enabled {
+		return nil, ErrProviderDisabled
 	}
 	if err := m.waitForProvider(ctx, *cfg); err != nil {
 		return nil, err

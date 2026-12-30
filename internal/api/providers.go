@@ -24,6 +24,7 @@ type UpdateProviderInput struct {
 	Body struct {
 		Enabled            bool   `json:"enabled"`
 		BaseURL            string `json:"base_url,omitempty"`
+		Username           string `json:"username,omitempty"`
 		APIKey             string `json:"api_key,omitempty"`
 		RateLimitRPM       int    `json:"rate_limit_rpm,omitempty"`
 		DefaultLanguageISO string `json:"default_language_iso,omitempty"`
@@ -70,7 +71,14 @@ func (s *Server) registerProviderRoutes() {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
-		updated, err := s.metadata.UpdateConfig(ctx, in.ID, in.Body.Enabled, in.Body.BaseURL, in.Body.APIKey, in.Body.RateLimitRPM, in.Body.DefaultLanguageISO)
+		updated, err := s.metadata.UpdateConfig(ctx, in.ID, metadata.UpdateConfigInput{
+			Enabled:            in.Body.Enabled,
+			BaseURL:            in.Body.BaseURL,
+			Username:           in.Body.Username,
+			APIKey:             in.Body.APIKey,
+			RateLimitRPM:       in.Body.RateLimitRPM,
+			DefaultLanguageISO: in.Body.DefaultLanguageISO,
+		})
 		if errors.Is(err, metadata.ErrProviderNotFound) {
 			return nil, huma.Error404NotFound("provider not found")
 		}

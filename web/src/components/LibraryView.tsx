@@ -720,8 +720,23 @@ export function LibraryView({
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
                   >
                     <option value="all">All Providers</option>
-                    <option value="bedetheque">Bedetheque</option>
-                    <option value="comicvine">Comic Vine</option>
+                    {Array.from(
+                      new Set(series.map((s) => s.primary_metadata_provider).filter(Boolean)),
+                    )
+                      .sort()
+                      .map((pid) => (
+                        <option key={pid} value={pid}>
+                          {pid === 'bedetheque'
+                            ? 'Bedetheque'
+                            : pid === 'comicvine'
+                              ? 'Comic Vine'
+                              : pid === 'metron'
+                                ? 'Metron'
+                                : pid === 'mangadex'
+                                  ? 'MangaDex'
+                                  : pid}
+                        </option>
+                      ))}
                   </select>
                 </div>
 

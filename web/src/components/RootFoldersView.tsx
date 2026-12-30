@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { api, formatBytes, type MonitorPolicy, type RootFolder } from '../lib/api';
+import {
+  api,
+  formatBytes,
+  type MetadataProviderConfig,
+  type MonitorPolicy,
+  type RootFolder,
+} from '../lib/api';
 import { formatMonitoringPolicy, policyBadgeClass } from '../lib/monitoring';
 import { FolderBrowserModal } from './FolderBrowserModal';
 import { MonitoringPolicyFields } from './MonitoringPolicyFields';
@@ -13,6 +19,7 @@ const DEFAULT_NAMING_TEMPLATE = '{Series Title} - T{Issue:00} - {Issue Title}.{E
 
 export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps) {
   const [folders, setFolders] = useState<RootFolder[]>([]);
+  const [providers, setProviders] = useState<MetadataProviderConfig[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
@@ -45,14 +52,20 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
 
   useEffect(() => {
     void loadFolders();
+    api
+      .listProviders()
+      .then((res) => setProviders(res.providers ?? []))
+      .catch(() => {});
   }, [loadFolders]);
+
+  const enabledProviders = providers.filter((p) => p.enabled);
 
   function openAddModal() {
     setEditingFolder(null);
     setName('');
     setPath('');
     setMediaType('bd');
-    setProvider('bedetheque');
+    setProvider(enabledProviders[0]?.id ?? 'bedetheque');
     setTemplate(DEFAULT_NAMING_TEMPLATE);
     setMonitorPolicy('main_only');
     setMonitorSpecials(false);
@@ -343,8 +356,26 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
                     onChange={(e) => setProvider(e.target.value)}
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
                   >
-                    <option value="bedetheque">Bedetheque</option>
-                    <option value="comicvine">Comic Vine</option>
+                    {providers.length === 0 ? (
+                      <>
+                        <option value="bedetheque">Bedetheque</option>
+                        <option value="comicvine">Comic Vine</option>
+                      </>
+                    ) : (
+                      <>
+                        {enabledProviders.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.display_name}
+                          </option>
+                        ))}
+                        {provider && !enabledProviders.some((p) => p.id === provider) && (
+                          <option value={provider}>
+                            {(providers.find((p) => p.id === provider)?.display_name ?? provider) +
+                              ' (disabled)'}
+                          </option>
+                        )}
+                      </>
+                    )}
                   </select>
                 </div>
                 <div className="space-y-1">
