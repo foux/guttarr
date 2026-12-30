@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -69,6 +68,7 @@ type queueWatcher struct {
 	pendingImport       bool
 	cooldownStep        int
 	lastSig             string
+	baseSnap            *QueueSnapshot
 	lastSnap            *QueueSnapshot
 
 	wakeCh chan struct{}
@@ -387,21 +387,7 @@ func (s *Service) pollQueue(ctx context.Context, advanceCooldown bool) (*QueueSn
 	}
 
 	// Re-sort in case any item was reclassified to stalled during stall timeout detection.
-	sort.SliceStable(items, func(i, j int) bool {
-		ri := importStatePriority(items[i].ImportState)
-		rj := importStatePriority(items[j].ImportState)
-		if ri != rj {
-			return ri < rj
-		}
-		ai, aj := items[i].AddedAt, items[j].AddedAt
-		if ai != nil && aj != nil && !ai.Equal(*aj) {
-			return ai.After(*aj)
-		}
-		if (ai != nil) != (aj != nil) {
-			return ai != nil
-		}
-		return strings.ToLower(items[i].Title) < strings.ToLower(items[j].Title)
-	})
+	sortEnrichedQueueItems(items)
 
 	if activeCount > 0 {
 		w.seenActiveSinceGrab = true
@@ -461,6 +447,16 @@ func (s *Service) pollQueue(ctx context.Context, advanceCooldown bool) (*QueueSn
 	}
 	w.status = status
 
+	// Save pure (non-ephemeral) base snapshot so subsequent overlays clear expired importing states,
+	// then re-check and overlay active import leases under w.mu so a slower poll can never overwrite
+	// a freshly acquired importing lease with a stale pending_import frame.
+	baseItems := append([]EnrichedQueueItem(nil), items...)
+	w.baseSnap = &QueueSnapshot{
+		Items:   baseItems,
+		Watcher: status,
+	}
+
+	s.applyActiveImportOverlay(items)
 	snap := QueueSnapshot{
 		Items:   items,
 		Watcher: status,

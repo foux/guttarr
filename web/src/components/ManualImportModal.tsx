@@ -59,6 +59,7 @@ export function ManualImportModal({
   const [rows, setRows] = useState<DraftRow[]>([]);
   const [applyAllSeriesId, setApplyAllSeriesId] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [refreshingCandidates, setRefreshingCandidates] = useState(false);
   const [downloadClient, setDownloadClient] = useState<DownloadClientInfo | null>(null);
   const [clientLookupState, setClientLookupState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [clientLookupError, setClientLookupError] = useState<string | null>(null);
@@ -108,7 +109,6 @@ export function ManualImportModal({
     return rows.filter(
       (r) =>
         !r.selected &&
-        !r.candidate.importing &&
         !r.candidate.alt_format_skipped &&
         !r.candidate.already_on_disk &&
         !r.candidate.already_imported,
@@ -232,6 +232,59 @@ export function ManualImportModal({
       cancelled = true;
     };
   }, [item.client_id, item.local_path, item.save_path, item.title]);
+
+  const refreshCandidates = useCallback(async () => {
+    setRefreshingCandidates(true);
+    try {
+      const insp = await api.inspectDownload({
+        client_id: item.client_id || undefined,
+        title: item.title,
+        save_path: item.save_path || item.local_path || '',
+      });
+      const byPath = new Map(insp.files.map((c) => [c.path, c]));
+      setRows((prev) =>
+        prev.map((r) => {
+          const fresh = byPath.get(r.candidate.path);
+          if (!fresh) return r;
+          const wasImporting = Boolean(r.candidate.importing);
+          const nowImporting = Boolean(fresh.importing);
+          if (nowImporting) {
+            return { ...r, candidate: fresh, selected: false };
+          }
+          if (wasImporting && !nowImporting) {
+            const canSelect =
+              !fresh.already_on_disk &&
+              !fresh.already_imported &&
+              !fresh.alt_format_skipped;
+            return {
+              ...r,
+              candidate: fresh,
+              selected: canSelect ? fresh.default_selected : false,
+            };
+          }
+          // Preserve user edits on unrelated rows while refreshing candidate metadata.
+          return { ...r, candidate: fresh };
+        }),
+      );
+    } catch {
+      // Non-fatal: keep existing rows intact if refresh fails transiently.
+    } finally {
+      setRefreshingCandidates(false);
+    }
+  }, [item.client_id, item.local_path, item.save_path, item.title]);
+
+  useEffect(() => {
+    if (importingCount === 0) return;
+    const onImportEvent = () => {
+      void refreshCandidates();
+    };
+    window.addEventListener('guttarr:queue-update', onImportEvent);
+    window.addEventListener('guttarr:job-update', onImportEvent);
+    return () => {
+      window.removeEventListener('guttarr:queue-update', onImportEvent);
+      window.removeEventListener('guttarr:job-update', onImportEvent);
+    };
+  }, [importingCount, refreshCandidates]);
 
   const isRowAlreadyOnDisk = useCallback(
     (row: DraftRow): boolean => {
@@ -469,12 +522,22 @@ export function ManualImportModal({
         </div>
 
         {importingCount > 0 && (
-          <div className="flex items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-5 py-2.5 text-xs text-amber-200">
-            <span className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-400" />
-            <span>
-              {importingCount} file(s) in this location are currently being imported by another
-              operation and cannot be selected until finished.
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-5 py-2.5 text-xs text-amber-200">
+            <div className="flex items-center gap-2">
+              <span className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-400" />
+              <span>
+                {importingCount} file(s) in this location are currently being imported by another
+                operation and cannot be selected until finished.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={refreshingCandidates}
+              onClick={() => void refreshCandidates()}
+              className="cursor-pointer rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {refreshingCandidates ? 'Refreshing…' : '↻ Refresh status'}
+            </button>
           </div>
         )}
 

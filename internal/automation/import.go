@@ -730,10 +730,14 @@ func (s *Service) inspectDownloadWithContext(ctx context.Context, ic *inspectCon
 }
 
 // ListEnrichedQueue returns the unified download queue annotated with Guttarr import state
-// and sorted by actionable priority (downloading → needs_manual_import → partial → pending_import → imported).
+// and sorted by actionable priority (importing → downloading → needs_manual_import → partial → pending_import → stalled → imported).
 func (s *Service) ListEnrichedQueue(ctx context.Context) ([]EnrichedQueueItem, error) {
 	items, _, _, err := s.listEnrichedQueueWithHealth(ctx)
-	return items, err
+	if err != nil {
+		return nil, err
+	}
+	s.applyActiveImportOverlay(items)
+	return items, nil
 }
 
 func (s *Service) listEnrichedQueueWithHealth(ctx context.Context) ([]EnrichedQueueItem, bool, int, error) {
@@ -808,15 +812,6 @@ func (s *Service) listEnrichedQueueWithHealth(ctx context.Context) ([]EnrichedQu
 		}
 
 		insp, err := s.inspectDownloadWithContext(ctx, ic, item.ClientID, item.Title, item.SavePath)
-		if act := s.importGuard.activeForQueueItem(item.ClientID, item.ID, localPath); act != nil {
-			if err == nil && insp != nil {
-				eq.FileCount = len(insp.Files)
-			}
-			eq.ImportState = "importing"
-			eq.ImportDetail = formatActiveImportDetail(act)
-			out = append(out, eq)
-			continue
-		}
 		if err != nil || len(insp.Files) == 0 {
 			if hasImportedHistoryMatch(importedTitles, item.Title) {
 				eq.ImportState = "imported"
@@ -1288,6 +1283,7 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 	var work []importWorkItem
 	var trackers []*downloadTracker
 	completedByKey := make(map[string]pendingPostImportAction)
+	busyKeys := make(map[string]bool)
 	skipped := 0
 
 	var ic *inspectContext
@@ -1333,6 +1329,9 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 			work = append(work, importWorkItem{torrentTitle: item.Title, cand: cand, tracker: tr})
 			addedForItem = true
 		}
+		if hasImporting {
+			busyKeys[key] = true
+		}
 		if addedForItem {
 			trackers = append(trackers, tr)
 		} else if tr.unmatchedCount == 0 && !hasImporting {
@@ -1346,9 +1345,9 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 	}
 
 	// Retry any previously failed post-import actions whose downloads passed the clean-import gate earlier
-	// and are still present in the client queue with zero unmatched/pending files.
+	// and are still present in the client queue with zero unmatched/pending/busy files.
 	if ic != nil {
-		s.retryPendingPostImports(ctx, completedByKey, ic.mappings)
+		s.retryPendingPostImports(ctx, completedByKey, busyKeys, ic.mappings)
 	}
 
 	if len(work) == 0 {
@@ -1488,7 +1487,18 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 	// on the next import_completed tick without re-importing files.
 	if jobCtx.Err() == nil && ic != nil {
 		for _, tr := range trackers {
-			if tr.importedCount > 0 && tr.failedCount == 0 && tr.unmatchedCount == 0 && tr.busySkippedCount == 0 {
+			if tr.importedCount > 0 && tr.failedCount == 0 && tr.unmatchedCount == 0 {
+				if tr.busySkippedCount > 0 {
+					// A sibling file in this download was being imported concurrently: defer post-import
+					// cleanup until the sibling completes instead of dropping it or racing with it.
+					s.recordPendingPostImport(tr.key, pendingPostImportAction{
+						clientID:   tr.clientID,
+						downloadID: tr.downloadID,
+						title:      tr.title,
+						localPath:  tr.localPath,
+					})
+					continue
+				}
 				if _, postErr := s.applyPostImportAction(ctx, tr.clientID, tr.downloadID, tr.localPath, tr.title, ic.mappings); postErr != nil {
 					slog.Warn("auto-import post-import client action failed; queued for retry",
 						"title", tr.title, "client_id", tr.clientID, "download_id", tr.downloadID, "error", postErr)
@@ -1550,7 +1560,7 @@ func (s *Service) clearPendingPostImport(key string) {
 	s.mu.Unlock()
 }
 
-func (s *Service) retryPendingPostImports(ctx context.Context, completedByKey map[string]pendingPostImportAction, mappings []RemotePathMapping) {
+func (s *Service) retryPendingPostImports(ctx context.Context, completedByKey map[string]pendingPostImportAction, busyKeys map[string]bool, mappings []RemotePathMapping) {
 	s.mu.Lock()
 	if len(s.pendingPostImports) == 0 {
 		s.mu.Unlock()
@@ -1563,6 +1573,10 @@ func (s *Service) retryPendingPostImports(ctx context.Context, completedByKey ma
 	s.mu.Unlock()
 
 	for key := range snapshot {
+		if busyKeys[key] {
+			// Retain deferred post-import action while a sibling file in this download is still importing.
+			continue
+		}
 		live, stillPresent := completedByKey[key]
 		if !stillPresent {
 			// Download is no longer in the active/completed queue (moved or deleted externally).
@@ -1622,6 +1636,18 @@ func (s *Service) applyPostImportAction(ctx context.Context, clientID, downloadI
 	if s.downloaders == nil {
 		return "", nil
 	}
+	// Atomically verify no sibling import holds a lease on this download/path and block new imports
+	// from starting while client removal / local folder deletion executes.
+	queueKey := ""
+	if strings.TrimSpace(clientID) != "" && strings.TrimSpace(downloadID) != "" {
+		queueKey = strings.TrimSpace(clientID) + "|" + strings.TrimSpace(downloadID)
+	}
+	releaseCleanup, lockErr := s.importGuard.acquireCleanupLock(queueKey, localPath)
+	if lockErr != nil {
+		return "", lockErr
+	}
+	defer releaseCleanup()
+
 	// Pre-validate local NZB cleanup safety BEFORE calling destructive client history removal
 	// so a protected or symlinked path aborts cleanly without leaving partial state.
 	if cfg, cfgErr := s.downloaders.GetClient(ctx, clientID); cfgErr == nil && cfg != nil &&

@@ -425,6 +425,8 @@ describe('ActivityQueueView & ManualImportModal', () => {
   });
 
   it('shows live Importing… badge via SSE, disables Manual Import on active row, and guards importing rows in ManualImportModal', async () => {
+    let t07StillImporting = true;
+
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url === '/api/v1/queue') {
@@ -450,8 +452,8 @@ describe('ActivityQueueView & ManualImportModal', () => {
             {
               id: 'q-pack',
               client_id: 'c1',
-              client_name: 'qBittorrent',
-              client_type: 'qbittorrent',
+              client_name: 'SABnzbd',
+              client_type: 'sabnzbd',
               title: 'Monstress.Pack.PDF',
               status: 'completed',
               progress_pct: 100,
@@ -477,7 +479,17 @@ describe('ActivityQueueView & ManualImportModal', () => {
         return jsonResponse({ jobs: [] });
       }
       if (url === '/api/v1/download-clients') {
-        return jsonResponse({ clients: [] });
+        return jsonResponse({
+          clients: [
+            {
+              id: 'c1',
+              name: 'SABnzbd',
+              client_type: 'sabnzbd',
+              remove_completed: true,
+              enabled: true,
+            },
+          ],
+        });
       }
       if (url === '/api/v1/import/inspect') {
         return jsonResponse({
@@ -492,10 +504,10 @@ describe('ActivityQueueView & ManualImportModal', () => {
               series_id: 'ser-mon',
               issue_id: 'iss-7',
               already_on_disk: false,
-              importing: true,
+              importing: t07StillImporting,
               alt_format_skipped: false,
-              default_selected: false,
-              note: 'Currently importing',
+              default_selected: !t07StillImporting,
+              note: t07StillImporting ? 'Currently importing' : 'Ready to import',
             },
             {
               path: '/downloads/Monstress.Pack.PDF/Monstress.T08.pdf',
@@ -610,8 +622,23 @@ describe('ActivityQueueView & ManualImportModal', () => {
     expect(busyCheckbox.disabled).toBe(true);
     expect(busyCheckbox.checked).toBe(false);
 
+    // Importing sibling counts as an unfinished remaining file -> post-import NZB cleanup MUST default unchecked!
+    const cleanupCheckbox = await screen.findByLabelText(/Remove NZB from SABnzbd history/i) as HTMLInputElement;
+    expect(cleanupCheckbox.checked).toBe(false);
+    expect(screen.getByText(/1 unselected file\(s\) remain/i)).toBeInTheDocument();
+
     // Submitting T08 when backend returns 409 Conflict shows the error clearly.
     fireEvent.click(screen.getByRole('button', { name: /Import 1 selected file\(s\)/i }));
     expect(await screen.findByText(/import already in progress/i)).toBeInTheDocument();
+
+    // When the background import of T07 finishes/fails and SSE fires, T07 refreshes and becomes selectable again!
+    t07StillImporting = false;
+    act(() => {
+      window.dispatchEvent(new CustomEvent('guttarr:queue-update', { detail: { items: [] } }));
+    });
+    await waitFor(() => {
+      expect((screen.getByLabelText('Select Monstress.T07.pdf') as HTMLInputElement).disabled).toBe(false);
+    });
+    expect((screen.getByLabelText('Select Monstress.T07.pdf') as HTMLInputElement).checked).toBe(true);
   });
 });

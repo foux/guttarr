@@ -327,3 +327,169 @@ func TestAutoImportSkipsFileBeingManuallyImported(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM book_files WHERE series_id = 'ser-mon'").Scan(&totalImported))
 	assert.Equal(t, 2, totalImported)
 }
+
+func TestOverlayClearsExpiredImportingAndCleanupGuardProtectsBusySibling(t *testing.T) {
+	torrents := []stubQbitTorrent{}
+	ctx, db, _, dlDir, autoSvc, clientID := setupConcurrencyTestEnv(t, &torrents)
+
+	packDir := filepath.Join(dlDir, "Monstress.Pack.T07-T08")
+	file7 := filepath.Join(packDir, "Monstress.T07.cbz")
+	file8 := filepath.Join(packDir, "Monstress.T08.cbz")
+	createMinimalTestCBZ(t, file7)
+	createMinimalTestCBZ(t, file8)
+
+	fileSingle := filepath.Join(dlDir, "Monstress.T08.cbz")
+	createMinimalTestCBZ(t, fileSingle)
+
+	torrents = []stubQbitTorrent{
+		{
+			Hash: "h-pack", Name: "Monstress.Pack.T07-T08", State: "uploading",
+			Progress: 1.0, Size: 200000, ContentPath: packDir, Category: "guttarr",
+		},
+		{
+			Hash: "h-other", Name: "Monstress.T08.cbz", State: "uploading",
+			Progress: 1.0, Size: 100000, ContentPath: fileSingle, Category: "guttarr",
+		},
+	}
+
+	// Prime baseSnap via CheckQueueSnapshot.
+	_, err := autoSvc.CheckQueueSnapshot(ctx)
+	require.NoError(t, err)
+
+	// 1. Acquire lease on h-pack, broadcast overlay -> h-pack is "importing".
+	relA, err := autoSvc.importGuard.acquire(activeImportEntry{
+		sourcePath: file7,
+		targetKey:  "ser-mon|iss-7",
+		queueKey:   clientID + "|h-pack",
+		fileName:   "Monstress.T07.cbz",
+		source:     "manual",
+	})
+	require.NoError(t, err)
+	autoSvc.broadcastActiveImportOverlay()
+
+	snapA := autoSvc.LastQueueSnapshot()
+	require.NotNil(t, snapA)
+	stateMap := make(map[string]string)
+	for _, it := range snapA.Items {
+		stateMap[it.ID] = it.ImportState
+	}
+	assert.Equal(t, "importing", stateMap["h-pack"])
+	assert.Equal(t, "pending_import", stateMap["h-other"])
+
+	// 2. While h-pack holds an active sibling lease, atomic cleanup lock MUST reject cleanup!
+	_, cleanupErr := autoSvc.importGuard.acquireCleanupLock(clientID+"|h-pack", packDir)
+	require.Error(t, cleanupErr)
+	assert.ErrorIs(t, cleanupErr, ErrImportInProgress)
+
+	// 3. Release h-pack lease, acquire h-other lease, and broadcast overlay:
+	//    h-pack MUST revert out of "importing" (not stay stuck!) while h-other becomes "importing".
+	relA()
+	relB, err := autoSvc.importGuard.acquire(activeImportEntry{
+		sourcePath: fileSingle,
+		targetKey:  "ser-mon|iss-8",
+		queueKey:   clientID + "|h-other",
+		fileName:   "Monstress.Single.T08.cbz",
+		source:     "manual",
+	})
+	require.NoError(t, err)
+	autoSvc.broadcastActiveImportOverlay()
+
+	snapB := autoSvc.LastQueueSnapshot()
+	require.NotNil(t, snapB)
+	stateMap = make(map[string]string)
+	for _, it := range snapB.Items {
+		stateMap[it.ID] = it.ImportState
+	}
+	assert.Equal(t, "pending_import", stateMap["h-pack"], "expired importing state must be cleared on next overlay")
+	assert.Equal(t, "importing", stateMap["h-other"])
+	relB()
+
+	// 4. Atomic cleanup lock blocks any new import on the same download/path until released.
+	relCleanup, err := autoSvc.importGuard.acquireCleanupLock(clientID+"|h-pack", packDir)
+	require.NoError(t, err)
+	_, blockedErr := autoSvc.importGuard.acquire(activeImportEntry{
+		sourcePath: file8,
+		targetKey:  "ser-mon|iss-8",
+		queueKey:   clientID + "|h-pack",
+		fileName:   "Monstress.T08.cbz",
+		source:     "auto",
+	})
+	require.Error(t, blockedErr)
+	assert.ErrorIs(t, blockedErr, ErrImportInProgress)
+	relCleanup()
+
+	// 5. Verify deferred post-import action is recorded when sibling A is busy during auto-import
+	//    of sibling B, retained while A stays busy, and executed once A finishes!
+	var categoryMoves []string
+	var catMu sync.Mutex
+	qbitPostMux := http.NewServeMux()
+	qbitPostMux.HandleFunc("/api/v2/auth/login", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("Ok."))
+	})
+	qbitPostMux.HandleFunc("/api/v2/torrents/info", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]stubQbitTorrent{
+			{
+				Hash: "h-pack-post", Name: "Monstress.Pack.T07-T08", State: "uploading",
+				Progress: 1.0, Size: 200000, ContentPath: packDir, Category: "guttarr",
+			},
+		})
+	})
+	qbitPostMux.HandleFunc("/api/v2/torrents/categories", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"guttarr-imported":{"name":"guttarr-imported"}}`))
+	})
+	qbitPostMux.HandleFunc("/api/v2/torrents/setCategory", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		catMu.Lock()
+		categoryMoves = append(categoryMoves, r.FormValue("hashes")+"->"+r.FormValue("category"))
+		catMu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	})
+	qbitPostSrv := httptest.NewServer(qbitPostMux)
+	defer qbitPostSrv.Close()
+
+	// Update client URL & post_import_category to point to our post-import spy server.
+	_, err = db.ExecContext(ctx, "UPDATE download_clients SET url = ?, post_import_category = 'guttarr-imported' WHERE id = ?", qbitPostSrv.URL, clientID)
+	require.NoError(t, err)
+
+	// Hold busy lease on file7 (iss-7) while auto-import imports sibling file8 (iss-8).
+	relBusy, err := autoSvc.importGuard.acquire(activeImportEntry{
+		sourcePath: file7,
+		targetKey:  "ser-mon|iss-7",
+		queueKey:   clientID + "|h-pack-post",
+		fileName:   "Monstress.T07.cbz",
+		source:     "manual",
+	})
+	require.NoError(t, err)
+
+	task1, err := autoSvc.RunTaskNow(ctx, "import_completed")
+	require.NoError(t, err)
+	assert.Equal(t, "1 imported", task1.LastMessage)
+
+	// Post-import action must NOT have fired yet while sibling file7 is busy, AND must be retained pending.
+	catMu.Lock()
+	assert.Empty(t, categoryMoves)
+	catMu.Unlock()
+
+	// Another auto-import tick while file7 is STILL busy must retain the pending action (not discard it!).
+	task2, err := autoSvc.RunTaskNow(ctx, "import_completed")
+	require.NoError(t, err)
+	assert.Equal(t, "0 imported", task2.LastMessage)
+	catMu.Lock()
+	assert.Empty(t, categoryMoves)
+	catMu.Unlock()
+
+	// Now simulate manual import of file7 completing WITHOUT its own post-import action, then release lease.
+	relBusy()
+	_, err = autoSvc.ExecuteManualImport(ctx, ManualImportRequest{
+		ReleaseTitle: "Monstress.Pack.T07-T08",
+		Items:        []ManualImportItem{{Path: file7, SeriesID: "ser-mon", IssueID: "iss-7"}},
+	})
+	require.NoError(t, err)
+
+	// Next auto-import tick has 0 new work, but MUST execute the retained deferred post-import category move!
+	_, err = autoSvc.RunTaskNow(ctx, "import_completed")
+	require.NoError(t, err)
+	catMu.Lock()
+	assert.Equal(t, []string{"h-pack-post->guttarr-imported"}, categoryMoves)
+	catMu.Unlock()
+}

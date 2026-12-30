@@ -493,10 +493,11 @@ func extractPDFImagesFast(ctx context.Context, srcPath, outDir string, pageCount
 
 	listCtx, listCancel := withSubprocessTimeout(ctx)
 	listOut, err := exec.CommandContext(listCtx, pdfimagesBin, "-list", "--", srcPath).CombinedOutput()
+	listCtxErr := listCtx.Err()
 	listCancel()
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if listCtxErr != nil {
+			return listCtxErr
 		}
 		return fmt.Errorf("pdfimages -list failed: %w", err)
 	}
