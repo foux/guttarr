@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.0](https://github.com/guttarr/guttarr/compare/v0.3.0...v0.4.0) (2026-12-30)
+
+
+### Features
+
+* **downloader:** post-import category (qBittorrent), NZB cleanup (SABnzbd/NZBGet), and edit download clients ([#82](https://github.com/guttarr/guttarr/issues/82)) ([653795c](https://github.com/guttarr/guttarr/commit/653795c4402af48cc0c9839d37559f1f8478145f))
+* **search:** enhance interactive release search with colored peers, age, filters, and sorting ([#86](https://github.com/guttarr/guttarr/issues/86)) ([78e4b64](https://github.com/guttarr/guttarr/commit/78e4b644ed16c209dbe174087fab33dff2503ca9))
+
+
+### Bug Fixes
+
+* **automation:** tighten auto-search/RSS series matching and prevent re-importing deleted downloads ([#79](https://github.com/guttarr/guttarr/issues/79)) ([45ad43e](https://github.com/guttarr/guttarr/commit/45ad43e55c3851b35d259260ea691bc2acc8f4b7))
+* **metadata:** detect Bedetheque soft-404 pages and protect RefreshSeries metadata ([#84](https://github.com/guttarr/guttarr/issues/84)) ([c7443d9](https://github.com/guttarr/guttarr/commit/c7443d9d912958ee152b7ddab63f9d77a3b90b42))
+
 ## [0.3.0](https://github.com/foux/guttarr/compare/v0.2.0...v0.3.0) (2026-12-29)
 
 
