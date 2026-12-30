@@ -25,7 +25,7 @@ import (
 type EnrichedQueueItem struct {
 	downloader.QueueItem
 	LocalPath    string `json:"local_path,omitempty"`
-	ImportState  string `json:"import_state"` // downloading | stalled | pending_import | partial | needs_manual_import | imported
+	ImportState  string `json:"import_state"` // importing | downloading | stalled | pending_import | partial | needs_manual_import | imported
 	ImportDetail string `json:"import_detail"`
 	FileCount    int    `json:"file_count"`
 }
@@ -40,6 +40,7 @@ type ImportFileCandidate struct {
 	IssueID          string `json:"issue_id,omitempty"`
 	AlreadyOnDisk    bool   `json:"already_on_disk"`
 	AlreadyImported  bool   `json:"already_imported,omitempty"`
+	Importing        bool   `json:"importing,omitempty"`
 	AltFormatSkipped bool   `json:"alt_format_skipped"`
 	DefaultSelected  bool   `json:"default_selected"`
 	Note             string `json:"note,omitempty"`
@@ -662,6 +663,7 @@ func (s *Service) inspectDownloadWithContext(ctx context.Context, ic *inspectCon
 			IssueID:         issID,
 			AlreadyOnDisk:   alreadyOnDisk,
 			AlreadyImported: alreadyImported,
+			Importing:       s.importGuard.isActive(fPath, sid, issID),
 		})
 	}
 
@@ -697,13 +699,16 @@ func (s *Service) inspectDownloadWithContext(ctx context.Context, ic *inspectCon
 	readyMatched := 0
 	for i := range insp.Files {
 		f := &insp.Files[i]
-		if !f.AltFormatSkipped && f.SeriesID != "" && f.IssueID != "" && !f.AlreadyOnDisk && !f.AlreadyImported {
+		if !f.AltFormatSkipped && !f.Importing && f.SeriesID != "" && f.IssueID != "" && !f.AlreadyOnDisk && !f.AlreadyImported {
 			readyMatched++
 		}
 	}
 	for i := range insp.Files {
 		f := &insp.Files[i]
 		switch {
+		case f.Importing:
+			f.DefaultSelected = false
+			f.Note = "Currently importing"
 		case f.AltFormatSkipped:
 			f.DefaultSelected = false
 		case f.SeriesID == "" || f.IssueID == "":
@@ -803,6 +808,15 @@ func (s *Service) listEnrichedQueueWithHealth(ctx context.Context) ([]EnrichedQu
 		}
 
 		insp, err := s.inspectDownloadWithContext(ctx, ic, item.ClientID, item.Title, item.SavePath)
+		if act := s.importGuard.activeForQueueItem(item.ClientID, item.ID, localPath); act != nil {
+			if err == nil && insp != nil {
+				eq.FileCount = len(insp.Files)
+			}
+			eq.ImportState = "importing"
+			eq.ImportDetail = formatActiveImportDetail(act)
+			out = append(out, eq)
+			continue
+		}
 		if err != nil || len(insp.Files) == 0 {
 			if hasImportedHistoryMatch(importedTitles, item.Title) {
 				eq.ImportState = "imported"
@@ -899,20 +913,22 @@ func (s *Service) listEnrichedQueueWithHealth(ctx context.Context) ([]EnrichedQu
 
 func importStatePriority(state string) int {
 	switch state {
-	case "downloading":
+	case "importing":
 		return 0
-	case "needs_manual_import":
+	case "downloading":
 		return 1
-	case "partial":
+	case "needs_manual_import":
 		return 2
-	case "pending_import":
+	case "partial":
 		return 3
-	case "stalled":
+	case "pending_import":
 		return 4
-	case "imported":
+	case "stalled":
 		return 5
-	default:
+	case "imported":
 		return 6
+	default:
+		return 7
 	}
 }
 
@@ -934,6 +950,13 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 	res := &ManualImportResult{}
 	importedPaths := make([]string, 0, len(req.Items))
 	seenTargets := make(map[string]bool)
+	conflictCount := 0
+	attemptedLease := false
+	var firstConflictErr error
+	queueKey := ""
+	if strings.TrimSpace(req.ClientID) != "" && strings.TrimSpace(req.DownloadID) != "" {
+		queueKey = strings.TrimSpace(req.ClientID) + "|" + strings.TrimSpace(req.DownloadID)
+	}
 	type importNotifyBatch struct {
 		seriesID     string
 		issueIDs     []string
@@ -943,7 +966,7 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 	var manualBatches []*importNotifyBatch
 	batchBySeries := make(map[string]*importNotifyBatch)
 
-	for _, item := range req.Items {
+	for itemIdx, item := range req.Items {
 		cleanPath := filepath.Clean(strings.TrimSpace(item.Path))
 		if cleanPath == "" || !isComicExt(cleanPath) {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: unsupported comic file", item.Path))
@@ -990,7 +1013,30 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 
 		srcExt := detectedSourceFormat(cleanPath)
 
-		importedRel, err := s.importSingleFile(ctx, settings, item.SeriesID, item.IssueID, cleanPath)
+		releaseLease, leaseErr := s.importGuard.acquire(activeImportEntry{
+			sourcePath: cleanPath,
+			targetKey:  targetKey,
+			queueKey:   queueKey,
+			fileName:   filepath.Base(cleanPath),
+			source:     "manual",
+			fileIndex:  itemIdx + 1,
+			fileTotal:  len(req.Items),
+		})
+		if leaseErr != nil {
+			conflictCount++
+			if firstConflictErr == nil {
+				firstConflictErr = leaseErr
+			}
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", filepath.Base(cleanPath), leaseErr))
+			continue
+		}
+		attemptedLease = true
+		s.broadcastActiveImportOverlay()
+
+		importedRel, err := func() (string, error) {
+			defer releaseLease()
+			return s.importSingleFile(ctx, settings, item.SeriesID, item.IssueID, cleanPath)
+		}()
 		if err != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", filepath.Base(cleanPath), err))
 			continue
@@ -1027,6 +1073,10 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 			b.mixedFormat = true
 		}
 		b.issueIDs = append(b.issueIDs, item.IssueID)
+	}
+
+	if res.Imported == 0 && res.Skipped == 0 && conflictCount > 0 && conflictCount == len(res.Errors) {
+		return nil, firstConflictErr
 	}
 
 	if s.notifier != nil && len(manualBatches) > 0 {
@@ -1069,6 +1119,12 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 				res.Errors = append(res.Errors, fmt.Sprintf("post-import action failed: %v", postErr))
 			}
 		}
+	}
+
+	if attemptedLease || res.Imported > 0 {
+		refreshCtx, cancelRefresh := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancelRefresh()
+		s.refreshQueueAfterImport(refreshCtx)
 	}
 
 	return res, nil
@@ -1214,14 +1270,15 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 	}
 
 	type downloadTracker struct {
-		key            string
-		clientID       string
-		downloadID     string
-		title          string
-		localPath      string
-		unmatchedCount int
-		importedCount  int
-		failedCount    int
+		key              string
+		clientID         string
+		downloadID       string
+		title            string
+		localPath        string
+		unmatchedCount   int
+		importedCount    int
+		failedCount      int
+		busySkippedCount int
 	}
 	type importWorkItem struct {
 		torrentTitle string
@@ -1254,8 +1311,15 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 			localPath:  insp.LocalPath,
 		}
 		addedForItem := false
+		hasImporting := false
 		for _, cand := range insp.Files {
 			if cand.AltFormatSkipped {
+				continue
+			}
+			if cand.Importing {
+				hasImporting = true
+				tr.busySkippedCount++
+				skipped++
 				continue
 			}
 			if cand.SeriesID == "" || cand.IssueID == "" {
@@ -1271,7 +1335,7 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 		}
 		if addedForItem {
 			trackers = append(trackers, tr)
-		} else if tr.unmatchedCount == 0 {
+		} else if tr.unmatchedCount == 0 && !hasImporting {
 			completedByKey[key] = pendingPostImportAction{
 				clientID:   item.ClientID,
 				downloadID: item.ID,
@@ -1332,19 +1396,53 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 
 		srcExt := detectedSourceFormat(w.cand.Path)
 
-		if _, err := s.importSingleFile(jobCtx, settings, w.cand.SeriesID, w.cand.IssueID, w.cand.Path); err != nil {
-			slog.Warn("auto-import failed", "title", w.torrentTitle, "file", w.cand.RelativeName, "error", err)
+		queueKey := ""
+		if w.tracker != nil {
+			queueKey = w.tracker.key
+		}
+		releaseLease, leaseErr := s.importGuard.acquire(activeImportEntry{
+			sourcePath: w.cand.Path,
+			targetKey:  w.cand.SeriesID + "|" + w.cand.IssueID,
+			queueKey:   queueKey,
+			fileName:   w.cand.RelativeName,
+			source:     "auto",
+			fileIndex:  idx + 1,
+			fileTotal:  len(work),
+		})
+		if leaseErr != nil {
+			slog.Info("auto-import skipping file already being imported",
+				"title", w.torrentTitle, "file", w.cand.RelativeName, "reason", leaseErr)
+			if w.tracker != nil {
+				w.tracker.busySkippedCount++
+			}
+			skipped++
+			continue
+		}
+		s.broadcastActiveImportOverlay()
+
+		_, importErr := func() (string, error) {
+			defer releaseLease()
+			return s.importSingleFile(jobCtx, settings, w.cand.SeriesID, w.cand.IssueID, w.cand.Path)
+		}()
+		if importErr != nil {
+			slog.Warn("auto-import failed", "title", w.torrentTitle, "file", w.cand.RelativeName, "error", importErr)
 			failed++
 			if w.tracker != nil {
 				w.tracker.failedCount++
 			}
-			errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", w.cand.RelativeName, err))
+			errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", w.cand.RelativeName, importErr))
+			if idx+1 < len(work) && work[idx+1].tracker != w.tracker {
+				s.refreshQueueAfterImport(jobCtx)
+			}
 			continue
 		}
 		s.markHistoryImported(jobCtx, w.cand.SeriesID, w.cand.IssueID, w.torrentTitle)
 		imported++
 		if w.tracker != nil {
 			w.tracker.importedCount++
+		}
+		if idx+1 < len(work) && work[idx+1].tracker != w.tracker {
+			s.refreshQueueAfterImport(jobCtx)
 		}
 
 		key := w.torrentTitle + "|" + w.cand.SeriesID
@@ -1390,7 +1488,7 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 	// on the next import_completed tick without re-importing files.
 	if jobCtx.Err() == nil && ic != nil {
 		for _, tr := range trackers {
-			if tr.importedCount > 0 && tr.failedCount == 0 && tr.unmatchedCount == 0 {
+			if tr.importedCount > 0 && tr.failedCount == 0 && tr.unmatchedCount == 0 && tr.busySkippedCount == 0 {
 				if _, postErr := s.applyPostImportAction(ctx, tr.clientID, tr.downloadID, tr.localPath, tr.title, ic.mappings); postErr != nil {
 					slog.Warn("auto-import post-import client action failed; queued for retry",
 						"title", tr.title, "client_id", tr.clientID, "download_id", tr.downloadID, "error", postErr)

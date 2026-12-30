@@ -13,9 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwaples/rardecode/v2"
@@ -35,13 +37,78 @@ var (
 	MaxPDFPages = 1000
 	// SubprocessTimeout caps execution time of external conversion tools (7z, pdfinfo, pdfimages, pdftoppm).
 	SubprocessTimeout = 5 * time.Minute
+	// PDFTimeoutPerPage adds extra subprocess timeout budget per page beyond 100 pages for large omnibuses.
+	PDFTimeoutPerPage = 3 * time.Second
+	// MaxPDFSubprocessTimeout caps the scaled subprocess timeout for very large PDFs.
+	MaxPDFSubprocessTimeout = 30 * time.Minute
+	// PDFConvertMaxWorkers bounds parallel poppler subprocesses for large multi-page PDF conversions.
+	PDFConvertMaxWorkers = 4
 )
 
+const pdfParallelMinPages = 8
+
 func withSubprocessTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	return withSubprocessTimeoutDuration(ctx, SubprocessTimeout)
+}
+
+func withSubprocessTimeoutDuration(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	if _, hasDeadline := ctx.Deadline(); hasDeadline {
 		return context.WithCancel(ctx)
 	}
-	return context.WithTimeout(ctx, SubprocessTimeout)
+	return context.WithTimeout(ctx, d)
+}
+
+func pdfSubprocessTimeout(pageCount int) time.Duration {
+	if pageCount <= 100 {
+		return SubprocessTimeout
+	}
+	scaled := SubprocessTimeout + time.Duration(pageCount-100)*PDFTimeoutPerPage
+	if MaxPDFSubprocessTimeout > 0 && scaled > MaxPDFSubprocessTimeout {
+		if SubprocessTimeout > MaxPDFSubprocessTimeout {
+			return SubprocessTimeout
+		}
+		return MaxPDFSubprocessTimeout
+	}
+	return scaled
+}
+
+type pdfPageRange struct {
+	First int
+	Last  int
+}
+
+func effectivePDFWorkers() int {
+	w := runtime.GOMAXPROCS(0)
+	if w < 1 {
+		w = 1
+	}
+	if PDFConvertMaxWorkers > 0 && w > PDFConvertMaxWorkers {
+		w = PDFConvertMaxWorkers
+	}
+	return w
+}
+
+func buildPDFPageChunks(pageCount, maxWorkers int) []pdfPageRange {
+	if pageCount <= 0 {
+		return nil
+	}
+	if maxWorkers <= 1 || pageCount < pdfParallelMinPages {
+		return []pdfPageRange{{First: 1, Last: pageCount}}
+	}
+	n := min(maxWorkers, pageCount)
+	base := pageCount / n
+	rem := pageCount % n
+	chunks := make([]pdfPageRange, 0, n)
+	cur := 1
+	for i := 0; i < n; i++ {
+		sz := base
+		if i < rem {
+			sz++
+		}
+		chunks = append(chunks, pdfPageRange{First: cur, Last: cur + sz - 1})
+		cur += sz
+	}
+	return chunks
 }
 
 func requireRegularFile(path string) error {
@@ -350,7 +417,7 @@ func renderPDFPages(ctx context.Context, srcPath, outDir string) error {
 	if infoErr != nil {
 		return fmt.Errorf("pdfinfo page-count check failed: %w", infoErr)
 	}
-	pageCount, _, parseErr := parsePDFInfo(string(infoOut))
+	pageCount, pageRot, parseErr := parsePDFInfo(string(infoOut))
 	if parseErr != nil {
 		return fmt.Errorf("unable to verify PDF page count: %w", parseErr)
 	}
@@ -361,9 +428,12 @@ func renderPDFPages(ctx context.Context, srcPath, outDir string) error {
 		return fmt.Errorf("%w: pdf page count %d exceeds limit %d", ErrArchiveQuota, pageCount, MaxPDFPages)
 	}
 
-	if err := extractPDFImagesFast(ctx, srcPath, outDir); err == nil {
+	if err := extractPDFImagesFast(ctx, srcPath, outDir, pageCount, pageRot); err == nil {
 		return nil
 	} else {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
 		slog.Debug("pdfimages fast-path unavailable, falling back to pdftoppm", "file", filepath.Base(srcPath), "reason", err)
 		// Clean any partial output before falling back to pdftoppm.
 		if entries, readErr := os.ReadDir(outDir); readErr == nil {
@@ -372,47 +442,44 @@ func renderPDFPages(ctx context.Context, srcPath, outDir string) error {
 			}
 		}
 	}
-	return renderPDFWithPdftoppm(ctx, srcPath, outDir)
+	return renderPDFWithPdftoppm(ctx, srcPath, outDir, pageCount)
 }
 
-func renderPDFWithPdftoppm(ctx context.Context, srcPath, outDir string) error {
+func renderPDFWithPdftoppm(ctx context.Context, srcPath, outDir string, pageCount int) error {
 	bin, err := exec.LookPath("pdftoppm")
 	if err != nil {
 		return fmt.Errorf("pdftoppm binary not found in PATH: %w", err)
 	}
-	subCtx, cancel := withSubprocessTimeout(ctx)
+	subCtx, cancel := withSubprocessTimeoutDuration(ctx, pdfSubprocessTimeout(pageCount))
 	defer cancel()
 
-	prefix := filepath.Join(outDir, "page")
-	cmd := exec.CommandContext(subCtx, bin, "-jpeg", "-r", "150", "--", srcPath, prefix)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("pdftoppm failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	chunks := buildPDFPageChunks(pageCount, effectivePDFWorkers())
+	if err := runPDFPageChunks(subCtx, outDir, chunks, func(runCtx context.Context, rng pdfPageRange, prefix string) error {
+		args := []string{"-jpeg", "-r", "150"}
+		if len(chunks) > 1 {
+			args = append(args, "-f", strconv.Itoa(rng.First), "-l", strconv.Itoa(rng.Last))
+		}
+		args = append(args, "--", srcPath, prefix)
+		if out, runErr := exec.CommandContext(runCtx, bin, args...).CombinedOutput(); runErr != nil {
+			if runCtx.Err() != nil {
+				return runCtx.Err()
+			}
+			return fmt.Errorf("pdftoppm failed: %w (%s)", runErr, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}, pageCount); err != nil {
+		return err
 	}
 	return nil
 }
 
-// extractPDFImagesFast uses poppler's pdfinfo + pdfimages to losslessly extract embedded page images
+// extractPDFImagesFast uses poppler's pdfimages to losslessly extract embedded page images
 // when the PDF is a clean 1-image-per-page comic scan (no rotation, no transparency masks, no CMYK).
-func extractPDFImagesFast(ctx context.Context, srcPath, outDir string) error {
-	pdfinfoBin, err := exec.LookPath("pdfinfo")
-	if err != nil {
-		return fmt.Errorf("pdfinfo not found: %w", err)
-	}
+// Multi-page PDFs with non-JPEG (e.g. FlateDecode) images are extracted in bounded parallel page ranges.
+func extractPDFImagesFast(ctx context.Context, srcPath, outDir string, pageCount, pageRot int) error {
 	pdfimagesBin, err := exec.LookPath("pdfimages")
 	if err != nil {
 		return fmt.Errorf("pdfimages not found: %w", err)
-	}
-
-	subCtx, cancel := withSubprocessTimeout(ctx)
-	defer cancel()
-
-	infoOut, err := exec.CommandContext(subCtx, pdfinfoBin, "--", srcPath).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("pdfinfo failed: %w", err)
-	}
-	pageCount, pageRot, err := parsePDFInfo(string(infoOut))
-	if err != nil {
-		return err
 	}
 	if pageCount <= 0 {
 		return fmt.Errorf("pdf has no pages")
@@ -424,36 +491,145 @@ func extractPDFImagesFast(ctx context.Context, srcPath, outDir string) error {
 		return fmt.Errorf("pdf has non-zero page rotation (%d)", pageRot)
 	}
 
-	listOut, err := exec.CommandContext(subCtx, pdfimagesBin, "-list", "--", srcPath).CombinedOutput()
+	listCtx, listCancel := withSubprocessTimeout(ctx)
+	listOut, err := exec.CommandContext(listCtx, pdfimagesBin, "-list", "--", srcPath).CombinedOutput()
+	listCancel()
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return fmt.Errorf("pdfimages -list failed: %w", err)
 	}
-	if err := validatePDFImagesList(string(listOut), pageCount); err != nil {
-		return err
-	}
-
-	prefix := filepath.Join(outDir, "page")
-	if out, err := exec.CommandContext(subCtx, pdfimagesBin, "-j", "-png", "--", srcPath, prefix).CombinedOutput(); err != nil {
-		return fmt.Errorf("pdfimages extract failed: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-
-	entries, err := os.ReadDir(outDir)
+	hasNonJPEG, err := inspectPDFImagesList(string(listOut), pageCount)
 	if err != nil {
 		return err
 	}
-	if len(entries) != pageCount {
-		return fmt.Errorf("extracted %d images, expected %d", len(entries), pageCount)
+
+	workers := 1
+	if hasNonJPEG {
+		workers = effectivePDFWorkers()
 	}
-	for _, e := range entries {
-		if e.IsDir() {
-			return fmt.Errorf("unexpected directory in pdfimages output")
+	chunks := buildPDFPageChunks(pageCount, workers)
+
+	subCtx, cancel := withSubprocessTimeoutDuration(ctx, pdfSubprocessTimeout(pageCount))
+	defer cancel()
+
+	return runPDFPageChunks(subCtx, outDir, chunks, func(runCtx context.Context, rng pdfPageRange, prefix string) error {
+		args := []string{"-j", "-png"}
+		if len(chunks) > 1 {
+			args = append(args, "-f", strconv.Itoa(rng.First), "-l", strconv.Itoa(rng.Last))
 		}
-		ext := strings.ToLower(filepath.Ext(e.Name()))
-		if ext != ".jpg" && ext != ".jpeg" && ext != ".png" {
-			return fmt.Errorf("unsupported extracted image format %s", ext)
+		args = append(args, "--", srcPath, prefix)
+		if out, runErr := exec.CommandContext(runCtx, pdfimagesBin, args...).CombinedOutput(); runErr != nil {
+			if runCtx.Err() != nil {
+				return runCtx.Err()
+			}
+			return fmt.Errorf("pdfimages extract failed: %w (%s)", runErr, strings.TrimSpace(string(out)))
 		}
+		return nil
+	}, pageCount)
+}
+
+func runPDFPageChunks(
+	ctx context.Context,
+	outDir string,
+	chunks []pdfPageRange,
+	runChunk func(runCtx context.Context, rng pdfPageRange, prefix string) error,
+	expectedTotal int,
+) error {
+	runCtx, cancelAll := context.WithCancel(ctx)
+	defer cancelAll()
+
+	chunkDirs := make([]string, len(chunks))
+	for i := range chunks {
+		dir := filepath.Join(outDir, fmt.Sprintf(".chunk-%04d", i))
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return err
+		}
+		chunkDirs[i] = dir
+	}
+
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	for i, rng := range chunks {
+		wg.Add(1)
+		go func(idx int, r pdfPageRange, dir string) {
+			defer wg.Done()
+			if err := runChunk(runCtx, r, filepath.Join(dir, "page")); err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+					cancelAll()
+				}
+				errMu.Unlock()
+			}
+		}(i, rng, chunkDirs[i])
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+
+	// Flatten chunk outputs into deterministic 1-based page-0001.<ext> filenames in exact page order.
+	pageSeq := 0
+	for i, dir := range chunkDirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if e.IsDir() {
+				return fmt.Errorf("unexpected directory in PDF extraction output")
+			}
+			ext := strings.ToLower(filepath.Ext(e.Name()))
+			if ext != ".jpg" && ext != ".jpeg" && ext != ".png" {
+				return fmt.Errorf("unsupported extracted image format %s", ext)
+			}
+			names = append(names, e.Name())
+		}
+		expectedChunk := chunks[i].Last - chunks[i].First + 1
+		if len(names) != expectedChunk {
+			return fmt.Errorf("extracted %d images for pages %d-%d, expected %d", len(names), chunks[i].First, chunks[i].Last, expectedChunk)
+		}
+		sortPDFChunkFilenames(names)
+		for _, name := range names {
+			pageSeq++
+			ext := strings.ToLower(filepath.Ext(name))
+			dstName := fmt.Sprintf("page-%04d%s", pageSeq, ext)
+			if err := os.Rename(filepath.Join(dir, name), filepath.Join(outDir, dstName)); err != nil {
+				return err
+			}
+		}
+		_ = os.RemoveAll(dir)
+	}
+	if pageSeq != expectedTotal {
+		return fmt.Errorf("extracted %d images, expected %d", pageSeq, expectedTotal)
 	}
 	return nil
+}
+
+func sortPDFChunkFilenames(names []string) {
+	extractNum := func(name string) (int, bool) {
+		stem := strings.TrimSuffix(name, filepath.Ext(name))
+		idx := strings.LastIndex(stem, "-")
+		if idx < 0 || idx+1 >= len(stem) {
+			return 0, false
+		}
+		n, err := strconv.Atoi(stem[idx+1:])
+		return n, err == nil
+	}
+	sort.Slice(names, func(i, j int) bool {
+		ni, oki := extractNum(names[i])
+		nj, okj := extractNum(names[j])
+		if oki && okj && ni != nj {
+			return ni < nj
+		}
+		return names[i] < names[j]
+	})
 }
 
 func parsePDFInfo(output string) (pages int, rot int, err error) {
@@ -489,6 +665,13 @@ func parsePDFInfo(output string) (pages int, rot int, err error) {
 // validatePDFImagesList verifies that every page 1..pageCount contains exactly one plain
 // non-CMYK image with no masks/stencils, making lossless pdfimages extraction safe.
 func validatePDFImagesList(output string, pageCount int) error {
+	_, err := inspectPDFImagesList(output, pageCount)
+	return err
+}
+
+// inspectPDFImagesList validates pdfimages -list output and reports whether any embedded page
+// uses a non-JPEG encoding (e.g. FlateDecode "image") that benefits from parallel PNG conversion.
+func inspectPDFImagesList(output string, pageCount int) (hasNonJPEG bool, err error) {
 	lines := strings.Split(output, "\n")
 	sepIdx := -1
 	for i, line := range lines {
@@ -498,7 +681,7 @@ func validatePDFImagesList(output string, pageCount int) error {
 		}
 	}
 	if sepIdx < 0 {
-		return fmt.Errorf("pdfimages -list missing header separator")
+		return false, fmt.Errorf("pdfimages -list missing header separator")
 	}
 
 	seenPages := make(map[int]int, pageCount)
@@ -507,30 +690,34 @@ func validatePDFImagesList(output string, pageCount int) error {
 		if len(fields) < 9 {
 			continue
 		}
-		pageNum, err := strconv.Atoi(fields[0])
-		if err != nil || pageNum < 1 || pageNum > pageCount {
-			return fmt.Errorf("unexpected page number %q in pdfimages -list", fields[0])
+		pageNum, convErr := strconv.Atoi(fields[0])
+		if convErr != nil || pageNum < 1 || pageNum > pageCount {
+			return false, fmt.Errorf("unexpected page number %q in pdfimages -list", fields[0])
 		}
 		imgType := strings.ToLower(fields[2])
 		if imgType != "image" {
-			return fmt.Errorf("unsupported image type %q on page %d", imgType, pageNum)
+			return false, fmt.Errorf("unsupported image type %q on page %d", imgType, pageNum)
 		}
 		colorSpace := strings.ToLower(fields[5])
 		switch colorSpace {
 		case "rgb", "gray", "index":
 		default:
-			return fmt.Errorf("unsupported color space %q on page %d", colorSpace, pageNum)
+			return false, fmt.Errorf("unsupported color space %q on page %d", colorSpace, pageNum)
+		}
+		enc := strings.ToLower(fields[8])
+		if enc != "jpeg" {
+			hasNonJPEG = true
 		}
 		seenPages[pageNum]++
 		if seenPages[pageNum] > 1 {
-			return fmt.Errorf("multiple images on page %d", pageNum)
+			return false, fmt.Errorf("multiple images on page %d", pageNum)
 		}
 	}
 
 	if len(seenPages) != pageCount {
-		return fmt.Errorf("only %d of %d pages contain images", len(seenPages), pageCount)
+		return false, fmt.Errorf("only %d of %d pages contain images", len(seenPages), pageCount)
 	}
-	return nil
+	return hasNonJPEG, nil
 }
 
 func packDirToCBZ(srcDir, dstPath string) error {

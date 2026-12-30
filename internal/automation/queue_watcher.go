@@ -199,6 +199,20 @@ func (w *queueWatcher) setBaseContext(ctx context.Context) {
 	w.ctxMu.Unlock()
 }
 
+func (w *queueWatcher) hasBaseContext() bool {
+	w.ctxMu.RLock()
+	ok := w.baseCtx != nil
+	w.ctxMu.RUnlock()
+	return ok
+}
+
+func (w *queueWatcher) hasSubscribers() bool {
+	w.subMu.RLock()
+	ok := len(w.subs) > 0
+	w.subMu.RUnlock()
+	return ok
+}
+
 func (w *queueWatcher) context() context.Context {
 	w.ctxMu.RLock()
 	ctx := w.baseCtx
@@ -341,7 +355,7 @@ func (s *Service) pollQueue(ctx context.Context, advanceCooldown bool) (*QueueSn
 				}
 			}
 		} else {
-			if prev != nil && prev.wasIncomplete && it.ImportState != "imported" {
+			if prev != nil && prev.wasIncomplete && it.ImportState != "imported" && it.ImportState != "importing" {
 				newlyCompleted = true
 			} else if prev == nil && inGrace && w.hasBaseline {
 				// Fast downloads (e.g. Usenet/SABnzbd finishing in <2s) may appear directly

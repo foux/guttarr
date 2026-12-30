@@ -99,10 +99,16 @@ export function ManualImportModal({
     };
   }, [item.client_id, item.id, item.isFolder, clientLookupAttempt]);
 
+  const importingCount = useMemo(
+    () => rows.filter((r) => Boolean(r.candidate.importing)).length,
+    [rows],
+  );
+
   const unselectedRemainingCount = useMemo(() => {
     return rows.filter(
       (r) =>
         !r.selected &&
+        !r.candidate.importing &&
         !r.candidate.alt_format_skipped &&
         !r.candidate.already_on_disk &&
         !r.candidate.already_imported,
@@ -189,7 +195,7 @@ export function ManualImportModal({
 
         const initialRows: DraftRow[] = insp.files.map((c) => ({
           candidate: c,
-          selected: c.default_selected,
+          selected: c.importing ? false : c.default_selected,
           seriesId: c.series_id ?? '',
           issueId: c.issue_id ?? '',
         }));
@@ -317,6 +323,9 @@ export function ManualImportModal({
     const issues = await ensureSeriesIssues(applyAllSeriesId);
     setRows((prev) =>
       prev.map((r) => {
+        if (r.candidate.importing) {
+          return r;
+        }
         const keepIssue = issues.some((x) => x.id === r.issueId);
         if (keepIssue) {
           return { ...r, seriesId: applyAllSeriesId };
@@ -459,6 +468,16 @@ export function ManualImportModal({
           </span>
         </div>
 
+        {importingCount > 0 && (
+          <div className="flex items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-5 py-2.5 text-xs text-amber-200">
+            <span className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-400" />
+            <span>
+              {importingCount} file(s) in this location are currently being imported by another
+              operation and cannot be selected until finished.
+            </span>
+          </div>
+        )}
+
         {error && (
           <div className="border-b border-red-500/30 bg-red-500/10 px-5 py-2.5 text-xs text-red-200">
             {error}
@@ -503,8 +522,16 @@ export function ManualImportModal({
                     Boolean(row.seriesId && row.issueId) &&
                     (stats.targetCounts[dupKey] ?? 0) > 1;
 
+                  const isRowImporting = Boolean(row.candidate.importing);
                   let statusEl: React.ReactNode;
-                  if (!row.selected) {
+                  if (isRowImporting) {
+                    statusEl = (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
+                        <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
+                        Importing…
+                      </span>
+                    );
+                  } else if (!row.selected) {
                     if (row.candidate.alt_format_skipped) {
                       statusEl = (
                         <span className="inline-flex rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-400">
@@ -553,15 +580,22 @@ export function ManualImportModal({
                   return (
                     <tr
                       key={row.candidate.path}
-                      className={!row.selected ? 'opacity-60' : undefined}
+                      className={
+                        isRowImporting
+                          ? 'bg-amber-500/[0.04] opacity-75'
+                          : !row.selected
+                            ? 'opacity-60'
+                            : undefined
+                      }
                     >
                       <td className="px-4 py-2.5">
                         <input
                           type="checkbox"
                           aria-label={`Select ${row.candidate.relative_name}`}
                           checked={row.selected}
+                          disabled={isRowImporting}
                           onChange={(e) => handleToggleSelected(idx, e.target.checked)}
-                          className="h-4 w-4 cursor-pointer accent-amber-500"
+                          className="h-4 w-4 cursor-pointer accent-amber-500 disabled:cursor-not-allowed disabled:opacity-40"
                         />
                       </td>
                       <td className="px-3 py-2.5">
@@ -577,8 +611,9 @@ export function ManualImportModal({
                         <select
                           aria-label={`Series for ${row.candidate.relative_name}`}
                           value={row.seriesId}
+                          disabled={isRowImporting}
                           onChange={(e) => void handleRowSeriesChange(idx, e.target.value)}
-                          className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-amber-500 focus:outline-none"
+                          className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-amber-500 focus:outline-none disabled:opacity-40"
                         >
                           <option value="">— Choose series —</option>
                           {seriesList.map((s) => (
@@ -592,7 +627,7 @@ export function ManualImportModal({
                         <select
                           aria-label={`Issue for ${row.candidate.relative_name}`}
                           value={row.issueId}
-                          disabled={!row.seriesId || isLoadingIssues}
+                          disabled={isRowImporting || !row.seriesId || isLoadingIssues}
                           onChange={(e) => handleRowIssueChange(idx, e.target.value)}
                           className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-amber-500 focus:outline-none disabled:opacity-40"
                         >

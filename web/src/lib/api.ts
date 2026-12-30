@@ -426,6 +426,7 @@ export interface QueueItem {
   added_at?: string;
   local_path?: string;
   import_state?:
+    | 'importing'
     | 'downloading'
     | 'stalled'
     | 'pending_import'
@@ -458,6 +459,7 @@ export interface ImportFileCandidate {
   issue_id?: string;
   already_on_disk: boolean;
   already_imported?: boolean;
+  importing?: boolean;
   alt_format_skipped: boolean;
   default_selected: boolean;
   note?: string;

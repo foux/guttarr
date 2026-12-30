@@ -35,20 +35,22 @@ type QueueSortKey = 'status' | 'added' | 'title' | 'size';
 
 function importStatePriority(state?: QueueItem['import_state']): number {
   switch (state) {
-    case 'downloading':
+    case 'importing':
       return 0;
-    case 'needs_manual_import':
+    case 'downloading':
       return 1;
-    case 'partial':
+    case 'needs_manual_import':
       return 2;
-    case 'pending_import':
+    case 'partial':
       return 3;
-    case 'stalled':
+    case 'pending_import':
       return 4;
-    case 'imported':
+    case 'stalled':
       return 5;
-    default:
+    case 'imported':
       return 6;
+    default:
+      return 7;
   }
 }
 
@@ -66,6 +68,13 @@ function formatAddedAt(iso?: string): string {
 
 function renderImportBadge(item: QueueItem) {
   switch (item.import_state) {
+    case 'importing':
+      return (
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
+          <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
+          Importing…
+        </span>
+      );
     case 'imported':
       return (
         <span className="inline-flex rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
@@ -529,6 +538,7 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
               <tbody className="divide-y divide-zinc-800">
                 {visibleItems.map((it) => {
                   const isCompleted = it.status === 'completed';
+                  const isImporting = it.import_state === 'importing';
                   const needsAction =
                     it.import_state === 'needs_manual_import' ||
                     it.import_state === 'partial' ||
@@ -536,12 +546,22 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
                   return (
                     <tr
                       key={`${it.client_id}-${it.id}`}
-                      className={it.import_state === 'imported' ? 'opacity-70' : undefined}
+                      className={
+                        isImporting
+                          ? 'bg-amber-500/[0.05]'
+                          : it.import_state === 'imported'
+                            ? 'opacity-70'
+                            : undefined
+                      }
                     >
                       <td className="px-4 py-2.5">
                         <div className="break-words font-mono text-zinc-100">{it.title}</div>
                         {(it.import_detail || (it.file_count ?? 0) > 1) && (
-                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+                          <div
+                            className={`mt-0.5 flex flex-wrap items-center gap-2 text-[11px] ${
+                              isImporting ? 'text-amber-300/90' : 'text-zinc-400'
+                            }`}
+                          >
                             {it.import_detail && <span>{it.import_detail}</span>}
                             {(it.file_count ?? 0) > 1 && (
                               <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
@@ -564,27 +584,49 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
                         {formatAddedAt(it.added_at)}
                       </td>
                       <td className="w-36 px-3 py-2.5">
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-                          <div
-                            className={`h-full transition-all duration-300 ${
-                              it.progress_pct >= 100
-                                ? 'bg-emerald-400'
-                                : it.import_state === 'stalled'
-                                  ? 'bg-zinc-500'
-                                  : 'bg-amber-500'
-                            }`}
-                            style={{ width: `${Math.min(100, Math.round(it.progress_pct))}%` }}
-                          />
-                        </div>
-                        <div className="mt-0.5 font-mono text-[10px] text-zinc-400">
-                          {Math.round(it.progress_pct)}%
-                          {it.speed_bytes > 0 ? ` · ${formatBytes(it.speed_bytes)}/s` : ''}
-                        </div>
+                        {isImporting ? (
+                          <>
+                            <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                              <div className="guttarr-indeterminate absolute inset-y-0 w-2/5 rounded-full bg-amber-400" />
+                            </div>
+                            <div className="mt-0.5 font-mono text-[10px] text-amber-300">
+                              100% · Converting / Importing
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                              <div
+                                className={`h-full transition-all duration-300 ${
+                                  it.progress_pct >= 100
+                                    ? 'bg-emerald-400'
+                                    : it.import_state === 'stalled'
+                                      ? 'bg-zinc-500'
+                                      : 'bg-amber-500'
+                                }`}
+                                style={{ width: `${Math.min(100, Math.round(it.progress_pct))}%` }}
+                              />
+                            </div>
+                            <div className="mt-0.5 font-mono text-[10px] text-zinc-400">
+                              {Math.round(it.progress_pct)}%
+                              {it.speed_bytes > 0 ? ` · ${formatBytes(it.speed_bytes)}/s` : ''}
+                            </div>
+                          </>
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5">{renderImportBadge(it)}</td>
                       {isAdmin && (
                         <td className="whitespace-nowrap px-4 py-2.5 text-right">
-                          {isCompleted ? (
+                          {isImporting ? (
+                            <button
+                              type="button"
+                              disabled
+                              title="Import already in progress — wait for conversion/import to finish"
+                              className="cursor-not-allowed rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300/70 opacity-75"
+                            >
+                              ⏳ Importing…
+                            </button>
+                          ) : isCompleted ? (
                             <button
                               type="button"
                               onClick={() => setManualImportItem(it)}

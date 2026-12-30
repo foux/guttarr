@@ -76,7 +76,9 @@ type Service struct {
 	mu                 sync.Mutex
 	running            map[string]bool
 	pendingPostImports map[string]pendingPostImportAction
+	importGuard        *importGuard
 	watcher            *queueWatcher
+	beforeImportHook   func(ctx context.Context, seriesID, issueID, srcPath string)
 }
 
 // NewService creates a new automation service.
@@ -103,6 +105,7 @@ func NewService(
 		jobs:               jt,
 		running:            make(map[string]bool),
 		pendingPostImports: make(map[string]pendingPostImportAction),
+		importGuard:        newImportGuard(),
 		watcher:            newQueueWatcher(),
 	}
 }
@@ -496,6 +499,9 @@ func normalizeForMatch(s string) string {
 }
 
 func (s *Service) importSingleFile(ctx context.Context, settings *files.FileManagementSettings, seriesID, issueID, srcPath string) (string, error) {
+	if hook := s.beforeImportHook; hook != nil {
+		hook(ctx, seriesID, issueID, srcPath)
+	}
 	// Best-effort per-book metadata enrichment on auto-import before renaming & embedding ComicInfo.xml.
 	if s.library != nil {
 		var alreadyEnriched int
