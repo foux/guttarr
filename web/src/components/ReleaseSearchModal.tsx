@@ -103,8 +103,28 @@ function useIsMobileViewport(): boolean {
   return isMobile;
 }
 
+function ExternalLinkIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-3 w-3"
+    >
+      <path d="M6.5 3.5H3.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3" />
+      <path d="M9.5 2.5h4v4" />
+      <path d="M13.5 2.5 7.5 8.5" />
+    </svg>
+  );
+}
+
 function releaseKey(r: ReleaseItem): string {
-  return r.guid || `${r.indexer}-${r.title}`;
+  if (r.guid) return `guid:${r.guid}`;
+  return `fallback:${JSON.stringify([r.indexer, r.title])}`;
 }
 
 export function ReleaseSearchModal({
@@ -407,12 +427,12 @@ export function ReleaseSearchModal({
   }
 
   function renderPeersBadge(r: ReleaseItem) {
-    const key = releaseKey(r);
+    const testId = r.guid || releaseKey(r);
     if (r.protocol === 'usenet') {
       const title = `Usenet NZB${r.grabs ? ` · ${r.grabs} grabs` : ''}`;
       return (
         <span
-          data-testid={`peers-badge-${key}`}
+          data-testid={`peers-badge-${testId}`}
           title={title}
           className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold whitespace-nowrap text-sky-300"
         >
@@ -434,7 +454,7 @@ export function ReleaseSearchModal({
 
     return (
       <span
-        data-testid={`peers-badge-${key}`}
+        data-testid={`peers-badge-${testId}`}
         title={title}
         className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold whitespace-nowrap ${pillClasses}`}
       >
@@ -838,8 +858,10 @@ export function ReleaseSearchModal({
                     key={key}
                     className={`space-y-2 p-3 transition ${isDead ? 'opacity-80 hover:opacity-100' : ''}`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="break-words font-mono text-xs text-zinc-200">{r.title}</div>
+                    <div className="flex min-w-0 items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 font-mono text-xs text-zinc-200 [overflow-wrap:anywhere]">
+                        {r.title}
+                      </div>
                       {infoHref && (
                         <a
                           href={infoHref}
@@ -847,9 +869,9 @@ export function ReleaseSearchModal({
                           rel="noopener noreferrer"
                           aria-label={`View release details on ${r.indexer}`}
                           title={`View release details on ${r.indexer}`}
-                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border border-zinc-700 bg-zinc-900 text-[10px] text-zinc-400 hover:border-amber-500/60 hover:text-amber-300"
+                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border border-zinc-700 bg-zinc-900 text-zinc-400 transition hover:border-amber-500/60 hover:text-amber-300"
                         >
-                          ↗
+                          <ExternalLinkIcon />
                         </a>
                       )}
                     </div>
@@ -931,9 +953,11 @@ export function ReleaseSearchModal({
                       key={key}
                       className={`transition hover:bg-zinc-900/60 ${isDead ? 'opacity-80 hover:opacity-100' : ''}`}
                     >
-                      <td className="max-w-sm break-words px-3 py-2.5">
-                        <div className="flex items-start gap-1.5">
-                          <div className="font-mono text-zinc-200">{r.title}</div>
+                      <td className="min-w-[220px] max-w-md px-3 py-2.5">
+                        <div className="flex min-w-0 max-w-md items-start gap-1.5">
+                          <div className="min-w-0 flex-1 font-mono text-zinc-200 [overflow-wrap:anywhere]">
+                            {r.title}
+                          </div>
                           {infoHref && (
                             <a
                               href={infoHref}
@@ -941,9 +965,9 @@ export function ReleaseSearchModal({
                               rel="noopener noreferrer"
                               aria-label={`View release details on ${r.indexer}`}
                               title={`View release details on ${r.indexer}`}
-                              className="mt-0.5 inline-flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded border border-zinc-700 bg-zinc-900 text-[10px] text-zinc-400 hover:border-amber-500/60 hover:text-amber-300"
+                              className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border border-zinc-700 bg-zinc-900 text-zinc-400 transition hover:border-amber-500/60 hover:text-amber-300"
                             >
-                              ↗
+                              <ExternalLinkIcon />
                             </a>
                           )}
                         </div>

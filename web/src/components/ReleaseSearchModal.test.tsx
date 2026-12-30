@@ -262,6 +262,12 @@ describe('ReleaseSearchModal smart search', () => {
     expect(infoLinks).toHaveLength(2);
     expect(infoLinks[0]).toHaveAttribute('href', 'https://ygg.local/torrent/101');
     expect(infoLinks[0]).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(infoLinks[0].querySelector('svg')).not.toBeNull();
+
+    // Long dotted release titles wrap inside their cell without overflowing flex boundaries.
+    const titleEl = screen.getByText('Gaston.T23.FR.CBZ-TeamBD');
+    expect(titleEl.className).toContain('min-w-0');
+    expect(titleEl.className).toContain('[overflow-wrap:anywhere]');
 
     // Hide 0 seeders hides dead torrent but keeps seeded torrents AND Usenet releases.
     fireEvent.click(screen.getByRole('button', { name: /Hide 0 seeders/i }));

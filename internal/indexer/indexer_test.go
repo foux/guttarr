@@ -308,10 +308,18 @@ func TestReleaseMetadataNormalizationAndFlags(t *testing.T) {
     <item>
       <title>Gaston.T23.EN.EPUB</title>
       <guid>t-hl</guid>
-      <pubDate>not-a-date</pubDate>
+      <pubDate>Tue, 10 Nov 2026 12:00:00 EST</pubDate>
       <enclosure url="https://tracker.local/dl/43.torrent" length="41000000" />
       <torznab:attr name="seeders" value="2" />
       <torznab:attr name="downloadvolumefactor" value="0.5" />
+    </item>
+    <item>
+      <title>Gaston.T23.EN.CBR</title>
+      <guid>t-quarter</guid>
+      <pubDate>not-a-date</pubDate>
+      <enclosure url="https://tracker.local/dl/44.torrent" length="42000000" />
+      <torznab:attr name="seeders" value="4" />
+      <torznab:attr name="downloadvolumefactor" value="0.25" />
     </item>
   </channel>
 </rss>`))
@@ -326,7 +334,7 @@ func TestReleaseMetadataNormalizationAndFlags(t *testing.T) {
 
 	rels, err := svc.SearchReleases(ctx, "Gaston 23")
 	require.NoError(t, err)
-	require.Len(t, rels, 4)
+	require.Len(t, rels, 5)
 
 	byGUID := make(map[string]indexer.Release, len(rels))
 	for _, r := range rels {
@@ -350,6 +358,11 @@ func TestReleaseMetadataNormalizationAndFlags(t *testing.T) {
 	assert.Contains(t, tFL.IndexerFlags, "freeleech")
 
 	tHL := byGUID["t-hl"]
-	assert.Equal(t, "", tHL.PublishDate)
+	assert.Equal(t, "2026-11-10T17:00:00Z", tHL.PublishDate)
 	assert.Contains(t, tHL.IndexerFlags, "halfleech")
+
+	tQuarter := byGUID["t-quarter"]
+	assert.Equal(t, "", tQuarter.PublishDate)
+	assert.NotContains(t, tQuarter.IndexerFlags, "halfleech")
+	assert.NotContains(t, tQuarter.IndexerFlags, "freeleech")
 }

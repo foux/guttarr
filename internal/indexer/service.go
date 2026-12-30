@@ -887,7 +887,7 @@ func (s *Service) searchTorznab(ctx context.Context, name, proto, rawURL, apiKey
 				if f, err := strconv.ParseFloat(strings.TrimSpace(a.Value), 64); err == nil {
 					if f == 0 {
 						flags = append(flags, "freeleech")
-					} else if f > 0 && f <= 0.5 {
+					} else if f == 0.5 {
 						flags = append(flags, "halfleech")
 					}
 				}
@@ -927,13 +927,43 @@ var publishDateLayouts = []string{
 	time.RFC3339Nano,
 	time.RFC3339,
 	time.RFC1123Z,
-	time.RFC1123,
 	time.RFC822Z,
-	time.RFC822,
 	"Mon, 2 Jan 2006 15:04:05 -0700",
-	"Mon, 2 Jan 2006 15:04:05 MST",
 	"2006-01-02T15:04:05",
 	"2006-01-02 15:04:05",
+}
+
+var namedRSSZoneOffsets = map[string]string{
+	"UTC":  "+0000",
+	"GMT":  "+0000",
+	"UT":   "+0000",
+	"WET":  "+0000",
+	"WEST": "+0100",
+	"BST":  "+0100",
+	"CET":  "+0100",
+	"CEST": "+0200",
+	"EET":  "+0200",
+	"EEST": "+0300",
+	"EST":  "-0500",
+	"EDT":  "-0400",
+	"CST":  "-0600",
+	"CDT":  "-0500",
+	"MST":  "-0700",
+	"MDT":  "-0600",
+	"PST":  "-0800",
+	"PDT":  "-0700",
+}
+
+func resolveNamedRSSZone(s string) string {
+	idx := strings.LastIndexByte(s, ' ')
+	if idx < 0 {
+		return s
+	}
+	zone := strings.ToUpper(strings.TrimSpace(s[idx+1:]))
+	if offset, ok := namedRSSZoneOffsets[zone]; ok {
+		return s[:idx+1] + offset
+	}
+	return s
 }
 
 func normalizePublishDate(raw string) string {
@@ -941,6 +971,7 @@ func normalizePublishDate(raw string) string {
 	if s == "" {
 		return ""
 	}
+	s = resolveNamedRSSZone(s)
 	for _, layout := range publishDateLayouts {
 		if t, err := time.Parse(layout, s); err == nil {
 			if t.Year() < 1971 {
