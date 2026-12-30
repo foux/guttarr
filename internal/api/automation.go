@@ -416,6 +416,9 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 		}
 		res, err := s.automation.ExecuteManualImport(ctx, input.Body)
 		if err != nil {
+			if errors.Is(err, automation.ErrImportInProgress) {
+				return nil, huma.Error409Conflict(err.Error())
+			}
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		return &struct{ Body automation.ManualImportResult }{Body: *res}, nil

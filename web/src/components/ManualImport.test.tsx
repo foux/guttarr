@@ -423,4 +423,222 @@ describe('ActivityQueueView & ManualImportModal', () => {
       ],
     });
   });
+
+  it('shows live Importing… badge via SSE, disables Manual Import on active row, and guards importing rows in ManualImportModal', async () => {
+    let t07StillImporting = true;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/queue') {
+        return jsonResponse({
+          items: [
+            {
+              id: 'q-pdf',
+              client_id: 'c1',
+              client_name: 'qBittorrent',
+              client_type: 'qbittorrent',
+              title: 'Monstress.T07.TPB.PDF',
+              status: 'completed',
+              progress_pct: 100,
+              size_bytes: 248_000_000,
+              speed_bytes: 0,
+              save_path: '/downloads/Monstress.T07.TPB.PDF',
+              local_path: '/downloads/Monstress.T07.TPB.PDF',
+              category: 'guttarr',
+              import_state: 'pending_import',
+              import_detail: 'Ready: 1 file(s) awaiting auto-import',
+              file_count: 1,
+            },
+            {
+              id: 'q-pack',
+              client_id: 'c1',
+              client_name: 'SABnzbd',
+              client_type: 'sabnzbd',
+              title: 'Monstress.Pack.PDF',
+              status: 'completed',
+              progress_pct: 100,
+              size_bytes: 500_000_000,
+              speed_bytes: 0,
+              save_path: '/downloads/Monstress.Pack.PDF',
+              local_path: '/downloads/Monstress.Pack.PDF',
+              category: 'guttarr',
+              import_state: 'partial',
+              import_detail: '1 new to import',
+              file_count: 2,
+            },
+          ],
+          watcher: {
+            state: 'idle',
+            poll_interval_ms: 0,
+            active_count: 0,
+            stalled_count: 0,
+          },
+        });
+      }
+      if (url === '/api/v1/jobs') {
+        return jsonResponse({ jobs: [] });
+      }
+      if (url === '/api/v1/download-clients') {
+        return jsonResponse({
+          clients: [
+            {
+              id: 'c1',
+              name: 'SABnzbd',
+              client_type: 'sabnzbd',
+              remove_completed: true,
+              enabled: true,
+            },
+          ],
+        });
+      }
+      if (url === '/api/v1/import/inspect') {
+        return jsonResponse({
+          title: 'Monstress.Pack.PDF',
+          local_path: '/downloads/Monstress.Pack.PDF',
+          files: [
+            {
+              path: '/downloads/Monstress.Pack.PDF/Monstress.T07.pdf',
+              relative_name: 'Monstress.T07.pdf',
+              format: 'pdf',
+              size_bytes: 248_000_000,
+              series_id: 'ser-mon',
+              issue_id: 'iss-7',
+              already_on_disk: false,
+              importing: t07StillImporting,
+              alt_format_skipped: false,
+              default_selected: !t07StillImporting,
+              note: t07StillImporting ? 'Currently importing' : 'Ready to import',
+            },
+            {
+              path: '/downloads/Monstress.Pack.PDF/Monstress.T08.pdf',
+              relative_name: 'Monstress.T08.pdf',
+              format: 'pdf',
+              size_bytes: 252_000_000,
+              series_id: 'ser-mon',
+              issue_id: 'iss-8',
+              already_on_disk: false,
+              importing: false,
+              alt_format_skipped: false,
+              default_selected: true,
+              note: 'Ready to import',
+            },
+          ],
+        });
+      }
+      if (url === '/api/v1/series') {
+        return jsonResponse({ series: [{ id: 'ser-mon', title: 'Monstress' }] });
+      }
+      if (url === '/api/v1/series/ser-mon') {
+        return jsonResponse({
+          id: 'ser-mon',
+          title: 'Monstress',
+          issues: [
+            { id: 'iss-7', number: '7', title: 'Devourer' },
+            { id: 'iss-8', number: '8', title: 'Inferno' },
+          ],
+        });
+      }
+      if (url === '/api/v1/import/manual') {
+        return jsonResponse(
+          { detail: 'import already in progress: file "Monstress.T08.pdf" is already being imported' },
+          409,
+        );
+      }
+      return jsonResponse({});
+    });
+
+    render(<ActivityQueueView isAdmin />);
+
+    expect(await screen.findByText('Monstress.T07.TPB.PDF')).toBeInTheDocument();
+    expect(screen.getByText('⏳ Pending Import')).toBeInTheDocument();
+
+    // SSE pushes live "importing" state for Monstress.T07.TPB.PDF.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('guttarr:queue-update', {
+          detail: {
+            items: [
+              {
+                id: 'q-pdf',
+                client_id: 'c1',
+                client_name: 'qBittorrent',
+                client_type: 'qbittorrent',
+                title: 'Monstress.T07.TPB.PDF',
+                status: 'completed',
+                progress_pct: 100,
+                size_bytes: 248_000_000,
+                speed_bytes: 0,
+                save_path: '/downloads/Monstress.T07.TPB.PDF',
+                local_path: '/downloads/Monstress.T07.TPB.PDF',
+                category: 'guttarr',
+                import_state: 'importing',
+                import_detail: 'Auto-importing Monstress.T07.pdf…',
+                file_count: 1,
+              },
+              {
+                id: 'q-pack',
+                client_id: 'c1',
+                client_name: 'qBittorrent',
+                client_type: 'qbittorrent',
+                title: 'Monstress.Pack.PDF',
+                status: 'completed',
+                progress_pct: 100,
+                size_bytes: 500_000_000,
+                speed_bytes: 0,
+                save_path: '/downloads/Monstress.Pack.PDF',
+                local_path: '/downloads/Monstress.Pack.PDF',
+                category: 'guttarr',
+                import_state: 'partial',
+                import_detail: '1 new to import',
+                file_count: 2,
+              },
+            ],
+            watcher: {
+              state: 'idle',
+              poll_interval_ms: 0,
+              active_count: 0,
+              stalled_count: 0,
+            },
+          },
+        }),
+      );
+    });
+
+    // Importing row sorts first, displays live badge + detail, and disables its action button.
+    const rows = screen.getAllByRole('row');
+    expect(rows[1].textContent).toContain('Monstress.T07.TPB.PDF');
+    expect(screen.getByText('Importing…')).toBeInTheDocument();
+    expect(screen.getByText('Auto-importing Monstress.T07.pdf…')).toBeInTheDocument();
+    const importingBtn = screen.getByRole('button', { name: '⏳ Importing…' });
+    expect(importingBtn).toBeDisabled();
+
+    // Open Manual Import on the partial pack where T07 is actively importing.
+    const manualBtn = screen.getByRole('button', { name: '📥 Manual Import' });
+    fireEvent.click(manualBtn);
+
+    expect(await screen.findByText('Monstress.T07.pdf')).toBeInTheDocument();
+    expect(screen.getByText(/currently being imported/i)).toBeInTheDocument();
+    const busyCheckbox = screen.getByLabelText('Select Monstress.T07.pdf') as HTMLInputElement;
+    expect(busyCheckbox.disabled).toBe(true);
+    expect(busyCheckbox.checked).toBe(false);
+
+    // Importing sibling counts as an unfinished remaining file -> post-import NZB cleanup MUST default unchecked!
+    const cleanupCheckbox = await screen.findByLabelText(/Remove NZB from SABnzbd history/i) as HTMLInputElement;
+    expect(cleanupCheckbox.checked).toBe(false);
+    expect(screen.getByText(/1 unselected file\(s\) remain/i)).toBeInTheDocument();
+
+    // Submitting T08 when backend returns 409 Conflict shows the error clearly.
+    fireEvent.click(screen.getByRole('button', { name: /Import 1 selected file\(s\)/i }));
+    expect(await screen.findByText(/import already in progress/i)).toBeInTheDocument();
+
+    // When the background import of T07 finishes/fails and SSE fires, T07 refreshes and becomes selectable again!
+    t07StillImporting = false;
+    act(() => {
+      window.dispatchEvent(new CustomEvent('guttarr:queue-update', { detail: { items: [] } }));
+    });
+    await waitFor(() => {
+      expect((screen.getByLabelText('Select Monstress.T07.pdf') as HTMLInputElement).disabled).toBe(false);
+    });
+    expect((screen.getByLabelText('Select Monstress.T07.pdf') as HTMLInputElement).checked).toBe(true);
+  });
 });
