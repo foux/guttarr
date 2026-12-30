@@ -371,6 +371,8 @@ export interface ReleaseItem {
   size_bytes: number;
   seeders: number;
   peers: number;
+  grabs?: number;
+  indexer_flags?: string[];
   publish_date: string;
   matches_target: boolean;
   match_kind?: 'exact' | 'title' | 'pack' | '';
