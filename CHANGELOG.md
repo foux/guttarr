@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.0](https://github.com/guttarr/guttarr/compare/v0.4.0...v0.5.0) (2026-12-30)
+
+
+### Features
+
+* **import:** live importing status, concurrency guard, and parallel PDF conversion ([#98](https://github.com/guttarr/guttarr/issues/98)) ([0380ce8](https://github.com/guttarr/guttarr/commit/0380ce8efc86c26133b3546dbe1b8393bcf3cce4))
+* **metadata:** add MangaDex metadata provider ([#97](https://github.com/guttarr/guttarr/issues/97)) ([c534289](https://github.com/guttarr/guttarr/commit/c534289bb13245b4a97ebcd823101df6ed40f31a))
+* **metadata:** add Metron (metron.cloud) metadata provider ([#96](https://github.com/guttarr/guttarr/issues/96)) ([96dc7fc](https://github.com/guttarr/guttarr/commit/96dc7fcf45a0481d1916dfa504ca705a3d18690b))
+* **metadata:** enable/disable metadata providers cleanly and support optional username credentials ([#95](https://github.com/guttarr/guttarr/issues/95)) ([6cba650](https://github.com/guttarr/guttarr/commit/6cba6503c38d21c340fb73842ff53a78e38894d6))
+* **notify:** include metadata provider links in notifications ([#90](https://github.com/guttarr/guttarr/issues/90)) ([fda6f7d](https://github.com/guttarr/guttarr/commit/fda6f7d6138c471bd848c6bc56ebe6a22f5ecb44))
+
 ## [0.4.0](https://github.com/guttarr/guttarr/compare/v0.3.0...v0.4.0) (2026-12-30)
 
 
