@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   api,
   type DiscoveredFolder,
+  type MetadataProviderConfig,
   type RootFolder,
   type SeriesSearchResult,
 } from '../lib/api';
@@ -13,6 +14,7 @@ interface ImportLibraryViewProps {
 
 export function ImportLibraryView({ onImported }: ImportLibraryViewProps) {
   const [rootFolders, setRootFolders] = useState<RootFolder[]>([]);
+  const [providers, setProviders] = useState<MetadataProviderConfig[]>([]);
   const [selectedRootID, setSelectedRootID] = useState('');
   const [folders, setFolders] = useState<DiscoveredFolder[]>([]);
   const [filterText, setFilterText] = useState('');
@@ -41,6 +43,10 @@ export function ImportLibraryView({ onImported }: ImportLibraryViewProps) {
       .catch((err: unknown) => {
         setError(err instanceof Error ? err.message : 'Failed to load root folders');
       });
+    api
+      .listProviders()
+      .then((res) => setProviders(res.providers ?? []))
+      .catch(() => {});
   }, []);
 
   const discover = useCallback(async (rfId: string) => {
@@ -109,7 +115,11 @@ export function ImportLibraryView({ onImported }: ImportLibraryViewProps) {
   }
 
   function openMatcher(folder: DiscoveredFolder) {
-    const defaultProv = currentRoot?.default_metadata_provider || 'all';
+    const candidate = currentRoot?.default_metadata_provider || '';
+    const isEnabled =
+      candidate !== '' &&
+      (providers.length === 0 || providers.some((p) => p.id === candidate && p.enabled));
+    const defaultProv = isEnabled ? candidate : 'all';
     setMatchingFolder(folder);
     setSearchQuery(folder.parsed_title);
     setSearchProvider(defaultProv);
@@ -296,8 +306,13 @@ export function ImportLibraryView({ onImported }: ImportLibraryViewProps) {
                 className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-white"
               >
                 <option value="all">All Enabled</option>
-                <option value="bedetheque">Bedetheque</option>
-                <option value="comicvine">Comic Vine</option>
+                {providers
+                  .filter((p) => p.enabled)
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.display_name}
+                    </option>
+                  ))}
               </select>
               <input
                 type="search"

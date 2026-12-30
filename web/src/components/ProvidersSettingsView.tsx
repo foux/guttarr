@@ -34,6 +34,7 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
       const updated = await api.updateProvider(p.id, {
         enabled: p.enabled,
         base_url: p.base_url,
+        username: p.username,
         api_key: apiKeys[p.id] || undefined,
         rate_limit_rpm: p.rate_limit_rpm,
         default_language_iso: p.default_language_iso,
@@ -77,16 +78,47 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
       </div>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {providers.map((p) => (
-          <div key={p.id} className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-sm font-semibold text-white">{p.display_name}</h2>
+        {providers.map((p) => {
+          const authType = p.auth_type ?? (p.id === 'comicvine' ? 'api_key' : 'none');
+          const requiresAuth = p.requires_auth ?? authType !== 'none';
+          const missingCreds =
+            requiresAuth &&
+            ((authType === 'basic' && !(p.username ?? '').trim()) ||
+              (!p.has_api_key && !(apiKeys[p.id] ?? '').trim()));
+          return (
+          <div
+            key={p.id}
+            className={`space-y-4 rounded-2xl border p-5 transition-colors ${
+              p.enabled
+                ? 'border-zinc-800 bg-zinc-900/70'
+                : 'border-zinc-800/60 bg-zinc-900/35 opacity-85'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-semibold text-white">{p.display_name}</h2>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                      p.enabled
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : 'bg-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    {p.enabled ? 'Enabled' : 'Disabled'}
+                  </span>
+                  {!requiresAuth && (
+                    <span className="rounded-full bg-zinc-800/90 px-2 py-0.5 text-[10px] text-zinc-400">
+                      No credentials
+                    </span>
+                  )}
+                </div>
                 <p className="font-mono text-xs text-zinc-500">{p.id}</p>
               </div>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs">
+              <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-xs">
                 <input
                   type="checkbox"
+                  aria-label={`Enable ${p.display_name}`}
                   disabled={!isAdmin}
                   checked={p.enabled}
                   onChange={(e) => updateLocal(p.id, { enabled: e.target.checked })}
@@ -95,6 +127,12 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
                 <span className="text-zinc-200">Enabled</span>
               </label>
             </div>
+
+            {p.enabled && missingCreds && (
+              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300">
+                Credentials are required before searching or refreshing metadata with {p.display_name}.
+              </p>
+            )}
 
             <div className="space-y-2.5 text-xs">
               <div>
@@ -108,17 +146,58 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
                 />
               </div>
 
-              {p.id === 'comicvine' && (
+              {authType === 'basic' && (
+                <>
+                  <div>
+                    <label htmlFor={`prov-user-${p.id}`} className="mb-1 block text-zinc-400">
+                      Username
+                    </label>
+                    <input
+                      id={`prov-user-${p.id}`}
+                      aria-label={`${p.display_name} username`}
+                      type="text"
+                      disabled={!isAdmin}
+                      value={p.username ?? ''}
+                      onChange={(e) => updateLocal(p.id, { username: e.target.value })}
+                      placeholder={`Enter ${p.display_name} username`}
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor={`prov-pass-${p.id}`} className="mb-1 block text-zinc-400">
+                      Password {p.has_api_key ? '(stored — leave blank to keep)' : ''}
+                    </label>
+                    <input
+                      id={`prov-pass-${p.id}`}
+                      aria-label={`${p.display_name} password`}
+                      type="password"
+                      disabled={!isAdmin}
+                      value={apiKeys[p.id] ?? ''}
+                      onChange={(e) => setApiKeys((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                      placeholder={
+                        p.has_api_key ? '••••••••••••••••' : `Enter ${p.display_name} password`
+                      }
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-white"
+                    />
+                  </div>
+                </>
+              )}
+
+              {authType === 'api_key' && (
                 <div>
-                  <label className="mb-1 block text-zinc-400">
+                  <label htmlFor={`prov-key-${p.id}`} className="mb-1 block text-zinc-400">
                     API Key {p.has_api_key ? '(stored — leave blank to keep)' : ''}
                   </label>
                   <input
+                    id={`prov-key-${p.id}`}
+                    aria-label={`${p.display_name} API key`}
                     type="password"
                     disabled={!isAdmin}
                     value={apiKeys[p.id] ?? ''}
                     onChange={(e) => setApiKeys((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                    placeholder={p.has_api_key ? '••••••••••••••••' : 'Enter Comic Vine API key'}
+                    placeholder={
+                      p.has_api_key ? '••••••••••••••••' : `Enter ${p.display_name} API key`
+                    }
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-white"
                   />
                 </div>
@@ -192,7 +271,8 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
               </div>
             )}
           </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

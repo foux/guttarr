@@ -87,7 +87,10 @@ func TestRefreshIssueAndLanguageOverridePreservedAcrossSeriesRefresh(t *testing.
 	require.NoError(t, err)
 
 	metaMgr := metadata.NewManager(db, nil)
+	metaMgr.SetRateLimiter(nil)
 	metaMgr.Register(stubComicVineDetailProvider{})
+	_, err = metaMgr.UpdateConfig(ctx, "comicvine", metadata.UpdateConfigInput{Enabled: true})
+	require.NoError(t, err)
 	libSvc := library.NewService(db, metaMgr)
 
 	sr, err := libSvc.AddSeries(ctx, library.AddSeriesInput{

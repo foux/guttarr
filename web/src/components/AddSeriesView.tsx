@@ -1,5 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, type MonitorPolicy, type RootFolder, type SeriesSearchResult } from '../lib/api';
+import {
+  api,
+  type MetadataProviderConfig,
+  type MonitorPolicy,
+  type RootFolder,
+  type SeriesSearchResult,
+} from '../lib/api';
 import { describeMonitoringPolicy, formatMonitoringPolicy } from '../lib/monitoring';
 import {
   DEFAULT_SERIES_FOLDER_TEMPLATE,
@@ -15,6 +21,8 @@ interface AddSeriesViewProps {
 export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
   const [query, setQuery] = useState('');
   const [provider, setProvider] = useState('all');
+  const [providers, setProviders] = useState<MetadataProviderConfig[]>([]);
+  const [providersLoaded, setProvidersLoaded] = useState(false);
   const [results, setResults] = useState<SeriesSearchResult[]>([]);
   const [rootFolders, setRootFolders] = useState<RootFolder[]>([]);
   const [seriesFolderTemplate, setSeriesFolderTemplate] = useState(DEFAULT_SERIES_FOLDER_TEMPLATE);
@@ -47,6 +55,15 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
       .then((cfg) => {
         if (cfg.series_folder_template?.trim()) {
           setSeriesFolderTemplate(cfg.series_folder_template.trim());
+        }
+      })
+      .catch(() => {});
+    api
+      .listProviders()
+      .then((res) => {
+        if (Array.isArray(res?.providers)) {
+          setProviders(res.providers);
+          setProvidersLoaded(true);
         }
       })
       .catch(() => {});
@@ -150,26 +167,41 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
     }
   }
 
+  const enabledProviders = providers.filter((p) => p.enabled);
+
   return (
     <div className="w-full space-y-5">
       <div>
         <h1 className="text-xl font-bold tracking-tight text-white">Add Series</h1>
         <p className="mt-1 text-xs text-zinc-400">
-          Search across enabled metadata providers (Bedetheque, Comic Vine) and bind the series to a
-          Root Folder.
+          Search across enabled metadata providers and bind the series to a Root Folder.
         </p>
       </div>
+
+      {providersLoaded && enabledProviders.length === 0 && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-300"
+        >
+          No metadata providers are currently enabled. Enable at least one provider in Settings →
+          Metadata Providers to search for series.
+        </div>
+      )}
 
       <form onSubmit={handleSearch} className="flex flex-wrap gap-2">
         <select
           aria-label="Metadata provider"
           value={provider}
           onChange={(e) => setProvider(e.target.value)}
-          className="rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-white"
+          disabled={providersLoaded && enabledProviders.length === 0}
+          className="rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-50"
         >
           <option value="all">All Enabled Providers</option>
-          <option value="bedetheque">Bedetheque</option>
-          <option value="comicvine">Comic Vine</option>
+          {enabledProviders.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.display_name}
+            </option>
+          ))}
         </select>
         <input
           type="search"
@@ -181,7 +213,7 @@ export function AddSeriesView({ onAdded }: AddSeriesViewProps) {
         />
         <button
           type="submit"
-          disabled={searching}
+          disabled={searching || (providersLoaded && enabledProviders.length === 0)}
           className="cursor-pointer rounded-xl bg-amber-500 px-5 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
         >
           {searching ? 'Searching…' : 'Search'}
