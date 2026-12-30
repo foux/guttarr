@@ -145,4 +145,6 @@ func (s *Server) registerProviderRoutes() {
 		out.Body.Results = results
 		return out, nil
 	})
+
+	s.router.Get("/api/v1/metadata/cover/mangadex/{mangaID}/{fileName}", s.handleMangaDexCoverProxy)
 }
