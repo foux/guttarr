@@ -110,10 +110,17 @@ func providerLinkURL(ev Event) string {
 	return safeExternalURL(ev.SeriesExternalURL)
 }
 
-var mdLinkLabelReplacer = strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`)
+var (
+	mdLinkLabelReplacer = strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`)
+	mdLinkURLReplacer   = strings.NewReplacer(" ", "%20", "(", "%28", ")", "%29", "<", "%3C", ">", "%3E")
+)
 
 func escapeMarkdownLinkLabel(s string) string {
 	return mdLinkLabelReplacer.Replace(s)
+}
+
+func escapeMarkdownLinkURL(u string) string {
+	return mdLinkURLReplacer.Replace(u)
 }
 
 func formatProviderLink(provider, rawURL string) string {
@@ -125,7 +132,7 @@ func formatProviderLink(provider, rawURL string) string {
 	if label == "" {
 		label = "Metadata"
 	}
-	return fmt.Sprintf("[%s](%s)", escapeMarkdownLinkLabel(label), u)
+	return fmt.Sprintf("[%s](%s)", escapeMarkdownLinkLabel(label), escapeMarkdownLinkURL(u))
 }
 
 func combineAuthors(writers, artists string) string {
@@ -452,11 +459,11 @@ func buildDiscordFields(ev Event) []discordField {
 				var line string
 				switch {
 				case iss.Title != "" && issURL != "":
-					line = fmt.Sprintf("• `%s` [%s](%s)", lbl, escapeMarkdownLinkLabel(iss.Title), issURL)
+					line = fmt.Sprintf("• `%s` [%s](%s)", lbl, escapeMarkdownLinkLabel(iss.Title), escapeMarkdownLinkURL(issURL))
 				case iss.Title != "":
 					line = fmt.Sprintf("• `%s` %s", lbl, iss.Title)
 				case issURL != "":
-					line = fmt.Sprintf("• [%s](%s)", escapeMarkdownLinkLabel(lbl), issURL)
+					line = fmt.Sprintf("• [%s](%s)", escapeMarkdownLinkLabel(lbl), escapeMarkdownLinkURL(issURL))
 				default:
 					line = fmt.Sprintf("• `%s`", lbl)
 				}
@@ -723,11 +730,11 @@ func buildGotifyPayload(ev Event) map[string]any {
 			var line string
 			switch {
 			case iss.Title != "" && issURL != "":
-				line = fmt.Sprintf("- `%s` [%s](%s)", lbl, escapeMarkdownLinkLabel(iss.Title), issURL)
+				line = fmt.Sprintf("- `%s` [%s](%s)", lbl, escapeMarkdownLinkLabel(iss.Title), escapeMarkdownLinkURL(issURL))
 			case iss.Title != "":
 				line = fmt.Sprintf("- `%s` %s", lbl, iss.Title)
 			case issURL != "":
-				line = fmt.Sprintf("- [%s](%s)", escapeMarkdownLinkLabel(lbl), issURL)
+				line = fmt.Sprintf("- [%s](%s)", escapeMarkdownLinkLabel(lbl), escapeMarkdownLinkURL(issURL))
 			default:
 				line = fmt.Sprintf("- `%s`", lbl)
 			}

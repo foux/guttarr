@@ -951,4 +951,19 @@ func TestNotificationProviderLinks(t *testing.T) {
 	}
 	assert.Contains(t, gotifyPayload["message"], `[Album \[Édition 1\] \\ Special](https://www.bedetheque.com/BD-Thorgal-Tome-1-Very-Long-Slug-For-Budget-Check-00001.html)`)
 	mu.Unlock()
+
+	// 7. Parentheses and spaces in external URLs are percent-encoded in Markdown destinations.
+	require.NoError(t, svc.DispatchEvent(ctx, notify.Event{
+		Type:             notify.EventImport,
+		SeriesTitle:      "Thorgal",
+		Provider:         "bedetheque",
+		IssueLabel:       "T01",
+		IssueExternalURL: "https://www.bedetheque.com/BD-Thorgal-(Intégrale) 1.html",
+	}))
+	mu.Lock()
+	emb = discordPayload["embeds"].([]any)[0].(map[string]any)
+	fields = fieldMap(emb["fields"].([]any))
+	assert.Equal(t, "[Bedetheque](https://www.bedetheque.com/BD-Thorgal-%28Intégrale%29%201.html)", fields["Provider"])
+	assert.Contains(t, gotifyPayload["message"], "[Bedetheque](https://www.bedetheque.com/BD-Thorgal-%28Intégrale%29%201.html)")
+	mu.Unlock()
 }
