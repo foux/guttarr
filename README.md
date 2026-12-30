@@ -8,14 +8,80 @@
   A modern <code>*Arr</code> manager for <strong>Franco-Belgian BDs, Comics, and Mangas</strong>, built with Go and React.
 </p>
 
+<p align="center">
+  <a href="https://github.com/guttarr/guttarr/actions/workflows/ci.yml">
+    <img src="https://github.com/guttarr/guttarr/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" />
+  </a>
+  <a href="https://github.com/guttarr/guttarr/releases">
+    <img src="https://img.shields.io/github/v/release/guttarr/guttarr?sort=semver" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/guttarr/guttarr/pkgs/container/guttarr">
+    <img src="https://img.shields.io/badge/ghcr.io-guttarr%2Fguttarr-blue?logo=docker" alt="Docker Image" />
+  </a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/library.png" alt="Guttarr Library View" width="100%" />
+</p>
+
 ## Highlights
 
-- **Pluggable Metadata Providers**: Bedetheque, Comic Vine, and extensible multi-provider architecture.
-- **Native BD / Comics / Manga Model**: Root folders (libraries), series, volumes/issues/specials/omnibuses, and reading lists (`.cbl`).
-- **Indexers & Download Clients**: Prowlarr (Torznab/Newznab), qBittorrent, SABnzbd, NZBGet.
-- **Smart File Management**: Configurable naming templates, safe hardlinks, automatic format conversion (`CBR`/`PDF` → `CBZ`), and `ComicInfo.xml` tagging.
-- **Authentication & OIDC**: Built-in local auth (Argon2id), OIDC (PKCE + Discovery), and API keys.
-- **Single Binary & Lightweight Docker Image**: Pure Go backend with embedded React UI and SQLite (WAL mode).
+- **Multi-Provider Metadata Architecture**: Native support for **Bedetheque**, **Comic Vine**, **Metron**, and **MangaDex** — each individually toggleable, rate-limited, and configurable with default `ComicInfo.xml` languages and a built-in cover proxy.
+- **Native BD / Comics / Manga Model**: Root folders (libraries) with per-library defaults, series with custom titles and search aliases, separation of regular volumes/issues from **Specials (`HS`)** and **Omnibuses (`Intégrales`)**, existing library import, bulk actions, and `.cbl` reading lists.
+- **Indexers & Interactive Search**: Direct **Prowlarr** sync plus standalone Torznab/Newznab indexers, parallel smart multi-query release search with exact/pack matching, colored seeder health, release age, indexer flags, filtering, and sorting.
+- **Download Clients & Live Queue**: Native **qBittorrent** (VPN-safe `.torrent` fetching & post-import category tagging), **SABnzbd**, and **NZBGet** (with optional post-import NZB cleanup), real-time queue monitoring via SSE, live importing status, automatic import, and an interactive manual import modal.
+- **Automation, Wanted & Calendar**: Scheduled RSS sync with pack policies and minimum seeder thresholds, automatic missing-issue search, per-series/library monitoring rules, dedicated **Wanted** tracker, and a monthly/agenda **Release Calendar**.
+- **Hardlink-Safe File Management & Tagging**: Configurable folder/file naming templates, atomic hardlink-safe operations (never mutates seeded files in place), automatic `CBR`/`RAR`/`PDF` → `CBZ` conversion (with parallel PDF rendering), and `ComicInfo.xml` v2 preview and embedding.
+- **Rich Notifications**: **Discord** (with embedded covers and metadata provider links), **Gotify**, and generic **Webhook** alerts for grabs, imports, new issues, and errors.
+- **Security & Authentication**: Local auth (Argon2id + `HttpOnly` sessions), native **OIDC** (PKCE S256, Discovery, admin group mapping, env bootstrap), `X-Api-Key` API access, and AES-256-GCM encryption at rest for stored third-party secrets.
+- **Single Binary & Lightweight Docker Image**: Pure Go backend with embedded responsive React UI and SQLite (WAL mode), published for `linux/amd64` and `linux/arm64`.
+
+## Metadata Providers
+
+| Provider | Best For | Authentication | Notes |
+| --- | --- | --- | --- |
+| **Bedetheque** (`bedetheque`) | Franco-Belgian BDs | None | Built-in scraper with soft-404 detection, normalized author names, and default `fr` language. |
+| **Comic Vine** (`comicvine`) | US & International Comics | API Key | Rich volume/issue metadata, credits, arcs, and covers. |
+| **Metron** (`metron`) | US & International Comics | Username & Password | Native `metron.cloud` API integration with structured comic metadata. |
+| **MangaDex** (`mangadex`) | Mangas | None | Volume metadata and authenticated server-side cover proxy (transparently bypasses hotlink blocks). |
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%">
+      <strong>Series Detail</strong><br />
+      Volumes/issues separated from Specials (<code>HS</code>) &amp; Omnibuses (<code>Intégrales</code>), search aliases, monitoring rules, and <code>ComicInfo.xml</code> inspection.<br /><br />
+      <img src="docs/screenshots/series-detail.png" alt="Series Detail View" width="100%" />
+    </td>
+    <td width="50%">
+      <strong>Interactive Release Search</strong><br />
+      Parallel multi-query search across Prowlarr &amp; indexers with colored peers, age, format/language badges, packs, and one-click grab.<br /><br />
+      <img src="docs/screenshots/release-search.png" alt="Interactive Release Search Modal" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>Activity &amp; Queue</strong><br />
+      Live download queue (qBittorrent / SABnzbd / NZBGet), real-time importing status, manual import, and background jobs.<br /><br />
+      <img src="docs/screenshots/activity-queue.png" alt="Activity and Queue View" width="100%" />
+    </td>
+    <td width="50%">
+      <strong>Release Calendar</strong><br />
+      Monthly &amp; agenda views tracking downloaded, downloading, wanted, and upcoming releases.<br /><br />
+      <img src="docs/screenshots/calendar.png" alt="Release Calendar View" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <strong>Metadata Providers</strong><br />
+      Configure, rate-limit, test, and enable/disable Bedetheque, Comic Vine, Metron, and MangaDex.<br /><br />
+      <img src="docs/screenshots/providers.png" alt="Metadata Providers Settings" width="85%" />
+    </td>
+  </tr>
+</table>
+
+> *All screenshots are generated deterministically from fictional demo data and royalty-free local SVG artwork — see [Regenerating Screenshots](#regenerating-screenshots).*
 
 ## Docker Image
 
@@ -64,7 +130,7 @@ Guttarr supports two non-root container execution modes so you can choose betwee
 | **`PUID` / `PGID` (default)** | Set `PUID`, `PGID` (default `1000`/`1000`), and optional `UMASK` (default `0022`) | Starts briefly as root in the entrypoint to sync the `guttarr` UID/GID, ensure ownership of `$GUTTARR_DATA_DIR` (`/config`) only (never crossing filesystems, following symlinks, or touching media mounts), and immediately drops privileges via `exec su-exec`. Ideal for Unraid, Synology, TrueNAS, Portainer, Docker Compose, and seamless migration of root-owned `/config` volumes. Refuses `0` (`root`). |
 | **Strict non-root (`user: UID:GID`)** | Pass `--user 1000:1000` / Compose `user: "1000:1000"` / Kubernetes `runAsNonRoot: true` **with** numeric `runAsUser: 1000` & `runAsGroup: 1000` | Container never runs as root, not even at PID 1. The entrypoint skips all user/group and `chown` operations (compatible with `--read-only` / `readOnlyRootFilesystem: true`), applies optional `UMASK`, and directly `exec`s `guttarr`. Preferred for Kubernetes and rootless/hardened deployments; `/config` must already be owned by that `UID:GID`. |
 
-> **Kubernetes migration note:** Because the image now starts as root in the entrypoint to support `PUID`/`PGID`, manifests setting `securityContext.runAsNonRoot: true` **must** also specify explicit numeric `runAsUser: 1000` and `runAsGroup: 1000` (otherwise kubelet will reject the pod before the entrypoint starts).
+> **Kubernetes migration note:** Because the image starts as root in the entrypoint to support `PUID`/`PGID`, manifests setting `securityContext.runAsNonRoot: true` **must** also specify explicit numeric `runAsUser: 1000` and `runAsGroup: 1000` (otherwise kubelet will reject the pod before the entrypoint starts).
 
 If you use strict non-root (`user: UID:GID`) with an existing root-owned `/config` volume, update ownership once before starting the container:
 
@@ -95,6 +161,19 @@ Guttarr is configured via environment variables:
 | `GUTTARR_SECRET_KEY_FILE` | *(empty)* | Path to a file containing the 32-byte AES-256-GCM key (e.g. Docker secret). Used when `GUTTARR_SECRET_KEY` is unset. |
 | `GUTTARR_SECRET_KEY_PREVIOUS` | *(empty)* | Previous 32-byte key used during zero-downtime key rotation; startup transparently re-encrypts stored secrets under the new primary key. |
 
+### OIDC Bootstrap (Optional)
+
+OIDC can be configured in the UI under **Settings → Auth & OIDC** or bootstrapped on first start via environment variables (used only when no OIDC issuer is saved in SQLite yet; requires `GUTTARR_PUBLIC_URL`):
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `GUTTARR_OIDC_ISSUER_URL` | *(empty)* | OpenID Connect issuer URL (Discovery `.well-known/openid-configuration`). |
+| `GUTTARR_OIDC_CLIENT_ID` | *(empty)* | OIDC client ID. |
+| `GUTTARR_OIDC_CLIENT_SECRET` | *(empty)* | Optional OIDC client secret (confidential clients; PKCE S256 is always enabled). |
+| `GUTTARR_OIDC_DISPLAY_NAME` | `Authentik` | Label shown on the SSO login button. |
+| `GUTTARR_OIDC_ADMIN_GROUP` | *(empty)* | Optional OIDC `groups` claim required for admin access. |
+| `GUTTARR_OIDC_AUTO_REGISTER` | `false` | Set to `true` (`1`/`yes`) to allow first-time OIDC users to sign in without initial local admin setup. |
+
 > **Upgrade note (TLS-terminating reverse proxy):** CSRF protection validates the browser `Origin` header against the expected scheme and host. If Guttarr runs over HTTP behind an HTTPS reverse proxy with both `GUTTARR_PUBLIC_URL` and `GUTTARR_TRUSTED_PROXIES` unset, mutating browser requests (including setup and login) will fail with `403` (`origin mismatch`). Set `GUTTARR_PUBLIC_URL` (and/or `GUTTARR_TRUSTED_PROXIES` for your proxy network) before upgrading.
 
 ## Development
@@ -107,11 +186,11 @@ Guttarr is configured via environment variables:
 ### Running Tests
 
 ```bash
-# Backend tests
-go test -race ./...
+# Backend tests & vet
+go test -race ./... && go vet ./...
 
-# Frontend tests
-pnpm --dir web test
+# Frontend typecheck & tests
+pnpm --dir web typecheck && pnpm --dir web test
 ```
 
 ### Running Locally
@@ -122,4 +201,16 @@ pnpm --dir web install && pnpm --dir web build
 
 # Run server
 go run ./cmd/guttarr
+```
+
+### Regenerating Screenshots
+
+README screenshots live in `docs/screenshots/` and are generated automatically using Playwright against the built React UI with typed fictional fixtures ([web/scripts/screenshots/fixtures.ts](web/scripts/screenshots/fixtures.ts)) and local royalty-free SVG cover art ([web/scripts/screenshots/covers.ts](web/scripts/screenshots/covers.ts)) — no running backend, external services, or personal library data required.
+
+```bash
+# One-time Chromium download for Playwright (if not already installed)
+pnpm --dir web exec playwright install chromium
+
+# Build web/dist and regenerate all screenshots in docs/screenshots/
+pnpm --dir web screenshots
 ```
