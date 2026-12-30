@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { LANGUAGE_ISO_OPTIONS } from '../lib/languages';
 import {
   api,
   formatBytes,
@@ -1032,16 +1033,11 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                   <option value="">
                     Inherit ({detail.provider_default_language_iso || detail.effective_language_iso || 'auto'})
                   </option>
-                  <option value="fr">fr — Français</option>
-                  <option value="en">en — English</option>
-                  <option value="ja">ja — 日本語</option>
-                  <option value="de">de — Deutsch</option>
-                  <option value="es">es — Español</option>
-                  <option value="it">it — Italiano</option>
-                  <option value="pt">pt — Português</option>
-                  <option value="nl">nl — Nederlands</option>
-                  <option value="ko">ko — 한국어</option>
-                  <option value="zh">zh — 中文</option>
+                  {LANGUAGE_ISO_OPTIONS.map((opt) => (
+                    <option key={opt.code} value={opt.code}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               ) : (
                 <span className="font-mono text-zinc-300">

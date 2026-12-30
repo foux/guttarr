@@ -198,4 +198,15 @@ func TestMetronProviderAuthAndRateLimitErrors(t *testing.T) {
 	require.ErrorAs(t, err, &rle)
 	assert.Equal(t, "metron", rle.Provider)
 	assert.Equal(t, 45*time.Second, rle.RetryAfter)
+
+	// Rejects non-loopback HTTP URLs to prevent leaking Basic credentials in cleartext
+	_, err = p.TestConnection(ctx, ProviderConfig{ID: "metron", BaseURL: "http://metron.cloud/api", Username: "u", APIKey: "ok"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "require HTTPS")
+
+	// Hardcover classification
+	assert.Equal(t, "omnibus", classifyMetronIssueType("Hardcover", "1"))
+	assert.Equal(t, "omnibus", classifyMetronIssueType("Trade Paperback", "1"))
+	assert.Equal(t, "oneshot", classifyMetronIssueType("One-Shot", "1"))
+	assert.Equal(t, "special", classifyMetronIssueType("Ongoing Series", "Annual 1"))
 }

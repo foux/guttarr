@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -195,10 +196,10 @@ func (p *MetronProvider) GetSeries(ctx context.Context, cfg ProviderConfig, exte
 			return nil, err
 		}
 
-		for i, it := range listPayload.Results {
+		for _, it := range listPayload.Results {
 			num := strings.TrimSpace(it.Number)
 			if num == "" {
-				num = strconv.Itoa(len(issues) + i + 1)
+				num = strconv.Itoa(len(issues) + 1)
 			}
 			relDate := strings.TrimSpace(it.StoreDate)
 			if relDate == "" {
@@ -222,10 +223,17 @@ func (p *MetronProvider) GetSeries(ctx context.Context, cfg ProviderConfig, exte
 		}
 
 		if listPayload.Next != nil && strings.TrimSpace(*listPayload.Next) != "" {
-			nextURL = strings.TrimSpace(*listPayload.Next)
+			candidate := strings.TrimSpace(*listPayload.Next)
+			if err := validateSameOriginURL(baseURL, candidate); err != nil {
+				return nil, fmt.Errorf("metron pagination URL rejected: %w", err)
+			}
+			nextURL = candidate
 		} else {
 			nextURL = ""
 		}
+	}
+	if nextURL != "" {
+		return nil, fmt.Errorf("metron series %s exceeded pagination limit (%d pages)", externalID, maxPages)
 	}
 	sortIssues(issues)
 
@@ -374,6 +382,9 @@ func (p *MetronProvider) GetIssue(ctx context.Context, cfg ProviderConfig, exter
 }
 
 func (p *MetronProvider) getJSON(ctx context.Context, cfg ProviderConfig, endpoint string, out any) error {
+	if err := validateMetronTransportURL(endpoint); err != nil {
+		return err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err
@@ -382,7 +393,26 @@ func (p *MetronProvider) getJSON(ctx context.Context, cfg ProviderConfig, endpoi
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := p.client.Do(req)
+	baseClient := p.client
+	if baseClient == nil {
+		baseClient = http.DefaultClient
+	}
+	safeClient := *baseClient
+	origOrigin := endpoint
+	safeClient.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if err := validateMetronTransportURL(r.URL.String()); err != nil {
+			return err
+		}
+		if err := validateSameOriginURL(origOrigin, r.URL.String()); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	resp, err := safeClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("metron request failed: %w", redact.Error(err))
 	}
@@ -419,11 +449,48 @@ func (p *MetronProvider) getJSON(ctx context.Context, cfg ProviderConfig, endpoi
 	return nil
 }
 
+func validateMetronTransportURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("invalid metron URL")
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return nil
+	}
+	if strings.EqualFold(u.Scheme, "http") && isLoopbackHost(u.Hostname()) {
+		return nil
+	}
+	return fmt.Errorf("metron credentials require HTTPS (got %s://%s)", u.Scheme, u.Host)
+}
+
+func validateSameOriginURL(baseRaw, targetRaw string) error {
+	base, err := url.Parse(strings.TrimSpace(baseRaw))
+	if err != nil {
+		return err
+	}
+	target, err := url.Parse(strings.TrimSpace(targetRaw))
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(base.Scheme, target.Scheme) || !strings.EqualFold(base.Host, target.Host) {
+		return fmt.Errorf("origin mismatch (%s://%s != %s://%s)", target.Scheme, target.Host, base.Scheme, base.Host)
+	}
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func classifyMetronIssueType(seriesType, num string) string {
 	st := strings.ToLower(seriesType)
 	n := strings.ToLower(num)
 	switch {
-	case strings.Contains(st, "omnibus") || strings.Contains(st, "hard cover") || strings.Contains(st, "trade paperback"):
+	case strings.Contains(st, "omnibus") || strings.Contains(st, "hardcover") || strings.Contains(st, "hard cover") || strings.Contains(st, "trade paperback"):
 		return "omnibus"
 	case strings.Contains(st, "one-shot") || strings.Contains(st, "one shot"):
 		return "oneshot"
