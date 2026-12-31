@@ -18,6 +18,9 @@
   <a href="https://github.com/guttarr/guttarr/pkgs/container/guttarr">
     <img src="https://img.shields.io/badge/ghcr.io-guttarr%2Fguttarr-blue?logo=docker" alt="Docker Image" />
   </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0" />
+  </a>
 </p>
 
 <p align="center">
@@ -214,3 +217,9 @@ pnpm --dir web exec playwright install chromium
 # Build web/dist and regenerate all screenshots in docs/screenshots/
 pnpm --dir web screenshots
 ```
+
+## License
+
+Copyright © 2026 Guttarr Contributors.
+
+This project is licensed under the **GNU General Public License v3.0** — see the [LICENSE](LICENSE) file for details.
