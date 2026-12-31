@@ -125,11 +125,14 @@ func TestDirectDownloadRedirectAndProxySSRFBlocking(t *testing.T) {
 	assert.Equal(t, int32(1), preRedirectHits.Load(), "pre-redirect handler must be reached before blocking private redirect")
 	require.NoError(t, svc.RemoveDirectDownload(ctx, errItem.ID, true))
 
-	// Now configure an HTTP proxy and prove private destinations are rejected before dialing the proxy.
+	// Now configure an explicit local HTTP proxy:
+	// 1) A PUBLIC destination must successfully pass through the local proxy (proxyHits == 1).
+	// 2) A PRIVATE destination must be rejected with NO additional proxy request (proxyHits stays 1).
 	var proxyHits atomic.Int32
 	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxyHits.Add(1)
 		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("proxied-ok"))
 	}))
 	defer proxySrv.Close()
 	proxyURL, err := url.Parse(proxySrv.URL)
@@ -137,12 +140,19 @@ func TestDirectDownloadRedirectAndProxySSRFBlocking(t *testing.T) {
 	directProxyFunc = func(_ *http.Request) (*url.URL, error) { return proxyURL, nil }
 
 	client := svc.newDirectHTTPClient(true)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:9999/secret.cbz", nil)
+	pubReq, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/public-ok", nil)
 	require.NoError(t, err)
-	_, err = client.Do(req)
+	pubResp, err := client.Do(pubReq)
+	require.NoError(t, err)
+	_ = pubResp.Body.Close()
+	assert.Equal(t, int32(1), proxyHits.Load(), "public destination must reach configured local proxy")
+
+	privReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:9999/secret.cbz", nil)
+	require.NoError(t, err)
+	_, err = client.Do(privReq)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "private or local")
-	assert.Equal(t, int32(0), proxyHits.Load(), "proxy must never receive requests for private destinations")
+	assert.Equal(t, int32(1), proxyHits.Load(), "proxy must never receive requests for private destinations")
 }
 
 func TestDirectDownloadUnnamedZipPackAndThreeWayCollision(t *testing.T) {

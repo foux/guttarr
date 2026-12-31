@@ -147,8 +147,11 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 			return nil, err
 		}
 		t, err := s.automation.RunTaskNow(ctx, input.ID)
-		if err != nil && t == nil {
-			return nil, huma.Error400BadRequest(err.Error())
+		if t == nil {
+			if err != nil {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
+			return nil, huma.Error500InternalServerError("task state unavailable after execution")
 		}
 		return &struct{ Body automation.ScheduledTask }{Body: *t}, nil
 	})

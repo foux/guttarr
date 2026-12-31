@@ -176,3 +176,20 @@ func TestGetComicsWantedSearchDirectDownloadAndAutoImport(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, qAfter)
 }
+
+func TestRunTaskNowPersistsStatusOnCanceledContext(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "cancel_task.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	autoSvc := automation.NewService(db, nil, nil, nil, nil, nil, jobs.NewTracker())
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+
+	task, err := autoSvc.RunTaskNow(canceledCtx, "search_wanted")
+	require.NoError(t, err)
+	require.NotNil(t, task, "RunTaskNow must still return persisted ScheduledTask when caller context is canceled")
+	assert.Equal(t, "ok", task.LastStatus, "scheduled task must not remain stuck in 'running' state")
+}

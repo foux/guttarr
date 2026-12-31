@@ -71,17 +71,25 @@ func TestGetComicsSearchBlocksPrivateRedirectAndProxyTarget(t *testing.T) {
 	assert.Contains(t, err.Error(), "private or local")
 	assert.Equal(t, int32(1), preRedirectHits.Load(), "pre-redirect handler must have been reached")
 
-	// 2. Even with a proxy configured, a private destination must be blocked before hitting the proxy.
+	// 2. With an explicit local proxy configured, a PUBLIC destination must reach the proxy,
+	//    while a PRIVATE destination must be rejected with zero additional proxy hits.
 	var proxyHits atomic.Int32
 	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxyHits.Add(1)
-		w.WriteHeader(http.StatusOK)
+		w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+		_, _ = w.Write([]byte(`<html><body></body></html>`))
 	}))
 	defer proxySrv.Close()
 	proxyURL, err := url.Parse(proxySrv.URL)
 	require.NoError(t, err)
 	getComicsProxyFunc = func(_ *http.Request) (*url.URL, error) { return proxyURL, nil }
 
+	// Public destination via local proxy succeeds and hits proxySrv.
+	_, err = svc.TestGetComics(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), proxyHits.Load(), "public destination must reach configured local proxy")
+
+	// Private destination via the same local proxy is blocked before contacting the proxy.
 	_, err = svc.UpdateGetComicsConfig(ctx, GetComicsConfig{
 		Enabled:         true,
 		BaseURL:         "http://127.0.0.1:9999",
@@ -93,5 +101,5 @@ func TestGetComicsSearchBlocksPrivateRedirectAndProxyTarget(t *testing.T) {
 	_, err = svc.TestGetComics(ctx)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "private or local")
-	assert.Equal(t, int32(0), proxyHits.Load(), "proxy must never be contacted for private targets")
+	assert.Equal(t, int32(1), proxyHits.Load(), "proxy must never receive requests for private targets")
 }

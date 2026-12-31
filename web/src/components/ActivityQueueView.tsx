@@ -669,7 +669,7 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
                         )}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 font-mono text-zinc-400">
-                        {formatBytes(it.size_bytes)}
+                        {it.size_bytes > 0 ? formatBytes(it.size_bytes) : '—'}
                       </td>
                       <td
                         className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-zinc-400"

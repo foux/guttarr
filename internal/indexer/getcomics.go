@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/guttarr/guttarr/internal/netutil"
@@ -99,10 +100,27 @@ func resolvePublicGetComicsHost(ctx context.Context, host string) ([]netip.Addr,
 	return ips, nil
 }
 
+func canonicalProxyAddr(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(host, port)
+}
+
 func (s *Service) getComicsHTTPClient() *http.Client {
 	if s.allowPrivateGetComics {
 		return s.client
 	}
+	var allowedProxies sync.Map
 	tr := &http.Transport{
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          8,
@@ -113,9 +131,19 @@ func (s *Service) getComicsHTTPClient() *http.Client {
 			if _, err := resolvePublicGetComicsHost(req.Context(), req.URL.Hostname()); err != nil {
 				return nil, err
 			}
-			return getComicsProxyFunc(req)
+			proxyURL, err := getComicsProxyFunc(req)
+			if err != nil {
+				return nil, err
+			}
+			if proxyURL != nil {
+				allowedProxies.Store(canonicalProxyAddr(proxyURL), struct{}{})
+			}
+			return proxyURL, nil
 		},
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if _, isConfiguredProxy := allowedProxies.Load(addr); isConfiguredProxy {
+				return getComicsBaseDialer(ctx, network, addr)
+			}
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err

@@ -112,6 +112,11 @@ func NewService(
 
 // Start runs the background scheduler loop and adaptive queue watcher until ctx is canceled.
 func (s *Service) Start(ctx context.Context) {
+	// Reset any task left in 'running' state after an abrupt shutdown.
+	_, _ = s.db.ExecContext(ctx, `
+		UPDATE scheduled_tasks
+		SET last_status = 'idle', last_message = 'Interrupted by restart'
+		WHERE last_status = 'running'`)
 	if s.downloaders != nil {
 		s.downloaders.SetDirectChangeHook(s.NotifyQueueChange)
 		s.downloaders.StartDirectManager(ctx)
@@ -337,12 +342,15 @@ func (s *Service) RunTaskNow(ctx context.Context, id string) (*ScheduledTask, er
 			})
 		}
 	}
-	_, _ = s.db.ExecContext(ctx, `
+	dbCtx, cancelDB := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelDB()
+
+	_, _ = s.db.ExecContext(dbCtx, `
 		UPDATE scheduled_tasks SET last_run_at = ?, last_status = ?, last_message = ? WHERE id = ?`,
 		now, status, msg, id,
 	)
 
-	t, err := s.getTask(ctx, id)
+	t, err := s.getTask(dbCtx, id)
 	if id == "import_completed" {
 		// Refresh and broadcast updated import states (e.g. pending_import -> imported) to SSE subscribers,
 		// and run one follow-up pass if another download completed while this import was running.
@@ -358,7 +366,7 @@ func (s *Service) RunTaskNow(ctx context.Context, id string) (*ScheduledTask, er
 		}
 	}
 	if err != nil {
-		return nil, runErr
+		return nil, errors.Join(runErr, err)
 	}
 	return t, runErr
 }

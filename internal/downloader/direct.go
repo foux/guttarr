@@ -72,18 +72,23 @@ type directLiveProgress struct {
 	speed      int64
 }
 
+type directActiveHandle struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
 type directManager struct {
 	mu           sync.Mutex
 	retryMu      sync.Mutex
 	baseCtx      context.Context
-	active       map[string]context.CancelFunc
+	active       map[string]directActiveHandle
 	liveProgress map[string]directLiveProgress
 	onChange     func()
 }
 
 func newDirectManager() *directManager {
 	return &directManager{
-		active:       make(map[string]context.CancelFunc),
+		active:       make(map[string]directActiveHandle),
 		liveProgress: make(map[string]directLiveProgress),
 	}
 }
@@ -317,6 +322,7 @@ func (s *Service) dispatchDirectQueue() {
 	}
 	_ = rows.Close()
 
+	requeueDispatch := false
 	for _, job := range toStart {
 		s.direct.mu.Lock()
 		if len(s.direct.active) >= maxConc {
@@ -328,7 +334,8 @@ func (s *Service) dispatchDirectQueue() {
 			continue
 		}
 		jobCtx, cancel := context.WithCancel(baseCtx)
-		s.direct.active[job.id] = cancel
+		doneCh := make(chan struct{})
+		s.direct.active[job.id] = directActiveHandle{cancel: cancel, done: doneCh}
 		s.direct.liveProgress[job.id] = directLiveProgress{}
 		s.direct.mu.Unlock()
 
@@ -344,15 +351,39 @@ func (s *Service) dispatchDirectQueue() {
 		}
 		if !claimed {
 			cancel()
+			close(doneCh)
 			s.direct.mu.Lock()
 			delete(s.direct.active, job.id)
 			delete(s.direct.liveProgress, job.id)
 			s.direct.mu.Unlock()
+			if execErr == nil {
+				// Row was cancelled/modified concurrently; re-dispatch once to pick up the next queued job.
+				requeueDispatch = true
+			}
 			continue
 		}
 
-		go s.runDirectDownload(jobCtx, job.id, job.title, job.pageURL, job.destDir, cfg.baseURL)
+		go s.runDirectDownload(jobCtx, doneCh, job.id, job.title, job.pageURL, job.destDir, cfg.baseURL)
 	}
+	if requeueDispatch {
+		go s.dispatchDirectQueue()
+	}
+}
+
+func canonicalDirectProxyAddr(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(host, port)
 }
 
 func (s *Service) newDirectHTTPClient(streaming bool) *http.Client {
@@ -361,6 +392,7 @@ func (s *Service) newDirectHTTPClient(streaming bool) *http.Client {
 	s.directMu.Unlock()
 
 	idleTimeout := directBodyIdleTimeout
+	var allowedProxies sync.Map
 	tr := &http.Transport{
 		Proxy: func(req *http.Request) (*url.URL, error) {
 			if !allowPrivate {
@@ -368,7 +400,14 @@ func (s *Service) newDirectHTTPClient(streaming bool) *http.Client {
 					return nil, err
 				}
 			}
-			return directProxyFunc(req)
+			proxyURL, err := directProxyFunc(req)
+			if err != nil {
+				return nil, err
+			}
+			if proxyURL != nil {
+				allowedProxies.Store(canonicalDirectProxyAddr(proxyURL), struct{}{})
+			}
+			return proxyURL, nil
 		},
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          10,
@@ -383,6 +422,13 @@ func (s *Service) newDirectHTTPClient(streaming bool) *http.Client {
 				return conn
 			}
 			if allowPrivate {
+				conn, err := directBaseDialer(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				return wrap(conn), nil
+			}
+			if _, isConfiguredProxy := allowedProxies.Load(addr); isConfiguredProxy {
 				conn, err := directBaseDialer(ctx, network, addr)
 				if err != nil {
 					return nil, err
@@ -435,12 +481,13 @@ func (s *Service) newDirectHTTPClient(streaming bool) *http.Client {
 	}
 }
 
-func (s *Service) runDirectDownload(ctx context.Context, id, title, pageURL, destDir, baseURL string) {
+func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, id, title, pageURL, destDir, baseURL string) {
 	defer func() {
 		s.direct.mu.Lock()
 		delete(s.direct.active, id)
 		delete(s.direct.liveProgress, id)
 		s.direct.mu.Unlock()
+		close(doneCh)
 		s.notifyDirectChange()
 		s.dispatchDirectQueue()
 	}()
@@ -692,7 +739,7 @@ func (s *Service) runDirectDownload(ctx context.Context, id, title, pageURL, des
 	// Step 4: Inspect ZIP archives (both explicit .zip and unnamed ZIP downloads) to extract
 	// multi-issue packs or rename image-only ZIPs to .cbz.
 	if magicKind == "zip" && (strings.EqualFold(filepath.Ext(finalPath), ".zip") || !strings.EqualFold(filepath.Ext(finalPath), ".cbz")) {
-		if err := normalizeDownloadedZip(finalPath, destDir); err != nil {
+		if err := normalizeDownloadedZip(ctx, finalPath, destDir); err != nil {
 			fail(err)
 			return
 		}
@@ -807,7 +854,10 @@ func isComicImageExt(name string) bool {
 //   - If it contains nested comic archives (.cbz/.cbr/.pdf), it safely extracts them into destDir
 //     (enforcing confinement and decompression quotas) and removes the parent .zip.
 //   - Otherwise, if it contains comic page images, it renames the .zip to .cbz.
-func normalizeDownloadedZip(zipPath, destDir string) error {
+func normalizeDownloadedZip(ctx context.Context, zipPath, destDir string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return fmt.Errorf("open downloaded zip: %w", err)
@@ -838,6 +888,10 @@ func normalizeDownloadedZip(zipPath, destDir string) error {
 		var totalWritten int64
 		usedNames := make(map[string]bool)
 		for _, f := range comicEntries {
+			if err := ctx.Err(); err != nil {
+				_ = zr.Close()
+				return err
+			}
 			base := sanitizeDirectFilename(f.Name)
 			if base == "" {
 				continue
@@ -1004,8 +1058,8 @@ func (s *Service) listDirectQueueItems(ctx context.Context) ([]QueueItem, bool, 
 	return items, enabled || len(items) > 0, nil
 }
 
-// CancelDirectDownload cancels an active or queued direct download, deletes its temporary files,
-// removes it from the queue, and starts the next queued download.
+// CancelDirectDownload cancels an active or queued direct download, waits for its worker to stop,
+// deletes its temporary files, removes it from the queue, and starts the next queued download.
 func (s *Service) CancelDirectDownload(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
 	var rootDir, destDir string
@@ -1018,18 +1072,24 @@ func (s *Service) CancelDirectDownload(ctx context.Context, id string) error {
 	}
 
 	s.direct.mu.Lock()
-	cancel := s.direct.active[id]
+	handle, hasHandle := s.direct.active[id]
 	s.direct.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if hasHandle {
+		handle.cancel()
+		select {
+		case <-handle.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 
-	_, err = s.db.ExecContext(ctx, "DELETE FROM direct_downloads WHERE id = ?", id)
-	if err != nil {
+	if rmErr := s.safeRemoveDirectDir(ctx, destDir, rootDir); rmErr != nil {
+		return rmErr
+	}
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM direct_downloads WHERE id = ?", id); err != nil {
 		return err
 	}
 
-	_ = s.safeRemoveDirectDir(ctx, destDir, rootDir)
 	s.notifyDirectChange()
 	s.dispatchDirectQueue()
 	return nil
