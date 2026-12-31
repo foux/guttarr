@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.7.0](https://github.com/guttarr/guttarr/compare/v0.6.0...v0.7.0) (2026-12-31)
+
+
+### Features
+
+* **automation:** add Auto-Search pack fallback, automatic direct retries, and Recycle Bin ([#119](https://github.com/guttarr/guttarr/issues/119)) ([a88416b](https://github.com/guttarr/guttarr/commit/a88416b450d8cb5bd0cfbbc5f629cf23b7b4b2a7))
+* **downloader:** add Pixeldrain fallback, auto-resume on restart, and direct download speed limit ([#118](https://github.com/guttarr/guttarr/issues/118)) ([4bcaa38](https://github.com/guttarr/guttarr/commit/4bcaa38c65732609c039fb766fbd04a1d9f990f6))
+* **getcomics:** support multi-part GetComics posts with multiple download sections ([#124](https://github.com/guttarr/guttarr/issues/124)) ([351b920](https://github.com/guttarr/guttarr/commit/351b9207f194fb1cb2b75451cf34d027ceec834d))
+* **indexer:** parse standalone zero-padded US comic issue numbers ([#123](https://github.com/guttarr/guttarr/issues/123)) ([ceb476f](https://github.com/guttarr/guttarr/commit/ceb476f640691426dcbfcef102ab022ea5b907e4))
+* **search:** rank interactive search results by series effective language ([#122](https://github.com/guttarr/guttarr/issues/122)) ([7d3951f](https://github.com/guttarr/guttarr/commit/7d3951f700ac5c6c4f17077944ef31d531a80a67))
+
+
+### Bug Fixes
+
+* **import,search:** fix pack matching, year guard, exact-match precision, and pack history ([#113](https://github.com/guttarr/guttarr/issues/113)) ([34a81d1](https://github.com/guttarr/guttarr/commit/34a81d118782eda2f6549194ee462aba04f73266))
+
 ## [0.6.0](https://github.com/guttarr/guttarr/compare/v0.5.0...v0.6.0) (2026-12-31)
 
 
