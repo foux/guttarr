@@ -458,13 +458,17 @@ export function ManualImportModal({
     setError(null);
     try {
       const shouldApplyPostImport = Boolean(postImportConfig && applyPostImport);
+      const isDirectQueueItem = Boolean(!item.isFolder && item.client_id === 'builtin-direct' && item.id);
+      const includeQueueIdentity = Boolean(
+        !item.isFolder && item.client_id && item.id && (shouldApplyPostImport || isDirectQueueItem),
+      );
       const res = await api.executeManualImport({
         release_title: item.title,
-        ...(shouldApplyPostImport && !item.isFolder && item.client_id && item.id
+        ...(includeQueueIdentity
           ? {
               client_id: item.client_id,
               download_id: item.id,
-              apply_post_import: true,
+              ...(shouldApplyPostImport ? { apply_post_import: true } : {}),
             }
           : {}),
         items: selectedRows.map((r) => ({

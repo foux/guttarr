@@ -88,9 +88,16 @@ type SearchResult struct {
 
 // Service manages Prowlarr integration, manual indexers, and release searches.
 type Service struct {
-	db      *sql.DB
-	client  *http.Client
-	secrets *secretbox.Box
+	db                    *sql.DB
+	client                *http.Client
+	secrets               *secretbox.Box
+	allowPrivateGetComics bool
+}
+
+// SetAllowPrivateGetComicsForTest disables public-IP enforcement on GetComics requests in unit tests.
+// Never call this in production code.
+func (s *Service) SetAllowPrivateGetComicsForTest(allow bool) {
+	s.allowPrivateGetComics = allow
 }
 
 // SetSecretBox configures AES-256-GCM encryption at rest for Prowlarr and indexer API keys.

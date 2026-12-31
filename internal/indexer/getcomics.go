@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -45,9 +47,112 @@ type GetComicsConfig struct {
 }
 
 var (
-	reGetComicsPostID = regexp.MustCompile(`^post-(\d+)$`)
-	reGetComicsSize   = regexp.MustCompile(`(?i)\bsize\s*:\s*(\d+(?:\.\d+)?)\s*(kb|mb|gb|tb|b)\b`)
+	reGetComicsPostID   = regexp.MustCompile(`^post-(\d+)$`)
+	reGetComicsSize     = regexp.MustCompile(`(?i)\bsize\s*:\s*(\d+(?:\.\d+)?)\s*(kb|mb|gb|tb|b)\b`)
+	getComicsLookupIP   = func(ctx context.Context, host string) ([]net.IPAddr, error) { return net.DefaultResolver.LookupIPAddr(ctx, host) }
+	getComicsBaseDialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, addr)
+	}
+	getComicsProxyFunc = http.ProxyFromEnvironment
 )
+
+func resolvePublicGetComicsHost(ctx context.Context, host string) ([]netip.Addr, error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil, errors.New("empty host")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		unmapped := addr.Unmap()
+		if netutil.IsLinkLocalIP(unmapped) {
+			return nil, errors.New("blocked connection to link-local address")
+		}
+		if netutil.IsNonPublicIP(unmapped) {
+			return nil, errors.New("blocked request to private or local address")
+		}
+		return []netip.Addr{unmapped}, nil
+	}
+	addrs, err := getComicsLookupIP(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		if err == nil {
+			err = errors.New("host resolved to no IP addresses")
+		}
+		return nil, err
+	}
+	ips := make([]netip.Addr, 0, len(addrs))
+	for _, a := range addrs {
+		ip, ok := netip.AddrFromSlice(a.IP)
+		if !ok {
+			return nil, errors.New("blocked request to invalid IP address")
+		}
+		unmapped := ip.Unmap()
+		if netutil.IsLinkLocalIP(unmapped) {
+			return nil, errors.New("blocked connection to link-local address")
+		}
+		if netutil.IsNonPublicIP(unmapped) {
+			return nil, errors.New("blocked request to private or local address")
+		}
+		ips = append(ips, unmapped)
+	}
+	if len(ips) == 0 {
+		return nil, errors.New("host resolved to no valid IP addresses")
+	}
+	return ips, nil
+}
+
+func (s *Service) getComicsHTTPClient() *http.Client {
+	if s.allowPrivateGetComics {
+		return s.client
+	}
+	tr := &http.Transport{
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          8,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 20 * time.Second,
+		Proxy: func(req *http.Request) (*url.URL, error) {
+			if _, err := resolvePublicGetComicsHost(req.Context(), req.URL.Hostname()); err != nil {
+				return nil, err
+			}
+			return getComicsProxyFunc(req)
+		},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := resolvePublicGetComicsHost(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			var lastErr error
+			for _, ip := range ips {
+				conn, dialErr := getComicsBaseDialer(ctx, network, net.JoinHostPort(ip.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			return nil, lastErr
+		},
+	}
+	return &http.Client{
+		Transport: tr,
+		Timeout:   25 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("too many redirects")
+			}
+			if _, valErr := netutil.ValidateHTTPURL(req.URL.String()); valErr != nil {
+				return fmt.Errorf("invalid redirect URL: %w", valErr)
+			}
+			if _, hostErr := resolvePublicGetComicsHost(req.Context(), req.URL.Hostname()); hostErr != nil {
+				return hostErr
+			}
+			req.Header.Set("User-Agent", GetComicsUserAgent)
+			return nil
+		},
+	}
+}
 
 // GetGetComicsConfig returns the persisted GetComics configuration.
 func (s *Service) GetGetComicsConfig(ctx context.Context) (*GetComicsConfig, error) {
@@ -224,7 +329,7 @@ func (s *Service) searchGetComics(ctx context.Context, cfg *GetComicsConfig, que
 	req.Header.Set("User-Agent", GetComicsUserAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml")
 
-	resp, err := s.client.Do(req)
+	resp, err := s.getComicsHTTPClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("getcomics unreachable: %w", redact.Error(err))
 	}

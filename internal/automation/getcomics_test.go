@@ -111,6 +111,7 @@ func TestGetComicsWantedSearchDirectDownloadAndAutoImport(t *testing.T) {
 	defer srv.Close()
 
 	idxSvc := indexer.NewService(db, srv.Client())
+	idxSvc.SetAllowPrivateGetComicsForTest(true)
 	_, err = idxSvc.UpdateGetComicsConfig(ctx, indexer.GetComicsConfig{
 		Enabled:         true,
 		BaseURL:         srv.URL,

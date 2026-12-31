@@ -310,6 +310,15 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
   }
 
   async function handleRemoveDirect(item: QueueItem) {
+    if (item.status === 'completed') {
+      const warning =
+        item.import_state === 'imported'
+          ? `Remove "${item.title}" from the queue and delete its temporary downloaded files from disk?`
+          : `Remove "${item.title}" from the queue and permanently delete its downloaded files from disk? Any unimported files will be lost.`;
+      if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(warning)) {
+        return;
+      }
+    }
     setDirectBusyId(item.id);
     setFeedback(null);
     try {
@@ -729,6 +738,7 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
                                 <button
                                   type="button"
                                   disabled={isDirectBusy}
+                                  title="Remove from queue and delete downloaded files from disk"
                                   onClick={() => void handleRemoveDirect(it)}
                                   className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
                                 >

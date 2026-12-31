@@ -152,6 +152,7 @@ func TestGetComicsSearchDisabledAndEnabled(t *testing.T) {
 	defer srv.Close()
 
 	svc := indexer.NewService(db, srv.Client())
+	svc.SetAllowPrivateGetComicsForTest(true)
 
 	// While disabled, SearchSmart must never hit GetComics.
 	_, err = svc.UpdateGetComicsConfig(ctx, indexer.GetComicsConfig{
@@ -228,6 +229,7 @@ func TestGetComicsTestDetectsCloudflareChallenge(t *testing.T) {
 	defer srv.Close()
 
 	svc := indexer.NewService(db, srv.Client())
+	svc.SetAllowPrivateGetComicsForTest(true)
 	_, err = svc.UpdateGetComicsConfig(ctx, indexer.GetComicsConfig{
 		Enabled:         true,
 		BaseURL:         srv.URL,

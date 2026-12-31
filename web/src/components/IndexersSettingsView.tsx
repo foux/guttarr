@@ -18,6 +18,7 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
   const [prowlarrErr, setProwlarrErr] = useState<string | null>(null);
 
   const [getcomics, setGetcomics] = useState<GetComicsConfig | null>(null);
+  const [gcLoadErr, setGcLoadErr] = useState<string | null>(null);
   const [gcMsg, setGcMsg] = useState<string | null>(null);
   const [gcErr, setGcErr] = useState<string | null>(null);
   const [gcTesting, setGcTesting] = useState(false);
@@ -31,16 +32,23 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
   const [apiKey, setApiKey] = useState('');
   const [categories, setCategories] = useState('7030,7020');
 
+  const loadGetComics = useCallback(async () => {
+    setGcLoadErr(null);
+    try {
+      const gcCfg = await api.getGetComicsConfig();
+      setGetcomics(gcCfg);
+    } catch (err) {
+      setGetcomics(null);
+      setGcLoadErr(err instanceof Error ? err.message : 'Failed to load GetComics settings');
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
-    const [pCfg, ixRes, gcCfg] = await Promise.all([
-      api.getProwlarrConfig(),
-      api.listIndexers(),
-      api.getGetComicsConfig().catch(() => null),
-    ]);
+    const [pCfg, ixRes] = await Promise.all([api.getProwlarrConfig(), api.listIndexers()]);
     setProwlarr(pCfg);
     setIndexers(ixRes.indexers);
-    if (gcCfg) setGetcomics(gcCfg);
-  }, []);
+    await loadGetComics();
+  }, [loadGetComics]);
 
   useEffect(() => {
     void loadAll();
@@ -278,6 +286,25 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
             </div>
           )}
         </form>
+      )}
+
+      {gcLoadErr && !getcomics && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-500/35 bg-red-500/10 p-4 text-xs text-red-200"
+        >
+          <div>
+            <p className="font-semibold text-red-100">Failed to load GetComics settings</p>
+            <p className="mt-0.5 text-red-200/80">{gcLoadErr}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadGetComics()}
+            className="cursor-pointer rounded-lg border border-red-400/40 bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-100 hover:bg-red-500/30"
+          >
+            Retry
+          </button>
+        </div>
       )}
 
       {getcomics && (
