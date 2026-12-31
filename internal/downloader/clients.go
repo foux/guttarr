@@ -258,18 +258,20 @@ type ClientConfig struct {
 
 // QueueItem represents a single active or completed download across any client.
 type QueueItem struct {
-	ID          string  `json:"id"`
-	ClientID    string  `json:"client_id"`
-	ClientName  string  `json:"client_name"`
-	ClientType  string  `json:"client_type"`
-	Title       string  `json:"title"`
-	Status      string  `json:"status"` // downloading | paused | completed | queued | error
-	ProgressPct float64 `json:"progress_pct"`
-	SizeBytes   int64   `json:"size_bytes"`
-	SpeedBytes  int64   `json:"speed_bytes"`
-	SavePath    string     `json:"save_path,omitempty"`
-	Category    string     `json:"category"`
-	AddedAt     *time.Time `json:"added_at,omitempty"`
+	ID           string     `json:"id"`
+	ClientID     string     `json:"client_id"`
+	ClientName   string     `json:"client_name"`
+	ClientType   string     `json:"client_type"`
+	Title        string     `json:"title"`
+	Status       string     `json:"status"` // downloading | paused | completed | queued | error
+	ProgressPct  float64    `json:"progress_pct"`
+	SizeBytes    int64      `json:"size_bytes"`
+	SpeedBytes   int64      `json:"speed_bytes"`
+	ETASeconds   int64      `json:"eta_seconds,omitempty"`
+	SavePath     string     `json:"save_path,omitempty"`
+	Category     string     `json:"category"`
+	ErrorMessage string     `json:"error_message,omitempty"`
+	AddedAt      *time.Time `json:"added_at,omitempty"`
 }
 
 // Protocol returns "torrent" or "usenet" for a download client type.

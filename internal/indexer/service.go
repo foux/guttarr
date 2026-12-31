@@ -88,9 +88,16 @@ type SearchResult struct {
 
 // Service manages Prowlarr integration, manual indexers, and release searches.
 type Service struct {
-	db      *sql.DB
-	client  *http.Client
-	secrets *secretbox.Box
+	db                    *sql.DB
+	client                *http.Client
+	secrets               *secretbox.Box
+	allowPrivateGetComics bool
+}
+
+// SetAllowPrivateGetComicsForTest disables public-IP enforcement on GetComics requests in unit tests.
+// Never call this in production code.
+func (s *Service) SetAllowPrivateGetComicsForTest(allow bool) {
+	s.allowPrivateGetComics = allow
 }
 
 // SetSecretBox configures AES-256-GCM encryption at rest for Prowlarr and indexer API keys.
@@ -452,7 +459,7 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 		return &SearchResult{Releases: []Release{}, Queries: []SearchQuery{}}, nil
 	}
 
-	// Load Prowlarr config and manual indexers upfront so no *sql.Rows stays open during network I/O.
+	// Load Prowlarr config, GetComics config, and manual indexers upfront so no *sql.Rows stays open during network I/O.
 	var pCfg *ProwlarrConfig
 	cfg, err := s.GetProwlarrConfig(ctx, false)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -460,6 +467,11 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 	}
 	if err == nil && cfg.Enabled && cfg.URL != "" && cfg.APIKey != "" {
 		pCfg = cfg
+	}
+
+	var gcCfg *GetComicsConfig
+	if loadedGC, gcErr := s.GetGetComicsConfig(ctx); gcErr == nil && loadedGC.Enabled && loadedGC.BaseURL != "" {
+		gcCfg = loadedGC
 	}
 
 	manualIndexers := make([]manualIndexerRow, 0)
@@ -507,6 +519,11 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 			for _, mi := range manualIndexers {
 				if mRels, err := s.searchTorznab(ctx, mi.name, mi.proto, mi.rawURL, mi.apiKey, mi.cats, qStr); err == nil {
 					batch = append(batch, mRels...)
+				}
+			}
+			if gcCfg != nil {
+				if gcRels, err := s.searchGetComics(ctx, gcCfg, qStr); err == nil {
+					batch = append(batch, gcRels...)
 				}
 			}
 			for i := range batch {

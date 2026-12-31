@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/guttarr/guttarr/internal/automation"
+	"github.com/guttarr/guttarr/internal/downloader"
 	"github.com/guttarr/guttarr/internal/filesystem"
 	"github.com/guttarr/guttarr/internal/notify"
 )
@@ -146,8 +147,11 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 			return nil, err
 		}
 		t, err := s.automation.RunTaskNow(ctx, input.ID)
-		if err != nil && t == nil {
-			return nil, huma.Error400BadRequest(err.Error())
+		if t == nil {
+			if err != nil {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
+			return nil, huma.Error500InternalServerError("task state unavailable after execution")
 		}
 		return &struct{ Body automation.ScheduledTask }{Body: *t}, nil
 	})
@@ -352,6 +356,12 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 				_, err := s.fsBrowser.ValidatePath(p)
 				return err == nil
 			}
+		} else if clientID == downloader.DirectClientID && s.downloaders.IsManagedDirectDownloadPath(ctx, savePath) {
+			// Managed built-in direct download folder (may reside under DataDir/downloads/direct
+			// when no custom download_dir is configured): confine strictly to tracked direct_downloads dirs.
+			pathFilter = func(p string) bool {
+				return s.downloaders.IsManagedDirectDownloadPath(ctx, p)
+			}
 		} else if s.fsBrowser.HasPathRestrictions() {
 			resolvedLocal := s.automation.ResolveDownloadPath(ctx, clientID, savePath)
 			if resolvedLocal == "" {
@@ -393,6 +403,13 @@ func (s *Server) registerAutomationAndNotificationRoutes() {
 		}
 		for i := range input.Body.Items {
 			rawPath := input.Body.Items[i].Path
+			if input.Body.ClientID == downloader.DirectClientID && s.downloaders.IsManagedDirectDownloadPath(ctx, rawPath) {
+				if fi, lerr := os.Lstat(rawPath); lerr != nil || !fi.Mode().IsRegular() {
+					return nil, huma.Error400BadRequest("refusing to import symlink or non-regular file")
+				}
+				input.Body.Items[i].Path = filepath.Clean(rawPath)
+				continue
+			}
 			if s.fsBrowser.HasPathRestrictions() {
 				validated, valErr := s.fsBrowser.ValidatePath(rawPath)
 				if valErr != nil {

@@ -351,6 +351,15 @@ export interface ProwlarrConfig {
   updated_at: string;
 }
 
+export interface GetComicsConfig {
+  enabled: boolean;
+  base_url: string;
+  download_dir: string;
+  remove_completed: boolean;
+  max_concurrent: number;
+  updated_at: string;
+}
+
 export interface IndexerInfo {
   id: string;
   name: string;
@@ -372,7 +381,7 @@ export interface ReleaseItem {
   guid: string;
   title: string;
   indexer: string;
-  protocol: 'torrent' | 'usenet';
+  protocol: 'torrent' | 'usenet' | 'ddl';
   download_url: string;
   info_url?: string;
   size_bytes: number;
@@ -423,8 +432,10 @@ export interface QueueItem {
   progress_pct: number;
   size_bytes: number;
   speed_bytes: number;
+  eta_seconds?: number;
   save_path?: string;
   category: string;
+  error_message?: string;
   added_at?: string;
   local_path?: string;
   import_state?:
@@ -816,6 +827,20 @@ export const api = {
     request<{ ok: boolean; count: number; message: string }>('/api/v1/settings/prowlarr/sync', {
       method: 'POST',
     }),
+  getGetComicsConfig: () => request<GetComicsConfig>('/api/v1/settings/getcomics'),
+  updateGetComicsConfig: (payload: {
+    enabled: boolean;
+    base_url?: string;
+    download_dir?: string;
+    remove_completed?: boolean;
+    max_concurrent?: number;
+  }) =>
+    request<GetComicsConfig>('/api/v1/settings/getcomics', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testGetComics: () =>
+    request<{ ok: boolean; message: string }>('/api/v1/settings/getcomics/test', { method: 'POST' }),
   listIndexers: () => request<{ indexers: IndexerInfo[] }>('/api/v1/indexers'),
   createIndexer: (payload: {
     name: string;
@@ -861,7 +886,7 @@ export const api = {
     guid?: string;
     title: string;
     indexer?: string;
-    protocol: 'torrent' | 'usenet';
+    protocol: 'torrent' | 'usenet' | 'ddl';
     download_url: string;
     size_bytes?: number;
   }) =>
@@ -869,6 +894,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  cancelDirectDownload: (id: string) =>
+    request<{ ok: boolean; message: string }>(
+      `/api/v1/queue/direct/${encodeURIComponent(id)}/cancel`,
+      { method: 'POST' },
+    ),
+  retryDirectDownload: (id: string) =>
+    request<{ ok: boolean; message: string }>(
+      `/api/v1/queue/direct/${encodeURIComponent(id)}/retry`,
+      { method: 'POST' },
+    ),
+  removeDirectDownload: (id: string, deleteFiles = false) =>
+    request<void>(
+      `/api/v1/queue/direct/${encodeURIComponent(id)}${deleteFiles ? '?delete_files=true' : ''}`,
+      { method: 'DELETE' },
+    ),
   listDownloadClients: () => request<{ clients: DownloadClientInfo[] }>('/api/v1/download-clients'),
   createDownloadClient: (payload: {
     name: string;
