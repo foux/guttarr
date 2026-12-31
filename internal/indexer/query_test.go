@@ -600,3 +600,115 @@ func TestSearchSmartYearInTitleMetronOmnibusCoveredPackBoundsAndFreeSearch(t *te
 	assert.True(t, freeRels[0].MatchesTarget, "SearchReleases without IssueID must keep matching HS1")
 	assert.Equal(t, "exact", freeRels[0].MatchKind)
 }
+
+func TestSearchSmartRanksBySeriesEffectiveLanguage(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "lang_rank.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, created_at, updated_at)
+		VALUES ('rf-1', 'Comics', '/tmp/comics', 'comic', 'comicvine', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	require.NoError(t, err)
+
+	// Series 1: Comic Vine series inheriting 'en' from metadata_providers.default_language_iso.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, start_year, language_iso, monitored, created_at, updated_at)
+		VALUES ('ser-ab', 'rf-1', 'Absolute Batman', 'Absolute Batman', 'absolute batman', 'comic', 'comicvine', 2024, '', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES
+			('iss-ab-1', 'ser-ab', '1', 1, 'issue', 'The Zoo', '2024-10-09', 1, 'wanted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+			('iss-ab-11', 'ser-ab', '11', 11, 'issue', '', '2025-08-01', 1, 'wanted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	require.NoError(t, err)
+
+	// Series 2: Explicit French override (language_iso = 'fr').
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, start_year, language_iso, monitored, created_at, updated_at)
+		VALUES ('ser-fr', 'rf-1', 'Lanfeust', 'Lanfeust', 'lanfeust', 'bd', 'bedetheque', 1994, 'fr', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-fr-1', 'ser-fr', '1', 1, 'volume', '', '1994-09-01', 1, 'wanted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	require.NoError(t, err)
+
+	prowlarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		var resp []map[string]any
+		switch {
+		case q == "Absolute Batman 1" || q == "Absolute Batman":
+			resp = []map[string]any{
+				{"guid": "ab-fr-cbz", "title": "Absolute.Batman.T01.2024.FRENCH.CBZ", "indexer": "ABNormal", "protocol": "torrent", "seeders": 10, "downloadUrl": "http://dl/fr"},
+				{"guid": "ab-fr-unknown", "title": "Absolute Batman T01 (2024) FRENCH", "indexer": "DirectFR", "protocol": "ddl", "seeders": 0, "downloadUrl": "http://dl/fr-unk"},
+				{"guid": "ab-untagged-cbz", "title": "Absolute Batman #1 (2024).cbz", "indexer": "Nzb.su", "protocol": "usenet", "seeders": 0, "downloadUrl": "http://dl/untag"},
+				{"guid": "ab-multi-cbz", "title": "Absolute Batman #1 (2024) MULTI CBZ", "indexer": "YGG", "protocol": "torrent", "seeders": 5, "downloadUrl": "http://dl/multi"},
+				{"guid": "ab-en-cbz", "title": "Absolute Batman #1 (2024) ENGLISH CBZ", "indexer": "Nzb.su", "protocol": "usenet", "seeders": 0, "downloadUrl": "http://dl/en-cbz"},
+				{"guid": "ab-en-other", "title": "Absolute Batman #11 (2025) ENGLISH CBZ", "indexer": "Nzb.su", "protocol": "usenet", "seeders": 50, "downloadUrl": "http://dl/en-other"},
+			}
+		case q == "Lanfeust 1" || q == "Lanfeust":
+			resp = []map[string]any{
+				{"guid": "lf-en-cbz", "title": "Lanfeust #1 (1994) ENGLISH CBZ", "indexer": "TrackerEN", "protocol": "torrent", "seeders": 20, "downloadUrl": "http://dl/lf-en"},
+				{"guid": "lf-fr-cbz", "title": "Lanfeust T01 (1994) FRENCH CBZ", "indexer": "TrackerFR", "protocol": "torrent", "seeders": 5, "downloadUrl": "http://dl/lf-fr"},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer prowlarr.Close()
+
+	var gcServer *httptest.Server
+	gcServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+		if r.URL.Query().Get("s") == "Absolute Batman 1" {
+			_, _ = w.Write([]byte(`<html><body>
+				<article id="post-414655" class="post">
+					<h1 class="post-title"><a href="` + gcServer.URL + `/dc/absolute-batman-1-2024/">Absolute Batman #1 (2024)</a></h1>
+					<p class="post-excerpt">Size : 53 MB</p>
+				</article>
+			</body></html>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<html><body></body></html>`))
+	}))
+	defer gcServer.Close()
+
+	svc := indexer.NewService(db, prowlarr.Client())
+	svc.SetAllowPrivateGetComicsForTest(true)
+	_, err = svc.UpdateProwlarrConfig(ctx, true, prowlarr.URL, "api-key", "7030")
+	require.NoError(t, err)
+	_, err = svc.UpdateGetComicsConfig(ctx, indexer.GetComicsConfig{
+		Enabled: true, BaseURL: gcServer.URL, MaxConcurrent: 1, MaxRetries: 3,
+	})
+	require.NoError(t, err)
+
+	// 1. On EN Comic Vine series (passing only IssueID to verify fallback series meta load too):
+	resEN, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		IssueID: "iss-ab-1", IssueNumber: "1", Smart: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, resEN.Releases, 7, "all languages must remain visible in interactive search")
+
+	order := make([]string, len(resEN.Releases))
+	for i, r := range resEN.Releases {
+		order[i] = r.GUID
+	}
+	assert.Equal(t, []string{
+		"ab-en-cbz",        // EN CBZ exact (305)
+		"ab-multi-cbz",     // MULTI CBZ exact (280)
+		"getcomics:414655", // EN GetComics unknown-format exact (265) -> beats FR CBZ!
+		"ab-untagged-cbz",  // Untagged CBZ exact (255)
+		"ab-fr-cbz",        // FR CBZ exact (205) -> mismatched, still above Other
+		"ab-fr-unknown",    // FR unknown exact (165) -> mismatched, still above EN CBZ Other!
+		"ab-en-other",      // EN CBZ Other (105)
+	}, order)
+
+	// 2. On FR series, French CBZ outranks English CBZ even with fewer seeders.
+	resFR, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID: "ser-fr", IssueID: "iss-fr-1", IssueNumber: "1", Smart: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, resFR.Releases, 2)
+	assert.Equal(t, "lf-fr-cbz", resFR.Releases[0].GUID)
+	assert.Equal(t, "lf-en-cbz", resFR.Releases[1].GUID)
+}
