@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/guttarr/guttarr/internal/files"
+	"github.com/guttarr/guttarr/internal/indexer"
 	"github.com/google/uuid"
 )
 
@@ -161,7 +162,7 @@ func (s *Service) ScanSeries(ctx context.Context, seriesID string) (*ScanResult,
 		}
 
 		base := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))
-		matchedIssueID := matchFilenameToIssue(base, issueByTypeAndNum, issueByNum, singleOneShotID)
+		matchedIssueID := matchFilenameToIssue(base, issueByTypeAndNum, issueByNum, singleOneShotID, detail.Title, detail.ProviderTitle, detail.FolderName)
 
 		var issueIDArg any
 		if matchedIssueID != "" {
@@ -278,13 +279,24 @@ func hasUnicodeWordBoundaries(s string, start, end int) bool {
 	return true
 }
 
-func matchFilenameToIssue(filename string, byTypeAndNum, byNum map[string]string, singleOneShotID ...string) string {
+func matchFilenameToIssue(filename string, byTypeAndNum, byNum map[string]string, oneShotAndTitles ...string) string {
+	singleOneShotID := ""
+	var seriesTitles []string
+	if len(oneShotAndTitles) > 0 {
+		singleOneShotID = oneShotAndTitles[0]
+		if len(oneShotAndTitles) > 1 {
+			seriesTitles = oneShotAndTitles[1:]
+		}
+	}
 	candidates := make([]tokenCandidate, 0, 4)
+	hasSpecialOrOmnibus := false
 	if c, ok := findTokenCandidate(reSpecial, filename, "special", 0); ok {
 		candidates = append(candidates, c)
+		hasSpecialOrOmnibus = true
 	}
 	if c, ok := findTokenCandidate(reOmnibus, filename, "omnibus", 1); ok {
 		candidates = append(candidates, c)
+		hasSpecialOrOmnibus = true
 	}
 	if c, ok := findTokenCandidate(reTomeNum, filename, "volume", 2); ok {
 		candidates = append(candidates, c)
@@ -302,6 +314,10 @@ func matchFilenameToIssue(filename string, byTypeAndNum, byNum map[string]string
 		}
 		return candidates[i].prio < candidates[j].prio
 	})
+
+	// If the earliest explicit marker is a special or omnibus (e.g. "HS T01", "Intégrale 01"),
+	// only try matching special/omnibus slots and NEVER fall through to volume/oneshot numbers.
+	leadingIsSpecialOrOmnibus := len(candidates) > 0 && (candidates[0].kind == "special" || candidates[0].kind == "omnibus")
 
 	for _, c := range candidates {
 		switch c.kind {
@@ -339,6 +355,9 @@ func matchFilenameToIssue(filename string, byTypeAndNum, byNum map[string]string
 				return id
 			}
 		case "volume":
+			if leadingIsSpecialOrOmnibus {
+				continue
+			}
 			norm := normalizeIssueNumber(c.num)
 			if id, ok := byNum[norm]; ok {
 				return id
@@ -353,6 +372,10 @@ func matchFilenameToIssue(filename string, byTypeAndNum, byNum map[string]string
 				}
 			}
 		}
+	}
+
+	if leadingIsSpecialOrOmnibus {
+		return ""
 	}
 
 	// Strip parenthesized/bracketed years like "(1994)" before extracting bare issue numbers
@@ -372,9 +395,10 @@ func matchFilenameToIssue(filename string, byTypeAndNum, byNum map[string]string
 
 	// Standalone one-shot fallback: when a series has a single oneshot issue (no regular
 	// multi-volume issues) and the filename carries no explicit special/omnibus/volume marker
-	// (e.g. "Carbone & Silicium (2020).cbz"), match it directly to the one-shot slot.
-	if len(singleOneShotID) > 0 && singleOneShotID[0] != "" && len(candidates) == 0 {
-		return singleOneShotID[0]
+	// and no conflicting standalone number (e.g. "Album 02 (2020).cbz"), match it directly.
+	if singleOneShotID != "" && len(candidates) == 0 && !hasSpecialOrOmnibus &&
+		!indexer.HasStandaloneIssueNumber(filename, seriesTitles...) {
+		return singleOneShotID
 	}
 
 	return ""

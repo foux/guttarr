@@ -942,7 +942,7 @@ func buildComicInfoFromRow(sc *seriesContext, r seriesFileRow) ComicInfo {
 		issueNumber = ""
 	}
 	count := sc.regularIssueCount
-	if isOneShot && count <= 0 {
+	if isOneShot {
 		count = 1
 	}
 

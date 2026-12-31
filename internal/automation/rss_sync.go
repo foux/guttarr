@@ -336,9 +336,9 @@ func matchRSSSingleIssue(rel indexer.Release, seriesTitles []string, issues []rs
 	}
 
 	// Standalone one-shot fallback: when the release has no volume/special/omnibus number
-	// (e.g. "Carbone & Silicium (2020) FR CBZ") and the series has a single regular issue
-	// typed as "oneshot", match it directly.
-	if rel.Parsed.IssueType == "volume" {
+	// and no conflicting standalone issue number (e.g. rejecting "Sol 02 (2020) FR CBZ" while
+	// preserving digits in series titles like "District 14"), match a sole oneshot issue directly.
+	if rel.Parsed.IssueType == "volume" && !indexer.HasStandaloneIssueNumber(rel.Title, seriesTitles...) {
 		var oneShot *rssIssueRow
 		oneShotCount := 0
 		hasOtherRegular := false

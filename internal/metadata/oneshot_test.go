@@ -116,6 +116,49 @@ func TestMangaDexOneShotDetection(t *testing.T) {
 	assert.Equal(t, "oneshot", details.Issues[0].IssueType)
 }
 
+func TestMangaDexOneShotWithoutVolumesSynthesizesIssue(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/manga/os-novol", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"data": {
+				"id": "os-novol",
+				"attributes": {
+					"title": {"en": "Goodbye, Eri"},
+					"description": {"en": "Standalone one-shot."},
+					"status": "completed",
+					"year": 2022,
+					"contentRating": "safe",
+					"tags": [
+						{"attributes": {"name": {"en": "Oneshot"}, "group": "format"}}
+					]
+				},
+				"relationships": [
+					{"type": "author", "attributes": {"name": "Tatsuki Fujimoto"}}
+				]
+			}
+		}`))
+	})
+	mux.HandleFunc("/cover", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"total": 0, "data": []}`))
+	})
+	mux.HandleFunc("/manga/os-novol/aggregate", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"volumes": {"none": {"volume": "none", "count": 1}}}`))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	provider := metadata.NewMangaDexProvider(srv.Client())
+	cfg := metadata.ProviderConfig{ID: "mangadex", Enabled: true, BaseURL: srv.URL, DefaultLanguageISO: "en"}
+
+	details, err := provider.GetSeries(context.Background(), cfg, "os-novol")
+	require.NoError(t, err)
+	assert.Equal(t, "ended", details.Status)
+	require.Len(t, details.Issues, 1)
+	assert.Equal(t, "oneshot", details.Issues[0].IssueType)
+	assert.Equal(t, "Goodbye, Eri", details.Issues[0].Title)
+}
+
 func TestMetronOneShotStatusEnded(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/series/555/", func(w http.ResponseWriter, _ *http.Request) {

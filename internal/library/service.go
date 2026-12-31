@@ -1000,10 +1000,17 @@ func (s *Service) UpdateIssue(ctx context.Context, id string, in UpdateIssueInpu
 		}
 	}
 
-	_, err = s.db.ExecContext(ctx,
-		"UPDATE issues SET monitored = ?, status = ?, issue_type = ?, updated_at = ? WHERE id = ?",
-		boolToInt(nextMon), nextStatus, nextType, time.Now().UTC(), id,
-	)
+	if in.Monitored != nil {
+		_, err = s.db.ExecContext(ctx,
+			"UPDATE issues SET monitored = ?, status = ?, issue_type = ?, updated_at = ? WHERE id = ?",
+			boolToInt(nextMon), nextStatus, nextType, time.Now().UTC(), id,
+		)
+	} else {
+		_, err = s.db.ExecContext(ctx,
+			"UPDATE issues SET issue_type = ?, updated_at = ? WHERE id = ?",
+			nextType, time.Now().UTC(), id,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}

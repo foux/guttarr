@@ -680,10 +680,16 @@ export function WantedView({ isAdmin, onOpenSeries, onCountChange }: WantedViewP
                             )}
                             <td className="px-3 py-2.5">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-mono font-semibold text-amber-300">
-                                  #{it.issue_number}
+                                {it.issue_type !== 'oneshot' && (
+                                  <span className="font-mono font-semibold text-amber-300">
+                                    #{it.issue_number}
+                                  </span>
+                                )}
+                                <span className="text-zinc-200">
+                                  {it.issue_type === 'oneshot'
+                                    ? it.issue_title
+                                    : `— ${it.issue_title}`}
                                 </span>
-                                <span className="text-zinc-200">— {it.issue_title}</span>
                                 {renderIssueTypeBadge(it.issue_type)}
                               </div>
                             </td>
@@ -765,7 +771,8 @@ export function WantedView({ isAdmin, onOpenSeries, onCountChange }: WantedViewP
           }
           seriesId={searchTarget.series_id}
           issueId={searchTarget.issue_id}
-          issueNumber={searchTarget.issue_type === 'oneshot' ? '' : searchTarget.issue_number}
+          issueNumber={searchTarget.issue_number}
+          issueType={searchTarget.issue_type}
           onClose={() => setSearchTarget(null)}
           onGrabbed={() => {
             const grabbedId = searchTarget.issue_id;

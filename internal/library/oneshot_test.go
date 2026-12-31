@@ -116,18 +116,51 @@ func TestOneShotScanRefreshAndManualOverride(t *testing.T) {
 	// Rename file on disk to numberless one-shot filename and rescan: scanner must match it!
 	require.NoError(t, os.Remove(filepath.Join(seriesDir, "Carbone & Silicium - T01.cbz")))
 	require.NoError(t, os.WriteFile(filepath.Join(seriesDir, "Carbone & Silicium (2020).cbz"), []byte("zip"), 0o644))
-	// Also place an unmatched HS1 file to ensure it does NOT hijack the oneshot slot.
+	// Unmatched specials, omnibuses, and conflicting bare numbers must NOT hijack the oneshot slot.
 	require.NoError(t, os.WriteFile(filepath.Join(seriesDir, "Carbone & Silicium - HS1.cbz"), []byte("zip"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(seriesDir, "Carbone & Silicium Intégrale 01 (2020).cbz"), []byte("zip"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(seriesDir, "Carbone & Silicium HS T01 (2020).cbz"), []byte("zip"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(seriesDir, "Carbone & Silicium 02 (2020).cbz"), []byte("zip"), 0o644))
 
 	scanRes, err := libSvc.ScanSeries(ctx, sr.ID)
 	require.NoError(t, err)
-	assert.Equal(t, 2, scanRes.FilesFound)
-	assert.Equal(t, 1, scanRes.FilesMatched, "only the numberless main file should match the oneshot, not HS1")
+	assert.Equal(t, 5, scanRes.FilesFound)
+	assert.Equal(t, 1, scanRes.FilesMatched, "only the clean numberless main file should match the oneshot")
 
 	afterScan, err := libSvc.GetSeries(ctx, sr.ID)
 	require.NoError(t, err)
 	require.NotNil(t, afterScan.Issues[0].File)
 	assert.Equal(t, "Carbone & Silicium (2020).cbz", afterScan.Issues[0].File.RelativePath)
+
+	// Series title containing a digit ("District 14") must still match its numberless one-shot file.
+	d14Dir := filepath.Join(rootDir, "District 14 (2011)")
+	require.NoError(t, os.MkdirAll(d14Dir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(d14Dir, "District 14 (2011).cbz"), []byte("zip"), 0o644))
+	d14Stub := &mutableStubProvider{
+		id: "bedetheque",
+		details: &metadata.SeriesDetails{
+			Provider:   "bedetheque",
+			ExternalID: "141414",
+			Title:      "District 14",
+			Status:     "ended",
+			StartYear:  2011,
+			MediaType:  "bd",
+			Issues: []metadata.IssueMetadata{
+				{ExternalID: "99914", Number: "1", SortOrder: 1, IssueType: "oneshot", Title: "District 14"},
+			},
+		},
+	}
+	metaMgr.Register(d14Stub)
+	d14, err := libSvc.AddSeries(ctx, library.AddSeriesInput{
+		RootFolderID:    rf.ID,
+		FolderName:      "District 14 (2011)",
+		Provider:        "bedetheque",
+		ExternalID:      "141414",
+		MonitorStrategy: "all",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, d14.HaveCount, "digits inside the series title must not block one-shot matching")
+	metaMgr.Register(stub)
 
 	// Manual override preservation: if provider returns a single "issue" (e.g. Comic Vine),
 	// RefreshSeries must keep the oneshot classification.

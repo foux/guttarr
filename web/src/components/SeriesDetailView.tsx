@@ -46,6 +46,7 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     query: string;
     issueId?: string;
     issueNumber?: string;
+    issueType?: string;
   } | null>(null);
   const [showPolicyModal, setShowPolicyModal] = useState(false);
   const [draftInherit, setDraftInherit] = useState(true);
@@ -411,12 +412,23 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     setError(null);
     setMessage(null);
     try {
-      await api.updateIssue(issueId, { issue_type: issueType });
+      const updatedIssue = await api.updateIssue(issueId, { issue_type: issueType });
+      setDetail((prev) => {
+        if (!prev) return prev;
+        const nextIssues = prev.issues.map((it) =>
+          it.id === issueId ? { ...it, issue_type: updatedIssue.issue_type } : it,
+        );
+        const hasOneShot = nextIssues.some((it) => it.issue_type === 'oneshot');
+        const hasRegular = nextIssues.some(
+          (it) => it.issue_type === 'volume' || it.issue_type === 'issue',
+        );
+        return { ...prev, issues: nextIssues, is_one_shot: hasOneShot && !hasRegular };
+      });
       await loadSeries(true);
       if (bulkMode) {
         await loadBulkFileIndicators();
       }
-      setMessage(`Issue type updated to ${issueType}.`);
+      setMessage(`Issue type updated to ${updatedIssue.issue_type}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update issue type');
     } finally {
@@ -832,7 +844,8 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                                     ? detail.title
                                     : `${detail.title} ${iss.number}`,
                                 issueId: iss.id,
-                                issueNumber: iss.issue_type === 'oneshot' ? '' : iss.number,
+                                issueNumber: iss.number,
+                                issueType: iss.issue_type,
                               });
                             }}
                             className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
@@ -1560,6 +1573,7 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
           seriesId={detail.id}
           issueId={searchTarget.issueId}
           issueNumber={searchTarget.issueNumber}
+          issueType={searchTarget.issueType}
           onClose={() => setSearchTarget(null)}
           onGrabbed={() => void loadSeries(true)}
         />

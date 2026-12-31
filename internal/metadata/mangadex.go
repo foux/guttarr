@@ -233,18 +233,37 @@ func (p *MangaDexProvider) GetSeries(ctx context.Context, cfg ProviderConfig, ex
 	issues := mergeMangaDexVolumes(coverIssues, aggIssues)
 	status := mapMangaDexStatus(m.Attributes.Status)
 	if isOneShotTag {
-		regularIdx := -1
-		regularCount := 0
-		for i := range issues {
-			if issues[i].IssueType == "volume" || issues[i].IssueType == "issue" || issues[i].IssueType == "oneshot" {
-				regularIdx = i
-				regularCount++
-			}
-		}
-		if regularCount == 1 && regularIdx >= 0 {
-			issues[regularIdx].IssueType = "oneshot"
+		if len(issues) == 0 {
+			// Standalone MangaDex one-shots frequently omit volume numbers ("none"),
+			// so synthesize the single one-shot issue entry from the manga metadata.
+			issues = append(issues, IssueMetadata{
+				ExternalID:  m.ID,
+				ExternalURL: fmt.Sprintf("https://mangadex.org/title/%s", m.ID),
+				Number:      "1",
+				SortOrder:   1,
+				IssueType:   "oneshot",
+				Title:       title,
+				Writers:     writers,
+				Artists:     artists,
+				CoverURL:    coverURL,
+			})
 			if status == "continuing" {
 				status = "ended"
+			}
+		} else {
+			regularIdx := -1
+			regularCount := 0
+			for i := range issues {
+				if issues[i].IssueType == "volume" || issues[i].IssueType == "issue" || issues[i].IssueType == "oneshot" {
+					regularIdx = i
+					regularCount++
+				}
+			}
+			if regularCount == 1 && regularIdx >= 0 {
+				issues[regularIdx].IssueType = "oneshot"
+				if status == "continuing" {
+					status = "ended"
+				}
 			}
 		}
 	}

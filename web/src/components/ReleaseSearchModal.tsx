@@ -6,6 +6,7 @@ interface ReleaseSearchModalProps {
   seriesId?: string;
   issueId?: string;
   issueNumber?: string;
+  issueType?: string;
   onClose: () => void;
   onGrabbed?: () => void;
 }
@@ -132,16 +133,20 @@ export function ReleaseSearchModal({
   seriesId,
   issueId,
   issueNumber,
+  issueType,
   onClose,
   onGrabbed,
 }: ReleaseSearchModalProps) {
   const isMobile = useIsMobileViewport();
+  const isOneShot = issueType === 'oneshot';
+  const hasTarget = Boolean(issueId || issueNumber);
+  const targetLabel = isOneShot ? 'One-Shot' : `#${issueNumber}`;
 
   const [query, setQuery] = useState(initialQuery);
   const [releases, setReleases] = useState<ReleaseItem[]>([]);
   const [executedQueries, setExecutedQueries] = useState<SearchQueryInfo[]>([]);
   const [activeQueryChip, setActiveQueryChip] = useState<string | null>(null);
-  const [onlyMatching, setOnlyMatching] = useState(Boolean(issueNumber));
+  const [onlyMatching, setOnlyMatching] = useState(hasTarget);
   const [includePacks, setIncludePacks] = useState(true);
 
   // Client-side filters & sorting
@@ -268,7 +273,7 @@ export function ReleaseSearchModal({
     setFormatFilter('');
     setLangFilter('');
     setHideDeadTorrents(false);
-    setOnlyMatching(Boolean(issueNumber));
+    setOnlyMatching(hasTarget);
     setIncludePacks(true);
     setSortField('score');
     setSortDir('desc');
@@ -318,7 +323,7 @@ export function ReleaseSearchModal({
   const hasActiveFilters = Boolean(
     activeFilterCount > 0 ||
       !includePacks ||
-      (issueNumber && !onlyMatching) ||
+      (hasTarget && !onlyMatching) ||
       sortField !== 'score' ||
       sortDir !== 'desc',
   );
@@ -329,7 +334,7 @@ export function ReleaseSearchModal({
     const filtered = releases.filter((r) => {
       if (activeQueryChip && r.matched_query !== activeQueryChip) return false;
       if (!includePacks && (r.parsed.is_pack || r.match_kind === 'pack')) return false;
-      if (onlyMatching && issueNumber && !r.matches_target) return false;
+      if (onlyMatching && hasTarget && !r.matches_target) return false;
       if (indexerFilter && r.indexer !== indexerFilter) return false;
       if (protocolFilter && r.protocol !== protocolFilter) return false;
       if (formatFilter && (r.parsed.format || '').toLowerCase() !== formatFilter) return false;
@@ -384,7 +389,7 @@ export function ReleaseSearchModal({
     activeQueryChip,
     includePacks,
     onlyMatching,
-    issueNumber,
+    hasTarget,
     indexerFilter,
     protocolFilter,
     formatFilter,
@@ -397,9 +402,13 @@ export function ReleaseSearchModal({
 
   function renderMatchBadge(r: ReleaseItem) {
     if (r.match_kind === 'exact') {
+      const exactLabel =
+        isOneShot && !r.parsed.issue_number
+          ? '✓ Exact One-Shot'
+          : `✓ Exact #${r.parsed.issue_number || issueNumber}`;
       return (
         <span className="inline-flex items-center rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-300">
-          ✓ Exact #{r.parsed.issue_number || issueNumber}
+          {exactLabel}
         </span>
       );
     }
@@ -588,9 +597,9 @@ export function ReleaseSearchModal({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-semibold text-white">Interactive Release Search</h2>
-              {issueNumber && (
+              {hasTarget && (
                 <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-300">
-                  Target: #{issueNumber}
+                  Target: {targetLabel}
                 </span>
               )}
             </div>
@@ -618,7 +627,7 @@ export function ReleaseSearchModal({
             placeholder="Custom manual query..."
             className="min-w-[180px] flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-white focus:border-amber-500 focus:outline-none"
           />
-          {issueNumber && (
+          {hasTarget && (
             <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-200">
               <input
                 type="checkbox"
@@ -626,7 +635,7 @@ export function ReleaseSearchModal({
                 onChange={(e) => setOnlyMatching(e.target.checked)}
                 className="accent-amber-500"
               />
-              <span>Match #{issueNumber} only</span>
+              <span>Match {targetLabel} only</span>
             </label>
           )}
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-200">
@@ -942,7 +951,7 @@ export function ReleaseSearchModal({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      {issueNumber && renderMatchBadge(r)}
+                      {hasTarget && renderMatchBadge(r)}
                       {renderFlags(r)}
                       <span className="font-medium text-zinc-300">{r.indexer}</span>
                       <span
@@ -996,7 +1005,7 @@ export function ReleaseSearchModal({
               <thead className="sticky top-0 z-10 border-b border-zinc-800 bg-zinc-950 text-zinc-400">
                 <tr>
                   {renderSortHeader('title', 'Release')}
-                  {issueNumber && renderSortHeader('score', 'Match')}
+                  {hasTarget && renderSortHeader('score', 'Match')}
                   {renderSortHeader('indexer', 'Indexer')}
                   <th className="px-3 py-2 whitespace-nowrap">Parsed</th>
                   {renderSortHeader('age', 'Age')}
@@ -1055,7 +1064,7 @@ export function ReleaseSearchModal({
                           </div>
                         )}
                       </td>
-                      {issueNumber && (
+                      {hasTarget && (
                         <td className="px-3 py-2.5 whitespace-nowrap">{renderMatchBadge(r)}</td>
                       )}
                       <td className="px-3 py-2.5 whitespace-nowrap">

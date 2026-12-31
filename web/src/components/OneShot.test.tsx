@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FileManagementSettingsView } from './FileManagementSettingsView';
+import { ReleaseSearchModal } from './ReleaseSearchModal';
 import { SeriesDetailView } from './SeriesDetailView';
 
 describe('One-Shot UI support', () => {
@@ -172,5 +173,64 @@ describe('One-Shot UI support', () => {
       expect(patchCall).toBeTruthy();
       expect(JSON.parse(String(patchCall?.[1]?.body))).toEqual({ issue_type: 'volume' });
     });
+  });
+
+  it('keeps target match filtering and One-Shot badges enabled in ReleaseSearchModal', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          queries: [{ query: 'Carbone Silicium', reason: 'normalized series' }],
+          releases: [
+            {
+              guid: 'g1',
+              title: 'Carbone & Silicium (2020) FR CBZ',
+              indexer: 'Tracker',
+              protocol: 'torrent',
+              download_url: 'http://example.test/1.torrent',
+              size_bytes: 50_000_000,
+              seeders: 12,
+              leechers: 1,
+              publish_date: '2026-12-30T00:00:00Z',
+              matches_target: true,
+              match_kind: 'exact',
+              matched_query: 'Carbone Silicium',
+              parsed: { issue_number: '', issue_type: 'volume', format: 'cbz', language: 'FR', year: 2020, score: 160 },
+            },
+            {
+              guid: 'g2',
+              title: 'Unrelated Comic (2020) FR CBZ',
+              indexer: 'Tracker',
+              protocol: 'torrent',
+              download_url: 'http://example.test/2.torrent',
+              size_bytes: 10_000_000,
+              seeders: 5,
+              leechers: 0,
+              publish_date: '2026-12-30T00:00:00Z',
+              matches_target: false,
+              match_kind: '',
+              matched_query: 'Carbone Silicium',
+              parsed: { issue_number: '', issue_type: 'volume', format: 'cbz', language: 'FR', year: 2020, score: 40 },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    render(
+      <ReleaseSearchModal
+        initialQuery="Carbone & Silicium"
+        seriesId="ser-os"
+        issueId="iss-os"
+        issueNumber="1"
+        issueType="oneshot"
+        onClose={() => {}}
+      />,
+    );
+
+    expect(await screen.findByText('Target: One-Shot')).toBeInTheDocument();
+    expect(screen.getByText('Match One-Shot only')).toBeInTheDocument();
+    expect(await screen.findByText('✓ Exact One-Shot')).toBeInTheDocument();
+    expect(screen.queryByText('Unrelated Comic (2020) FR CBZ')).not.toBeInTheDocument();
   });
 });

@@ -154,4 +154,47 @@ func TestOneShotSmartSearchRSSInspectAndImport(t *testing.T) {
 	assert.Empty(t, ci.Number)
 	assert.Equal(t, 1, ci.Count)
 	assert.Equal(t, "Carbone & Silicium", ci.Title)
+
+	// 5. Explicit download-title target (HS1) with generic filename "book.cbz" must match HS1, NOT the one-shot!
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('i-hs1', 's-os', 'HS1', 1, 'special', 'Artbook', '2020-12-01', 1, 'wanted', ?, ?)`,
+		now, now)
+	require.NoError(t, err)
+	hsDir := filepath.Join(t.TempDir(), "Carbone & Silicium HS1 (2020) FR CBZ")
+	require.NoError(t, os.MkdirAll(hsDir, 0o750))
+	createOneShotTestCBZ(t, filepath.Join(hsDir, "book.cbz"))
+
+	hsInsp, err := autoSvc.InspectDownload(ctx, "", "Carbone & Silicium HS1 (2020) FR CBZ", hsDir)
+	require.NoError(t, err)
+	require.Len(t, hsInsp.Files, 1)
+	assert.Equal(t, "i-hs1", hsInsp.Files[0].IssueID, "explicit torrent title HS1 must win before one-shot fallback")
+
+	// 6. Conflicting standalone number ("Carbone & Silicium 02 (2020).cbz") must NOT match the one-shot!
+	badNumDir := filepath.Join(t.TempDir(), "Carbone & Silicium 02 (2020)")
+	require.NoError(t, os.MkdirAll(badNumDir, 0o750))
+	createOneShotTestCBZ(t, filepath.Join(badNumDir, "Carbone & Silicium 02 (2020).cbz"))
+
+	badNumInsp, err := autoSvc.InspectDownload(ctx, "", "Carbone & Silicium 02 (2020) FR CBZ", badNumDir)
+	require.NoError(t, err)
+	require.Len(t, badNumInsp.Files, 1)
+	assert.Empty(t, badNumInsp.Files[0].IssueID, "conflicting standalone number 02 must not match one-shot #1")
+
+	// 7. Importing a second oneshot in the same series that collides on destination filename must fail without overwriting issue 1.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('i-os-2', 's-os', '2', 2, 'oneshot', 'Bonus One-Shot', '2020-09-01', 1, 'wanted', ?, ?)`,
+		now, now)
+	require.NoError(t, err)
+	secondFile := filepath.Join(t.TempDir(), "second.cbz")
+	createOneShotTestCBZ(t, secondFile)
+	collRes, err := autoSvc.ExecuteManualImport(ctx, automation.ManualImportRequest{
+		Items: []automation.ManualImportItem{
+			{Path: secondFile, SeriesID: "s-os", IssueID: "i-os-2"},
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 0, collRes.Imported)
+	require.NotEmpty(t, collRes.Errors)
+	assert.Contains(t, collRes.Errors[0], "already belongs to another issue")
 }
