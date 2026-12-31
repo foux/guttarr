@@ -81,6 +81,7 @@ type directActiveHandle struct {
 type directManager struct {
 	mu             sync.Mutex
 	retryMu        sync.Mutex
+	configSyncMu   sync.Mutex
 	baseCtx        context.Context
 	active         map[string]directActiveHandle
 	liveProgress   map[string]directLiveProgress
@@ -125,6 +126,14 @@ func (m *directManager) setSpeedLimit(kbps int) {
 // and wakes any active throttled transfers immediately so the new limit takes effect in-flight.
 func (s *Service) SetDirectSpeedLimit(kbps int) {
 	s.direct.setSpeedLimit(kbps)
+}
+
+// WithDirectConfigLock serializes GetComics config updates with direct-downloader config sync
+// so a concurrent queue dispatch or overlapping save cannot overwrite a freshly saved live speed limit.
+func (s *Service) WithDirectConfigLock(fn func() error) error {
+	s.direct.configSyncMu.Lock()
+	defer s.direct.configSyncMu.Unlock()
+	return fn()
 }
 
 type directSourceConfig struct {
@@ -366,11 +375,15 @@ func (s *Service) dispatchDirectQueue() {
 		return
 	}
 
+	s.direct.configSyncMu.Lock()
 	cfg, err := s.loadDirectSourceConfig(baseCtx)
+	if err == nil {
+		s.direct.setSpeedLimit(cfg.speedLimitKBps)
+	}
+	s.direct.configSyncMu.Unlock()
 	if err != nil {
 		return
 	}
-	s.direct.setSpeedLimit(cfg.speedLimitKBps)
 	maxConc := cfg.maxConcurrent
 
 	s.direct.mu.Lock()
