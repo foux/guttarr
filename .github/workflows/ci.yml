@@ -91,6 +91,7 @@ jobs:
           else
             echo "value=pr-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           fi
+          echo "alpine_cache_date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         if: github.event_name == 'push'
@@ -134,6 +135,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ steps.version.outputs.value }}
+            ALPINE_CACHE_DATE=${{ steps.version.outputs.alpine_cache_date }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
