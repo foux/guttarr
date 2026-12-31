@@ -590,10 +590,16 @@ func TestFourDigitDecimalIssueAndCrossSeriesHistoryScoping(t *testing.T) {
 	jbDir := filepath.Join(dlRoot, "jb007")
 	require.NoError(t, os.MkdirAll(jbDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(jbDir, "James Bond 007 001.cbz"), makeValidCBZ(t), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(jbDir, "James Bond 007 003.cbz"), makeValidCBZ(t), 0o644))
 	jbInsp, err := autoSvc.InspectDownload(ctx, "", "James Bond 007", jbDir)
 	require.NoError(t, err)
-	require.Len(t, jbInsp.Files, 1)
-	assert.Equal(t, "iss-jb-1", jbInsp.Files[0].IssueID, "James Bond 007 001.cbz must match issue #1, not #7")
+	require.Len(t, jbInsp.Files, 2)
+	jbByName := make(map[string]string, len(jbInsp.Files))
+	for _, f := range jbInsp.Files {
+		jbByName[f.RelativeName] = f.IssueID
+	}
+	assert.Equal(t, "iss-jb-1", jbByName["James Bond 007 001.cbz"], "James Bond 007 001.cbz must match issue #1, not #7")
+	assert.Equal(t, "", jbByName["James Bond 007 003.cbz"], "missing issue #3 must stay unmatched rather than falling back to series-title 007")
 
 	// Unpadded decimal issue ("Decimal Quest 12.05 (2020).cbz") must match #12.05, NOT fractional #5.
 	_, err = db.ExecContext(ctx, `

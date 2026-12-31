@@ -623,6 +623,9 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 		if len(knownTitles) > 0 && !MatchesSeriesPrefixStrict(r.Title, knownTitles, publisher, knownIssueTitles, authorTokens) {
 			continue
 		}
+		if len(knownTitles) > 0 {
+			r.Parsed = ResolveParsedForSeries(r.Title, r.Parsed, knownTitles...)
+		}
 		parsedNum := normalizeIssueNumKey(r.Parsed.IssueNumber)
 		relYears := ExtractReleaseYears(r.Title, knownTitles...)
 		issueYearOK, _ := ReleaseYearsMatchIssue(relYears, targetIssueYear, seriesStartYear)

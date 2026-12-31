@@ -340,14 +340,16 @@ func TestRSSSyncZeroPaddedUsenetAndMiniseriesArcSubtitles(t *testing.T) {
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
 		VALUES ('ser-zat', 'rf-1', 'Zatanna (1993)', 'Zatanna', 'zatanna', 'comic', 'comicvine', 'ended', 'DC Comics', 1993, 1, ?, ?),
-		       ('ser-ab', 'rf-1', 'Absolute Batman', 'Absolute Batman', 'absolute batman', 'comic', 'comicvine', 'continuing', 'DC Comics', 2024, 1, ?, ?)`,
-		now, now, now, now)
+		       ('ser-ab', 'rf-1', 'Absolute Batman', 'Absolute Batman', 'absolute batman', 'comic', 'comicvine', 'continuing', 'DC Comics', 2024, 1, ?, ?),
+		       ('ser-jb', 'rf-1', 'James Bond 007', 'James Bond 007', 'james bond 007', 'comic', 'comicvine', 'continuing', 'Dynamite', 2018, 1, ?, ?)`,
+		now, now, now, now, now, now)
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, status, monitored, created_at, updated_at)
 		VALUES ('iss-zat-1', 'ser-zat', '1', 1, 'issue', 'Come Together, Part 1', '1993-07-01', 'wanted', 1, ?, ?),
-		       ('iss-ab-11', 'ser-ab', '11', 11, 'issue', '', '2025-08-13', 'wanted', 1, ?, ?)`,
-		now, now, now, now)
+		       ('iss-ab-11', 'ser-ab', '11', 11, 'issue', '', '2025-08-13', 'wanted', 1, ?, ?),
+		       ('iss-jb-7', 'ser-jb', '7', 7, 'issue', '', '2019-05-01', 'wanted', 1, ?, ?)`,
+		now, now, now, now, now, now)
 	require.NoError(t, err)
 
 	pSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -356,6 +358,8 @@ func TestRSSSyncZeroPaddedUsenetAndMiniseriesArcSubtitles(t *testing.T) {
 			{"guid": "zat-2025-1", "title": "Zatanna.001.(2025).(Digital).(PyrateDownUnder).cbz-xpost", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/2"},
 			{"guid": "zat-spec-1", "title": "Zatanna.Special.001.(1987).(Digital).(Shadowcat-Empire).cbz-xpost", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/3"},
 			{"guid": "ab-11", "title": "Absolute.Batman.011.(2025).(Digital).(Shan-Empire).cbz-xpost", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/4"},
+			{"guid": "jb-bare", "title": "James Bond 007.cbz", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/5"},
+			{"guid": "jb-003", "title": "James Bond 007 003.cbz", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/6"},
 		})
 	}))
 	defer pSrv.Close()
@@ -383,4 +387,6 @@ func TestRSSSyncZeroPaddedUsenetAndMiniseriesArcSubtitles(t *testing.T) {
 	assert.Equal(t, "skip", byGUID["zat-2025-1"].Decision, "2025 Zatanna #1 must be skipped by year guard for 1993 series")
 	assert.Contains(t, byGUID["zat-2025-1"].Reason, "Year mismatch", "skip must be specifically caused by year guard")
 	assert.Equal(t, "unmatched", byGUID["zat-spec-1"].Decision, "Zatanna Special must remain unmatched")
+	assert.Equal(t, "unmatched", byGUID["jb-bare"].Decision, "bare James Bond 007.cbz must not grab issue #7")
+	assert.Equal(t, "unmatched", byGUID["jb-003"].Decision, "James Bond 007 003.cbz must not grab issue #7")
 }

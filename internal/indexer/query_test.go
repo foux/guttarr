@@ -739,13 +739,15 @@ func TestSearchSmartZeroPaddedUsenetAndMiniseriesArcSubtitles(t *testing.T) {
 	// 2. Absolute Batman (2024) with issue #11 (2025).
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, publisher, start_year, language_iso, monitored, created_at, updated_at)
-		VALUES ('ser-ab24', 'rf-us', 'Absolute Batman', 'Absolute Batman', 'absolute batman', 'comic', 'comicvine', 'DC Comics', 2024, '', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+		VALUES ('ser-ab24', 'rf-us', 'Absolute Batman', 'Absolute Batman', 'absolute batman', 'comic', 'comicvine', 'DC Comics', 2024, '', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+		       ('ser-jb007', 'rf-us', 'James Bond 007', 'James Bond 007', 'james bond 007', 'comic', 'comicvine', 'Dynamite', 2018, '', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
 		VALUES
 			('iss-ab24-1', 'ser-ab24', '1', 1, 'issue', 'The Zoo', '2024-10-09', 1, 'wanted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-			('iss-ab24-11', 'ser-ab24', '11', 11, 'issue', '', '2025-08-13', 1, 'wanted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+			('iss-ab24-11', 'ser-ab24', '11', 11, 'issue', '', '2025-08-13', 1, 'wanted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+			('iss-jb007-7', 'ser-jb007', '7', 7, 'issue', '', '2019-05-01', 1, 'wanted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
 	require.NoError(t, err)
 
 	prowlarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -764,6 +766,12 @@ func TestSearchSmartZeroPaddedUsenetAndMiniseriesArcSubtitles(t *testing.T) {
 			resp = []map[string]any{
 				{"guid": "ab-011", "title": "Absolute.Batman.011.(2025).(Digital).(Shan-Empire).cbz-xpost", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/ab-11"},
 				{"guid": "ab-010", "title": "Absolute.Batman.010.(2025).(Digital).(Shan-Empire).cbz-xpost", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/ab-10"},
+			}
+		case q == "James Bond 007 7" || q == "James Bond 007":
+			resp = []map[string]any{
+				{"guid": "jb-bare", "title": "James Bond 007.cbz", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/jb-bare"},
+				{"guid": "jb-003", "title": "James Bond 007 003.cbz", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/jb-3"},
+				{"guid": "jb-007", "title": "James Bond 007 007 (2019).cbz", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/jb-7"},
 			}
 		}
 		_ = json.NewEncoder(w).Encode(resp)
@@ -805,4 +813,22 @@ func TestSearchSmartZeroPaddedUsenetAndMiniseriesArcSubtitles(t *testing.T) {
 	assert.Equal(t, "ab-010", resAB.Releases[1].GUID)
 	assert.False(t, resAB.Releases[1].MatchesTarget)
 	assert.Equal(t, "10", resAB.Releases[1].Parsed.IssueNumber)
+
+	// 3. Series title with embedded zero-padded token ("James Bond 007"): bare title and issue #3
+	//    must NOT match issue #7; only "James Bond 007 007 (2019).cbz" matches #7.
+	resJB, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID: "ser-jb007", IssueID: "iss-jb007-7", IssueNumber: "7", Smart: true,
+	})
+	require.NoError(t, err)
+	jbByGUID := make(map[string]indexer.Release, len(resJB.Releases))
+	for _, r := range resJB.Releases {
+		jbByGUID[r.GUID] = r
+	}
+	assert.False(t, jbByGUID["jb-bare"].MatchesTarget, "bare series title James Bond 007.cbz must not match #7")
+	assert.Equal(t, "", jbByGUID["jb-bare"].Parsed.IssueNumber)
+	assert.False(t, jbByGUID["jb-003"].MatchesTarget, "James Bond 007 003.cbz must not match #7")
+	assert.Equal(t, "3", jbByGUID["jb-003"].Parsed.IssueNumber)
+	assert.True(t, jbByGUID["jb-007"].MatchesTarget)
+	assert.Equal(t, "exact", jbByGUID["jb-007"].MatchKind)
+	assert.Equal(t, "7", jbByGUID["jb-007"].Parsed.IssueNumber)
 }

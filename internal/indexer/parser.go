@@ -386,8 +386,16 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 	//     "Absolute.Batman.011.(2025)...cbz-xpost", "Zatanna.-.Come.Together.001.(1993).cbz-xpost").
 	//     Prefer the prefix before the zero-padded token so series titles containing non-zero-padded
 	//     digits ("District 14", "100 Bullets") remain intact.
-	if zpIdx, _, ok := findStandaloneZeroPaddedIssue(s); ok && zpIdx > 0 {
+	if zpIdx, zpEnd, _, ok := findStandaloneZeroPaddedIssueIn(s, false); ok && zpIdx > 0 {
 		addUnique(s[:zpIdx])
+		// When a series title itself contains a zero-padded token followed by a second
+		// zero-padded issue number (e.g. "James Bond 007 003.cbz", "James.Bond.007.003.cbz"),
+		// also emit the prefix up to that second zero-padded boundary.
+		if zpEnd < len(s) {
+			if nextRel, _, _, ok2 := findStandaloneZeroPaddedIssueIn(s[zpEnd:], true); ok2 && zpEnd+nextRel > zpIdx {
+				addUnique(s[:zpEnd+nextRel])
+			}
+		}
 		if loc := reRelYear.FindStringIndex(s); loc != nil && loc[0] > 0 {
 			addUnique(s[:loc[0]])
 		} else {
@@ -486,15 +494,20 @@ func isNonIssueQualifierWord(w string) bool {
 // Leading bare zero-padded titles (e.g. "007 - The Hounds of Pluto 01.cbr") are skipped so
 // series-aware filename matching handles them without grabbing trailing part numbers.
 func findStandaloneZeroPaddedIssue(title string) (start int, num string, ok bool) {
+	s, _, n, found := findStandaloneZeroPaddedIssueIn(title, false)
+	return s, n, found
+}
+
+func findStandaloneZeroPaddedIssueIn(title string, allowLeading bool) (start int, end int, num string, ok bool) {
 	trimmed := strings.TrimSpace(title)
-	if trimmed == "" || reRelLeadingZeroPad.MatchString(trimmed) {
-		return -1, "", false
+	if trimmed == "" || (!allowLeading && reRelLeadingZeroPad.MatchString(trimmed)) {
+		return -1, -1, "", false
 	}
 	masked := maskReleaseDates(title)
 
 	parenDepth := 0
 	bracketDepth := 0
-	hasPrefixToken := false
+	hasPrefixToken := allowLeading
 
 	for i := 0; i < len(masked); {
 		r, size := utf8.DecodeRuneInString(masked[i:])
@@ -522,8 +535,11 @@ func findStandaloneZeroPaddedIssue(title string) (start int, num string, ok bool
 		}
 
 		if parenDepth == 0 && bracketDepth == 0 && r == '0' && hasPrefixToken {
-			// Verify left boundary is a non-letter, non-digit rune.
-			prevR, _ := utf8.DecodeLastRuneInString(masked[:i])
+			// Verify left boundary is start-of-string (when allowLeading) or a non-letter, non-digit rune.
+			prevR := rune(' ')
+			if i > 0 {
+				prevR, _ = utf8.DecodeLastRuneInString(masked[:i])
+			}
 			if !unicode.IsLetter(prevR) && !unicode.IsDigit(prevR) {
 				// Scan 2..4 ASCII digits starting with '0'.
 				j := i
@@ -553,7 +569,11 @@ func findStandaloneZeroPaddedIssue(title string) (start int, num string, ok bool
 					if end == len(masked) || (!unicode.IsLetter(nextR) && !unicode.IsDigit(nextR)) {
 						before := masked[:i]
 						after := masked[end:]
-						skip := (prevR == '.' && reRelUnpadDecPrefix.MatchString(before)) ||
+						// Skip 2-digit decimal fractions of unpadded numbers (e.g. "12.05") while
+						// preserving 3-digit zero-padded issue tokens after digit-ending titles
+						// (e.g. "District.14.001.(2007).cbz") and 4-digit year prefixes ("Spider-Man.2099.01").
+						isUnpadDecimalFrac := prevR == '.' && end == j && intLen <= 2 && reRelUnpadDecPrefix.MatchString(before)
+						skip := isUnpadDecimalFrac ||
 							isPrecededByRangeStart(before) ||
 							isFollowedByRangeEnd(after)
 						if !skip {
@@ -562,7 +582,7 @@ func findStandaloneZeroPaddedIssue(title string) (start int, num string, ok bool
 							}
 						}
 						if !skip {
-							return i, normalizeParsedZeroPaddedNum(masked[i:end]), true
+							return i, end, normalizeParsedZeroPaddedNum(masked[i:end]), true
 						}
 					}
 				}
@@ -574,7 +594,118 @@ func findStandaloneZeroPaddedIssue(title string) (start int, num string, ok bool
 		}
 		i += size
 	}
-	return -1, "", false
+	return -1, -1, "", false
+}
+
+// findSeriesTitleEndByte locates the end byte offset in title of the longest matching
+// candidate series title (using the same folding/normalization rules as strict series matching).
+func findSeriesTitleEndByte(title string, seriesTitles []string) int {
+	type wordSpan struct {
+		word string
+		end  int
+	}
+	var spans []wordSpan
+	for i := 0; i < len(title); {
+		r, size := utf8.DecodeRuneInString(title[i:])
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			i += size
+			continue
+		}
+		start := i
+		i += size
+		for i < len(title) {
+			nr, nsize := utf8.DecodeRuneInString(title[i:])
+			if unicode.IsLetter(nr) || unicode.IsDigit(nr) || nr == '\'' || nr == '’' {
+				i += nsize
+				continue
+			}
+			break
+		}
+		folded := FoldForTitleMatch(title[start:i])
+		for _, w := range strings.Fields(folded) {
+			spans = append(spans, wordSpan{word: w, end: i})
+		}
+	}
+	if len(spans) == 0 {
+		return -1
+	}
+
+	type tokSeq struct{ toks []string }
+	var seqs []tokSeq
+	seen := make(map[string]bool, len(seriesTitles)*4)
+	addCand := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || seen[raw] {
+			return
+		}
+		seen[raw] = true
+		if f := strings.Fields(raw); len(f) > 0 {
+			seqs = append(seqs, tokSeq{toks: f})
+		}
+	}
+	for _, st := range seriesTitles {
+		raw := FoldForTitleMatch(st)
+		clean := FoldForTitleMatch(NormalizeSearchTitle(st))
+		addCand(raw)
+		addCand(stripLeadingArticleFold(raw))
+		addCand(clean)
+		addCand(stripLeadingArticleFold(clean))
+	}
+	sort.SliceStable(seqs, func(i, j int) bool {
+		return len(seqs[i].toks) > len(seqs[j].toks)
+	})
+
+	for _, seq := range seqs {
+		n := len(seq.toks)
+		if n == 0 || n > len(spans) {
+			continue
+		}
+		for start := 0; start <= len(spans)-n; start++ {
+			match := true
+			for k := 0; k < n; k++ {
+				if spans[start+k].word != seq.toks[k] {
+					match = false
+					break
+				}
+			}
+			if match {
+				return spans[start+n-1].end
+			}
+		}
+	}
+	return -1
+}
+
+// ResolveParsedForSeries resolves an inferred standalone zero-padded issue number against known
+// series titles so numbers embedded in a series title (e.g. "007" in "James Bond 007.cbz" or
+// "James Bond 007 003.cbz") are never mistaken for the issue number. Explicit markers (#, T, Vol,
+// HS, Intégrale, packs) are returned unchanged.
+func ResolveParsedForSeries(title string, parsed ParsedRelease, seriesTitles ...string) ParsedRelease {
+	if !parsed.IssueNumberInferred || len(seriesTitles) == 0 {
+		return parsed
+	}
+	endByte := findSeriesTitleEndByte(title, seriesTitles)
+	if endByte < 0 {
+		return parsed
+	}
+	if _, _, num, ok := findStandaloneZeroPaddedIssueIn(title[endByte:], true); ok {
+		if parsed.IssueType == "omnibus" {
+			parsed.IssueNumber = "INT" + num
+		} else {
+			parsed.IssueNumber = num
+		}
+		return parsed
+	}
+	parsed.IssueNumberInferred = false
+	if parsed.IssueType == "omnibus" {
+		parsed.IssueNumber = "INT"
+	} else {
+		if parsed.IssueNumber != "" {
+			parsed.Score -= 15
+		}
+		parsed.IssueNumber = ""
+	}
+	return parsed
 }
 
 func isPrecededByRangeStart(before string) bool {
@@ -683,7 +814,21 @@ func ExtractReleaseYears(title string, seriesTitles ...string) ReleaseYears {
 		return ReleaseYears{}
 	}
 	var ry ReleaseYears
-	if earliest := earliestIssueMarkerIndex(cleaned); earliest > 0 {
+	earliest := earliestExplicitMarkerIndex(cleaned)
+	if earliest <= 0 {
+		if len(seriesTitles) > 0 {
+			if endByte := findSeriesTitleEndByte(cleaned, seriesTitles); endByte >= 0 {
+				if relIdx, _, _, ok := findStandaloneZeroPaddedIssueIn(cleaned[endByte:], true); ok {
+					earliest = endByte + relIdx
+				}
+			} else if idx, _, ok := findStandaloneZeroPaddedIssue(cleaned); ok && idx > 0 {
+				earliest = idx
+			}
+		} else if idx, _, ok := findStandaloneZeroPaddedIssue(cleaned); ok && idx > 0 {
+			earliest = idx
+		}
+	}
+	if earliest > 0 {
 		if m := reRelYear.FindStringSubmatch(cleaned[earliest:]); len(m) >= 2 {
 			ry.IssueYear, _ = strconv.Atoi(m[1])
 		}

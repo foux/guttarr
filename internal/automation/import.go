@@ -594,7 +594,7 @@ func extractStandaloneNumberCandidates(baseNoExt string, seriesTitles []string) 
 
 func matchFileAgainstIssues(fileName string, issues []issueCandidateRow, seriesTitles ...string) (issueID string, alreadyOnDisk bool) {
 	baseNoExt := reTrailingExt.ReplaceAllString(filepath.Base(strings.TrimSpace(fileName)), "")
-	parsed := indexer.ParseReleaseTitle(baseNoExt)
+	parsed := indexer.ResolveParsedForSeries(baseNoExt, indexer.ParseReleaseTitle(baseNoExt), seriesTitles...)
 
 	// 1. Primary: explicit parsed issue number (T03, #3, Vol.3, HS1, INT1) when not a pack.
 	//    Inferred standalone zero-padded numbers (e.g. "007" inside "James Bond 007 001.cbz")
@@ -688,7 +688,7 @@ func matchOneShotFallback(fileName, downloadTitle string, singleStem bool, serie
 		if base == "" {
 			return true
 		}
-		p := indexer.ParseReleaseTitle(base)
+		p := indexer.ResolveParsedForSeries(base, indexer.ParseReleaseTitle(base), seriesTitles...)
 		if p.IsPack || p.IssueNumber != "" || p.IssueType != "volume" {
 			return false
 		}
