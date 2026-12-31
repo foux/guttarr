@@ -279,6 +279,7 @@ func isRetryableDirectError(err error) bool {
 		"symlink",
 		"exceeds maximum allowed",
 		"exceeded maximum allowed",
+		"exceeds maximum entry limit",
 		"escapes destination",
 		"neither comic archives",
 		"did not resolve to a supported pixeldrain",

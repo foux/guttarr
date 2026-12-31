@@ -1287,7 +1287,11 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 		}()
 		if err != nil {
 			if stagedBackupPath != "" {
-				_ = os.Rename(stagedBackupPath, existingAbs)
+				if restErr := os.Rename(stagedBackupPath, existingAbs); restErr != nil {
+					res.Errors = append(res.Errors, fmt.Sprintf("%s: %v (also failed to restore previous file from backup %s: %v)",
+						filepath.Base(cleanPath), err, filepath.Base(stagedBackupPath), restErr))
+					continue
+				}
 			}
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", filepath.Base(cleanPath), err))
 			continue

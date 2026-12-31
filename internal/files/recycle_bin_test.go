@@ -155,4 +155,24 @@ func TestRecycleBinMoveStatsCleanupAndEmpty(t *testing.T) {
 	_, longDst2, err := files.MoveFileToRecycleBin(ctx, db, longSrc2, "Batman (2016)", longName)
 	require.NoError(t, err)
 	assert.NotEqual(t, longDst1, longDst2)
+
+	// Reject a pre-populated unrelated folder (missing Guttarr marker).
+	populatedDir := filepath.Join(tmp, "user-backups")
+	require.NoError(t, os.MkdirAll(populatedDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(populatedDir, "important.txt"), []byte("keep"), 0o644))
+	cfg.RecycleBinPath = populatedDir
+	_, err = svc.UpdateSettings(ctx, *cfg)
+	require.ErrorIs(t, err, files.ErrValidation)
+
+	// Reject a folder enclosing DataDir.
+	dataDir := filepath.Join(tmp, "app-root", "data")
+	require.NoError(t, os.MkdirAll(dataDir, 0o755))
+	svc.SetDataDir(dataDir)
+	cfg.RecycleBinPath = filepath.Join(tmp, "app-root")
+	_, err = svc.UpdateSettings(ctx, *cfg)
+	require.ErrorIs(t, err, files.ErrValidation)
+
+	// Marker file is preserved after EmptyRecycleBin and excluded from stats.
+	_, err = os.Stat(filepath.Join(binDir, files.RecycleBinMarkerFile))
+	require.NoError(t, err)
 }

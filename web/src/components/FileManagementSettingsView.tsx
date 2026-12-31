@@ -440,8 +440,8 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
               )}
             </div>
             <p className="mt-1 text-[11px] text-zinc-500">
-              Leave empty to delete files permanently. Pick a folder on the same volume as your
-              media for instant atomic moves.
+              Leave empty to delete files permanently. Must be a dedicated empty/new folder on your
+              media volume (non-empty folders without a Guttarr marker are rejected).
             </p>
           </div>
 

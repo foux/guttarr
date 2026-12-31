@@ -68,6 +68,7 @@ type BatchOpResult struct {
 type Service struct {
 	db      *sql.DB
 	tracker *jobs.Tracker
+	dataDir string
 }
 
 // NewService creates a new file management service.
@@ -77,6 +78,12 @@ func NewService(db *sql.DB, tracker ...*jobs.Tracker) *Service {
 		t = tracker[0]
 	}
 	return &Service{db: db, tracker: t}
+}
+
+// SetDataDir configures the application data directory so destructive Recycle Bin
+// operations and validation can reject any overlap with app data (DB, keys, etc.).
+func (s *Service) SetDataDir(dir string) {
+	s.dataDir = strings.TrimSpace(dir)
 }
 
 // GetSettings returns the global file management configuration.
@@ -128,9 +135,14 @@ func (s *Service) UpdateSettings(ctx context.Context, cfg FileManagementSettings
 		cfg.AutoConvertMode = "cbr_to_cbz"
 	}
 
-	rbPath, err := ValidateRecycleBinPath(ctx, s.db, cfg.RecycleBinPath)
+	rbPath, err := ValidateRecycleBinPathWithDataDir(ctx, s.db, cfg.RecycleBinPath, s.dataDir)
 	if err != nil {
 		return nil, err
+	}
+	if rbPath != "" {
+		if err := EnsureRecycleBinInitialized(rbPath); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.RecycleBinCleanupDays < 0 || cfg.RecycleBinCleanupDays > MaxRecycleBinCleanupDays {
 		return nil, fmt.Errorf("%w: recycle_bin_cleanup_days must be between 0 and %d", ErrValidation, MaxRecycleBinCleanupDays)

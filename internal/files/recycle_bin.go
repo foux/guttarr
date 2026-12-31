@@ -20,6 +20,10 @@ import (
 // safely avoiding time.Duration overflow (int64 nanoseconds maxes out near 106,751 days).
 const MaxRecycleBinCleanupDays = 3650
 
+// RecycleBinMarkerFile identifies a dedicated Guttarr Recycle Bin folder so cleanup and
+// manual empty operations never delete files from an unrelated populated directory.
+const RecycleBinMarkerFile = ".guttarr-recycle-bin"
+
 const maxRecycleStemBytes = 160
 
 // recycleBinMu serializes recycle moves with EmptyRecycleBin and CleanupExpiredRecycleBin
@@ -66,8 +70,14 @@ func LoadRecycleBinConfig(ctx context.Context, db *sql.DB) (string, int, error) 
 
 // ValidateRecycleBinPath checks that a configured recycle bin path is absolute, traversal-free,
 // not a filesystem root, does not equal or enclose any configured root folder,
-// and does not overlap any existing series directory.
+// and does not overlap any existing series or download directory.
 func ValidateRecycleBinPath(ctx context.Context, db *sql.DB, rawPath string) (string, error) {
+	return ValidateRecycleBinPathWithDataDir(ctx, db, rawPath, "")
+}
+
+// ValidateRecycleBinPathWithDataDir validates a Recycle Bin path against root folders, series,
+// configured/retained download directories, and the application DataDir.
+func ValidateRecycleBinPathWithDataDir(ctx context.Context, db *sql.DB, rawPath, dataDir string) (string, error) {
 	p := strings.TrimSpace(rawPath)
 	if p == "" {
 		return "", nil
@@ -90,6 +100,13 @@ func ValidateRecycleBinPath(ctx context.Context, db *sql.DB, rawPath string) (st
 		}
 		if !st.IsDir() {
 			return "", fmt.Errorf("%w: recycle_bin_path must be a directory", ErrValidation)
+		}
+	}
+
+	if dd := strings.TrimSpace(dataDir); dd != "" && filepath.IsAbs(dd) {
+		cleanDD := filepath.Clean(dd)
+		if clean == cleanDD || EnsurePathConfined(clean, cleanDD, false) == nil || EnsurePathConfined(cleanDD, clean, false) == nil {
+			return "", fmt.Errorf("%w: recycle_bin_path cannot overlap the application data directory", ErrValidation)
 		}
 	}
 
@@ -155,8 +172,72 @@ func ValidateRecycleBinPath(ctx context.Context, db *sql.DB, rawPath string) (st
 				}
 			}
 		}
+
+		// Also reject overlap with storage directories retained by existing direct download jobs.
+		if jobRows, jErr := db.QueryContext(ctx, "SELECT DISTINCT COALESCE(root_dir, ''), COALESCE(dest_dir, '') FROM direct_downloads"); jErr == nil {
+			var jobDirs []string
+			for jobRows.Next() {
+				var rDir, dDir string
+				if scanErr := jobRows.Scan(&rDir, &dDir); scanErr == nil {
+					if rDir = strings.TrimSpace(rDir); rDir != "" && filepath.IsAbs(rDir) {
+						jobDirs = append(jobDirs, filepath.Clean(rDir))
+					}
+					if dDir = strings.TrimSpace(dDir); dDir != "" && filepath.IsAbs(dDir) {
+						jobDirs = append(jobDirs, filepath.Clean(dDir))
+					}
+				}
+			}
+			_ = jobRows.Close()
+			for _, jd := range jobDirs {
+				if clean == jd || EnsurePathConfined(clean, jd, false) == nil || EnsurePathConfined(jd, clean, false) == nil {
+					return "", fmt.Errorf("%w: recycle_bin_path cannot overlap an active or retained direct download directory", ErrValidation)
+				}
+			}
+		}
 	}
 	return clean, nil
+}
+
+func hasRecycleBinMarker(binPath string) bool {
+	markerPath := filepath.Join(binPath, RecycleBinMarkerFile)
+	st, err := os.Lstat(markerPath)
+	return err == nil && st.Mode().IsRegular() && st.Mode()&os.ModeSymlink == 0
+}
+
+func ensureRecycleBinMarkerLocked(binPath string) (string, error) {
+	cleanBin, err := ensureSafeRecycleRoot(binPath)
+	if err != nil {
+		return "", err
+	}
+	if hasRecycleBinMarker(cleanBin) {
+		return cleanBin, nil
+	}
+	entries, err := os.ReadDir(cleanBin)
+	if err != nil {
+		return "", err
+	}
+	if len(entries) > 0 {
+		return "", fmt.Errorf("%w: recycle_bin_path must be a new or empty dedicated folder (refusing populated directory without Guttarr marker)", ErrValidation)
+	}
+	markerPath := filepath.Join(cleanBin, RecycleBinMarkerFile)
+	f, err := os.OpenFile(markerPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil && !errors.Is(err, os.ErrExist) {
+		return "", fmt.Errorf("initialize recycle bin marker: %w", err)
+	}
+	if err == nil {
+		_, _ = f.WriteString("Guttarr dedicated recycle bin marker. Do not remove.\n")
+		_ = f.Close()
+	}
+	return cleanBin, nil
+}
+
+// EnsureRecycleBinInitialized validates that binPath is either newly created, empty, or already
+// carries Guttarr's recycle bin marker, and writes the marker if missing on an empty directory.
+func EnsureRecycleBinInitialized(binPath string) error {
+	recycleBinMu.Lock()
+	defer recycleBinMu.Unlock()
+	_, err := ensureRecycleBinMarkerLocked(binPath)
+	return err
 }
 
 func sanitizeRecycleSegment(name string) string {
@@ -353,7 +434,7 @@ func MoveFileToRecycleBin(ctx context.Context, db *sql.DB, srcPath, subFolder, o
 	recycleBinMu.Lock()
 	defer recycleBinMu.Unlock()
 
-	cleanBin, err := ensureSafeRecycleRoot(binPath)
+	cleanBin, err := ensureRecycleBinMarkerLocked(binPath)
 	if err != nil {
 		return false, "", err
 	}
@@ -434,7 +515,7 @@ func MoveDirToRecycleBin(ctx context.Context, db *sql.DB, srcDir, folderName str
 	recycleBinMu.Lock()
 	defer recycleBinMu.Unlock()
 
-	cleanBin, err := ensureSafeRecycleRoot(binPath)
+	cleanBin, err := ensureRecycleBinMarkerLocked(binPath)
 	if err != nil {
 		return false, "", err
 	}
@@ -561,6 +642,9 @@ func (s *Service) GetRecycleBinStats(ctx context.Context) (*RecycleBinStats, err
 		if wErr != nil || d.Type()&os.ModeSymlink != 0 || d.IsDir() {
 			return nil
 		}
+		if d.Name() == RecycleBinMarkerFile && filepath.Dir(path) == binPath {
+			return nil
+		}
 		if info, infoErr := d.Info(); infoErr == nil && info.Mode().IsRegular() {
 			stats.FileCount++
 			stats.TotalBytes += info.Size()
@@ -581,8 +665,8 @@ func (s *Service) EmptyRecycleBin(ctx context.Context) (*EmptyRecycleBinResult, 
 	if binPath == "" {
 		return res, nil
 	}
-	// Re-validate current library/series ownership before any destructive bin operation.
-	if _, err := ValidateRecycleBinPath(ctx, s.db, binPath); err != nil {
+	// Re-validate current library/series/download/dataDir ownership before any destructive bin operation.
+	if _, err := ValidateRecycleBinPathWithDataDir(ctx, s.db, binPath, s.dataDir); err != nil {
 		return nil, err
 	}
 
@@ -599,12 +683,18 @@ func (s *Service) EmptyRecycleBin(ctx context.Context) (*EmptyRecycleBinResult, 
 	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
 		return nil, fmt.Errorf("%w: refusing to empty symlinked or non-directory recycle bin", ErrValidation)
 	}
+	if !hasRecycleBinMarker(binPath) {
+		return nil, fmt.Errorf("%w: recycle bin folder is missing its Guttarr marker; refusing to delete contents", ErrValidation)
+	}
 
 	entries, err := os.ReadDir(binPath)
 	if err != nil {
 		return nil, err
 	}
 	for _, entry := range entries {
+		if entry.Name() == RecycleBinMarkerFile {
+			continue
+		}
 		childPath := filepath.Join(binPath, entry.Name())
 		if err := EnsurePathConfined(binPath, childPath, false); err != nil {
 			continue
@@ -656,8 +746,8 @@ func (s *Service) CleanupExpiredRecycleBin(ctx context.Context, now time.Time) (
 	if days > MaxRecycleBinCleanupDays {
 		days = MaxRecycleBinCleanupDays
 	}
-	// Re-validate current library/series ownership before any destructive bin operation.
-	if _, err := ValidateRecycleBinPath(ctx, s.db, binPath); err != nil {
+	// Re-validate current library/series/download/dataDir ownership before any destructive bin operation.
+	if _, err := ValidateRecycleBinPathWithDataDir(ctx, s.db, binPath, s.dataDir); err != nil {
 		return nil, err
 	}
 
@@ -674,28 +764,22 @@ func (s *Service) CleanupExpiredRecycleBin(ctx context.Context, now time.Time) (
 	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
 		return res, nil
 	}
+	if !hasRecycleBinMarker(binPath) {
+		return nil, fmt.Errorf("%w: recycle bin folder is missing its Guttarr marker; refusing automatic cleanup", ErrValidation)
+	}
 
 	cutoff := now.Add(-time.Duration(days) * 24 * time.Hour)
+	markerPath := filepath.Join(binPath, RecycleBinMarkerFile)
 	var dirs []string
 	_ = filepath.WalkDir(binPath, func(path string, d fs.DirEntry, wErr error) error {
-		if wErr != nil {
-			return nil
-		}
-		if path == binPath {
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
+		if wErr != nil || path == binPath || path == markerPath || d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		if d.IsDir() {
 			dirs = append(dirs, path)
 			return nil
 		}
-		info, infoErr := d.Info()
-		if infoErr != nil || !info.Mode().IsRegular() {
-			return nil
-		}
-		if info.ModTime().Before(cutoff) {
+		if info, infoErr := d.Info(); infoErr == nil && info.Mode().IsRegular() && info.ModTime().Before(cutoff) {
 			if rmErr := os.Remove(path); rmErr == nil {
 				res.RemovedFiles++
 				res.FreedBytes += info.Size()
