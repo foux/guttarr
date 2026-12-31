@@ -112,6 +112,10 @@ func NewService(
 
 // Start runs the background scheduler loop and adaptive queue watcher until ctx is canceled.
 func (s *Service) Start(ctx context.Context) {
+	if s.downloaders != nil {
+		s.downloaders.SetDirectChangeHook(s.NotifyQueueChange)
+		s.downloaders.StartDirectManager(ctx)
+	}
 	go s.StartQueueWatcher(ctx)
 
 	ticker := time.NewTicker(1 * time.Minute)

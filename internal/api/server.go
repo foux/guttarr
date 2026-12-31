@@ -89,6 +89,9 @@ func NewServer(opts Options) *Server {
 	fileSvc := files.NewService(opts.DB, jobTracker)
 	idxSvc := indexer.NewService(opts.DB, nil)
 	dlSvc := downloader.NewService(opts.DB, nil)
+	if strings.TrimSpace(opts.DataDir) != "" {
+		dlSvc.SetDataDir(opts.DataDir)
+	}
 	notSvc := notify.NewService(opts.DB, nil)
 	notSvc.SetPublicURL(opts.PublicURL)
 	autoSvc := automation.NewService(opts.DB, libSvc, fileSvc, idxSvc, dlSvc, notSvc, jobTracker)

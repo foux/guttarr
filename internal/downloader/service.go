@@ -43,11 +43,15 @@ type qbitSession struct {
 
 // Service manages download clients, grabbing releases, and querying the unified queue.
 type Service struct {
-	db           *sql.DB
-	client       *http.Client
-	secrets      *secretbox.Box
-	qbitMu       sync.Mutex
-	qbitSessions map[string]*qbitSession
+	db                 *sql.DB
+	client             *http.Client
+	secrets            *secretbox.Box
+	qbitMu             sync.Mutex
+	qbitSessions       map[string]*qbitSession
+	directMu           sync.Mutex
+	dataDir            string
+	allowPrivateDirect bool
+	direct             *directManager
 }
 
 // SetSecretBox configures AES-256-GCM encryption at rest for download client credentials.
@@ -64,6 +68,7 @@ func NewService(db *sql.DB, httpClient *http.Client) *Service {
 		db:           db,
 		client:       httpClient,
 		qbitSessions: make(map[string]*qbitSession),
+		direct:       newDirectManager(),
 	}
 }
 
@@ -358,6 +363,9 @@ func (s *Service) PostImportAction(ctx context.Context, clientID, downloadID str
 	if clientID == "" || downloadID == "" {
 		return &PostImportActionResult{}, nil
 	}
+	if clientID == DirectClientID {
+		return s.postImportDirectAction(ctx, downloadID)
+	}
 	cfg, err := s.getClientWithSecrets(ctx, clientID)
 	if err != nil {
 		return nil, err
@@ -447,6 +455,12 @@ func (s *Service) TestClient(ctx context.Context, id string) (string, error) {
 func (s *Service) GrabRelease(ctx context.Context, in GrabInput) (clientName string, err error) {
 	if strings.TrimSpace(in.DownloadURL) == "" {
 		return "", errors.New("download_url is required")
+	}
+	if in.Protocol == "ddl" {
+		if _, valErr := netutil.ValidateHTTPURL(in.DownloadURL); valErr != nil {
+			return "", fmt.Errorf("download_url: %w", valErr)
+		}
+		return s.grabDirectRelease(ctx, in)
 	}
 	if in.Protocol == "usenet" {
 		if _, valErr := netutil.ValidateHTTPURL(in.DownloadURL); valErr != nil {
@@ -584,6 +598,17 @@ func (s *Service) ListQueueWithStatus(ctx context.Context) (*QueueReport, error)
 		}
 		report.Items = append(report.Items, items...)
 	}
+
+	directItems, directQueried, directErr := s.listDirectQueueItems(ctx)
+	if directErr != nil {
+		report.FailedClients[DirectClientID] = directErr
+	} else {
+		if directQueried {
+			report.QueriedCount++
+		}
+		report.Items = append(report.Items, directItems...)
+	}
+
 	return report, nil
 }
 

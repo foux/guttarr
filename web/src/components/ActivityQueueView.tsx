@@ -66,7 +66,31 @@ function formatAddedAt(iso?: string): string {
   });
 }
 
+function formatETA(seconds?: number): string {
+  if (!seconds || seconds <= 0) return '';
+  if (seconds < 60) return `${seconds}s`;
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  if (mins < 60) return `${mins}m ${secs}s`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h ${mins % 60}m`;
+}
+
 function renderImportBadge(item: QueueItem) {
+  if (item.status === 'error') {
+    return (
+      <span className="inline-flex rounded-full border border-red-500/40 bg-red-500/15 px-2.5 py-0.5 text-[11px] font-medium text-red-300">
+        ✕ Error
+      </span>
+    );
+  }
+  if (item.status === 'queued') {
+    return (
+      <span className="inline-flex rounded-full border border-zinc-600/70 bg-zinc-800/80 px-2.5 py-0.5 text-[11px] font-medium text-zinc-300">
+        Queued
+      </span>
+    );
+  }
   switch (item.import_state) {
     case 'importing':
       return (
@@ -172,6 +196,7 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
     message: string;
   } | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [directBusyId, setDirectBusyId] = useState<string | null>(null);
   const queueGenRef = useRef(0);
 
   const loadData = useCallback(async (silent = false) => {
@@ -249,6 +274,57 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
     () => items.filter((it) => it.import_state === 'imported').length,
     [items],
   );
+
+  async function handleCancelDirect(item: QueueItem) {
+    setDirectBusyId(item.id);
+    setFeedback(null);
+    try {
+      await api.cancelDirectDownload(item.id);
+      setFeedback({ tone: 'info', message: `Cancelled direct download: ${item.title}` });
+      await loadData(true);
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Failed to cancel direct download',
+      });
+    } finally {
+      setDirectBusyId(null);
+    }
+  }
+
+  async function handleRetryDirect(item: QueueItem) {
+    setDirectBusyId(item.id);
+    setFeedback(null);
+    try {
+      await api.retryDirectDownload(item.id);
+      setFeedback({ tone: 'success', message: `Re-queued direct download: ${item.title}` });
+      await loadData(true);
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Failed to retry direct download',
+      });
+    } finally {
+      setDirectBusyId(null);
+    }
+  }
+
+  async function handleRemoveDirect(item: QueueItem) {
+    setDirectBusyId(item.id);
+    setFeedback(null);
+    try {
+      await api.removeDirectDownload(item.id, true);
+      setFeedback({ tone: 'info', message: `Removed direct download: ${item.title}` });
+      await loadData(true);
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Failed to remove direct download',
+      });
+    } finally {
+      setDirectBusyId(null);
+    }
+  }
 
   function handleSort(key: QueueSortKey) {
     if (sortKey === key) {
@@ -538,11 +614,14 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
               <tbody className="divide-y divide-zinc-800">
                 {visibleItems.map((it) => {
                   const isCompleted = it.status === 'completed';
+                  const isDirect = it.client_type === 'direct' || it.client_id === 'builtin-direct';
                   const isImporting = it.import_state === 'importing';
+                  const isDirectBusy = directBusyId === it.id;
                   const needsAction =
                     it.import_state === 'needs_manual_import' ||
                     it.import_state === 'partial' ||
                     it.import_state === 'pending_import';
+                  const etaLabel = formatETA(it.eta_seconds);
                   return (
                     <tr
                       key={`${it.client_id}-${it.id}`}
@@ -572,7 +651,13 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
                         )}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 font-mono text-zinc-400">
-                        {it.client_name}
+                        {isDirect ? (
+                          <span className="inline-flex items-center rounded-full border border-teal-500/35 bg-teal-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-teal-300">
+                            Direct
+                          </span>
+                        ) : (
+                          it.client_name
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 font-mono text-zinc-400">
                         {formatBytes(it.size_bytes)}
@@ -610,6 +695,7 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
                             <div className="mt-0.5 font-mono text-[10px] text-zinc-400">
                               {Math.round(it.progress_pct)}%
                               {it.speed_bytes > 0 ? ` · ${formatBytes(it.speed_bytes)}/s` : ''}
+                              {etaLabel ? ` · ${etaLabel}` : ''}
                             </div>
                           </>
                         )}
@@ -627,16 +713,56 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
                               ⏳ Importing…
                             </button>
                           ) : isCompleted ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setManualImportItem(it)}
+                                className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-medium ${
+                                  needsAction
+                                    ? 'border border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                                    : 'border border-zinc-700 bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                                }`}
+                              >
+                                📥 Manual Import
+                              </button>
+                              {isDirect && (
+                                <button
+                                  type="button"
+                                  disabled={isDirectBusy}
+                                  onClick={() => void handleRemoveDirect(it)}
+                                  className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                                >
+                                  Remove
+                                </button>
+                              )}
+                            </div>
+                          ) : isDirect && it.status === 'error' ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isDirectBusy}
+                                onClick={() => void handleRetryDirect(it)}
+                                className="cursor-pointer rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                              >
+                                Retry
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isDirectBusy}
+                                onClick={() => void handleRemoveDirect(it)}
+                                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          ) : isDirect && (it.status === 'downloading' || it.status === 'queued') ? (
                             <button
                               type="button"
-                              onClick={() => setManualImportItem(it)}
-                              className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-medium ${
-                                needsAction
-                                  ? 'border border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                                  : 'border border-zinc-700 bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
-                              }`}
+                              disabled={isDirectBusy}
+                              onClick={() => void handleCancelDirect(it)}
+                              className="cursor-pointer rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1 text-[11px] font-medium text-red-200 hover:bg-red-500/25 disabled:opacity-50"
                             >
-                              📥 Manual Import
+                              Cancel
                             </button>
                           ) : it.import_state === 'stalled' ? (
                             <span className="text-[11px] text-zinc-500">Stalled</span>

@@ -60,7 +60,7 @@ type GrabReleaseInput struct {
 		GUID        string `json:"guid,omitempty"`
 		Title       string `json:"title" minLength:"1"`
 		Indexer     string `json:"indexer,omitempty"`
-		Protocol    string `json:"protocol" enum:"torrent,usenet"`
+		Protocol    string `json:"protocol" enum:"torrent,usenet,ddl"`
 		DownloadURL string `json:"download_url" minLength:"1"`
 		SizeBytes   int64  `json:"size_bytes,omitempty"`
 	}
@@ -234,7 +234,9 @@ func (s *Server) registerDownloaderRoutes() {
 			Protocol:    in.Body.Protocol,
 			DownloadURL: in.Body.DownloadURL,
 		})
-		if errors.Is(err, downloader.ErrNoClient) {
+		if errors.Is(err, downloader.ErrNoClient) ||
+			errors.Is(err, downloader.ErrDirectDownloadDisabled) ||
+			errors.Is(err, downloader.ErrDirectDownloadURLNotAllowed) {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if err != nil {
@@ -279,5 +281,81 @@ func (s *Server) registerDownloaderRoutes() {
 		out.Body.Items = snap.Items
 		out.Body.Watcher = snap.Watcher
 		return out, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "cancel-direct-download",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/queue/direct/{id}/cancel",
+		Summary:     "Cancel an active or queued direct download (admin)",
+		Tags:        []string{"Downloaders"},
+	}, func(ctx context.Context, in *struct {
+		ID string `path:"id"`
+	}) (*MessageOutput, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		err := s.downloaders.CancelDirectDownload(ctx, in.ID)
+		if errors.Is(err, downloader.ErrDirectDownloadNotFound) {
+			return nil, huma.Error404NotFound(err.Error())
+		}
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		s.automation.NotifyQueueChange()
+		out := &MessageOutput{}
+		out.Body.OK = true
+		out.Body.Message = "Direct download cancelled"
+		return out, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "retry-direct-download",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/queue/direct/{id}/retry",
+		Summary:     "Retry a failed direct download (admin)",
+		Tags:        []string{"Downloaders"},
+	}, func(ctx context.Context, in *struct {
+		ID string `path:"id"`
+	}) (*MessageOutput, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		err := s.downloaders.RetryDirectDownload(ctx, in.ID)
+		if errors.Is(err, downloader.ErrDirectDownloadNotFound) {
+			return nil, huma.Error404NotFound(err.Error())
+		}
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		s.automation.NotifyGrab()
+		out := &MessageOutput{}
+		out.Body.OK = true
+		out.Body.Message = "Direct download re-queued"
+		return out, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "remove-direct-download",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/queue/direct/{id}",
+		Summary:     "Remove a direct download entry from the queue (admin)",
+		Tags:        []string{"Downloaders"},
+	}, func(ctx context.Context, in *struct {
+		ID          string `path:"id"`
+		DeleteFiles bool   `query:"delete_files"`
+	}) (*struct{}, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		err := s.downloaders.RemoveDirectDownload(ctx, in.ID, in.DeleteFiles)
+		if errors.Is(err, downloader.ErrDirectDownloadNotFound) {
+			return nil, huma.Error404NotFound(err.Error())
+		}
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		s.automation.NotifyQueueChange()
+		return nil, nil
 	})
 }

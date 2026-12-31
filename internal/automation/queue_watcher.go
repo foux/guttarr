@@ -175,6 +175,12 @@ func (w *queueWatcher) signalWake() {
 	}
 }
 
+// NotifyQueueChange wakes the adaptive queue watcher immediately to observe a state change
+// (such as direct download completion, cancellation, or removal) without extending grab grace.
+func (s *Service) NotifyQueueChange() {
+	s.watcher.signalWake()
+}
+
 // NotifyGrab wakes the adaptive queue watcher into active mode for the configured grace window.
 func (s *Service) NotifyGrab() {
 	now := time.Now().UTC()

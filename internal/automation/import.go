@@ -863,6 +863,9 @@ func (s *Service) listEnrichedQueueWithHealth(ctx context.Context) ([]EnrichedQu
 			case "error":
 				eq.ImportState = "stalled"
 				eq.ImportDetail = "Download error"
+				if strings.TrimSpace(item.ErrorMessage) != "" {
+					eq.ImportDetail = strings.TrimSpace(item.ErrorMessage)
+				}
 			case "queued":
 				eq.ImportState = "downloading"
 				eq.ImportDetail = "Queued"

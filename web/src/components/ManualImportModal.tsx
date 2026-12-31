@@ -70,6 +70,7 @@ export function ManualImportModal({
     };
   }, []);
   const [downloadClient, setDownloadClient] = useState<DownloadClientInfo | null>(null);
+  const [directRemoveCompleted, setDirectRemoveCompleted] = useState<boolean>(false);
   const [clientLookupState, setClientLookupState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [clientLookupError, setClientLookupError] = useState<string | null>(null);
   const [clientLookupAttempt, setClientLookupAttempt] = useState(0);
@@ -80,6 +81,7 @@ export function ManualImportModal({
     setPostImportTouched(false);
     if (item.isFolder || !item.client_id || !item.id) {
       setDownloadClient(null);
+      setDirectRemoveCompleted(false);
       setClientLookupState('idle');
       setClientLookupError(null);
       return;
@@ -87,6 +89,28 @@ export function ManualImportModal({
     let cancelled = false;
     setClientLookupState('loading');
     setClientLookupError(null);
+    if (item.client_id === 'builtin-direct') {
+      api
+        .getGetComicsConfig()
+        .then((cfg) => {
+          if (cancelled) return;
+          setDownloadClient(null);
+          setDirectRemoveCompleted(Boolean(cfg?.remove_completed));
+          setClientLookupState('ready');
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setDownloadClient(null);
+          setDirectRemoveCompleted(false);
+          setClientLookupState('error');
+          setClientLookupError(
+            err instanceof Error ? err.message : 'Failed to load direct download settings',
+          );
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
     api
       .listDownloadClients()
       .then((res) => {
@@ -94,11 +118,13 @@ export function ManualImportModal({
         const list = Array.isArray(res?.clients) ? res.clients : [];
         const found = list.find((c) => c.id === item.client_id) || null;
         setDownloadClient(found);
+        setDirectRemoveCompleted(false);
         setClientLookupState('ready');
       })
       .catch((err) => {
         if (cancelled) return;
         setDownloadClient(null);
+        setDirectRemoveCompleted(false);
         setClientLookupState('error');
         setClientLookupError(
           err instanceof Error ? err.message : 'Failed to load download client settings',
@@ -132,7 +158,15 @@ export function ManualImportModal({
   }, [postImportTouched, unselectedRemainingCount]);
 
   const postImportConfig = useMemo(() => {
-    if (item.isFolder || !item.client_id || !item.id || !downloadClient) return null;
+    if (item.isFolder || !item.client_id || !item.id) return null;
+    if (item.client_id === 'builtin-direct') {
+      if (!directRemoveCompleted) return null;
+      return {
+        label: 'Remove direct download from queue & delete temporary folder after import',
+        hint: 'Safe: library copy is already hardlinked / converted',
+      };
+    }
+    if (!downloadClient) return null;
     if (downloadClient.client_type === 'qbittorrent' && downloadClient.post_import_category) {
       return {
         label: `Move torrent to category "${downloadClient.post_import_category}" after import`,
@@ -146,7 +180,7 @@ export function ManualImportModal({
       };
     }
     return null;
-  }, [downloadClient, item.client_id, item.id, item.isFolder]);
+  }, [directRemoveCompleted, downloadClient, item.client_id, item.id, item.isFolder]);
 
   // Lock background page scroll & allow Escape to close.
   useEffect(() => {

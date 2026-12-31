@@ -4,14 +4,30 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/guttarr/guttarr/internal/filesystem"
 	"github.com/guttarr/guttarr/internal/indexer"
 	"github.com/guttarr/guttarr/internal/netutil"
 )
 
 type ProwlarrConfigOutput struct {
 	Body *indexer.ProwlarrConfig
+}
+
+type GetComicsConfigOutput struct {
+	Body *indexer.GetComicsConfig
+}
+
+type UpdateGetComicsInput struct {
+	Body struct {
+		Enabled         bool   `json:"enabled"`
+		BaseURL         string `json:"base_url,omitempty"`
+		DownloadDir     string `json:"download_dir,omitempty"`
+		RemoveCompleted *bool  `json:"remove_completed,omitempty"`
+		MaxConcurrent   int    `json:"max_concurrent,omitempty"`
+	}
 }
 
 type UpdateProwlarrInput struct {
@@ -224,6 +240,92 @@ func (s *Server) registerIndexerRoutes() {
 		out := &ReleasesOutput{}
 		out.Body.Releases = res.Releases
 		out.Body.Queries = res.Queries
+		return out, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "get-getcomics-config",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/settings/getcomics",
+		Summary:     "Get GetComics direct download source settings",
+		Tags:        []string{"Indexers"},
+	}, func(ctx context.Context, _ *struct{}) (*GetComicsConfigOutput, error) {
+		if _, err := requireAuth(ctx); err != nil {
+			return nil, err
+		}
+		cfg, err := s.indexers.GetGetComicsConfig(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to load GetComics config", err)
+		}
+		return &GetComicsConfigOutput{Body: cfg}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "update-getcomics-config",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/settings/getcomics",
+		Summary:     "Update GetComics direct download source settings (admin)",
+		Tags:        []string{"Indexers"},
+	}, func(ctx context.Context, in *UpdateGetComicsInput) (*GetComicsConfigOutput, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		existing, err := s.indexers.GetGetComicsConfig(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to load GetComics config", err)
+		}
+
+		dlDir := strings.TrimSpace(in.Body.DownloadDir)
+		if dlDir != "" {
+			validatedDir, valErr := s.fsBrowser.ValidateConfiguredPath(dlDir)
+			if valErr != nil {
+				if errors.Is(valErr, filesystem.ErrForbidden) {
+					return nil, huma.Error403Forbidden(valErr.Error())
+				}
+				return nil, huma.Error400BadRequest(valErr.Error())
+			}
+			dlDir = validatedDir
+		}
+
+		removeCompleted := existing.RemoveCompleted
+		if in.Body.RemoveCompleted != nil {
+			removeCompleted = *in.Body.RemoveCompleted
+		}
+		maxConc := in.Body.MaxConcurrent
+		if maxConc == 0 {
+			maxConc = existing.MaxConcurrent
+		}
+
+		updated, err := s.indexers.UpdateGetComicsConfig(ctx, indexer.GetComicsConfig{
+			Enabled:         in.Body.Enabled,
+			BaseURL:         in.Body.BaseURL,
+			DownloadDir:     dlDir,
+			RemoveCompleted: removeCompleted,
+			MaxConcurrent:   maxConc,
+		})
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return &GetComicsConfigOutput{Body: updated}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "test-getcomics",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/settings/getcomics/test",
+		Summary:     "Test GetComics connectivity (admin)",
+		Tags:        []string{"Indexers"},
+	}, func(ctx context.Context, _ *struct{}) (*MessageOutput, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		msg, err := s.indexers.TestGetComics(ctx)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		out := &MessageOutput{}
+		out.Body.OK = true
+		out.Body.Message = msg
 		return out, nil
 	})
 }

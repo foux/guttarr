@@ -1,0 +1,560 @@
+package indexer
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/guttarr/guttarr/internal/netutil"
+	"github.com/guttarr/guttarr/internal/redact"
+	"golang.org/x/net/html"
+)
+
+const (
+	// DefaultGetComicsBaseURL is the default base URL for GetComics.
+	DefaultGetComicsBaseURL = "https://getcomics.org"
+	// GetComicsUserAgent is sent on outbound requests to GetComics.
+	GetComicsUserAgent = "Guttarr/1.0 (+https://github.com/guttarr/guttarr)"
+	maxGetComicsBytes  = 8 << 20 // 8 MiB max HTML page size
+)
+
+var (
+	// ErrChallengeBlocked indicates the remote site returned an anti-bot or Cloudflare challenge.
+	ErrChallengeBlocked = errors.New("blocked by remote anti-bot/Cloudflare challenge")
+	// ErrNoDirectLink indicates no supported direct GetComics download link was found on a post page.
+	ErrNoDirectLink = errors.New("no direct GetComics download link found on this page")
+)
+
+// GetComicsConfig holds settings for the optional GetComics direct download source.
+type GetComicsConfig struct {
+	Enabled         bool      `json:"enabled"`
+	BaseURL         string    `json:"base_url"`
+	DownloadDir     string    `json:"download_dir"`
+	RemoveCompleted bool      `json:"remove_completed"`
+	MaxConcurrent   int       `json:"max_concurrent"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+var (
+	reGetComicsPostID = regexp.MustCompile(`^post-(\d+)$`)
+	reGetComicsSize   = regexp.MustCompile(`(?i)\bsize\s*:\s*(\d+(?:\.\d+)?)\s*(kb|mb|gb|tb|b)\b`)
+)
+
+// GetGetComicsConfig returns the persisted GetComics configuration.
+func (s *Service) GetGetComicsConfig(ctx context.Context) (*GetComicsConfig, error) {
+	var cfg GetComicsConfig
+	var enabled, rem int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT enabled, base_url, download_dir, remove_completed, max_concurrent, updated_at
+		FROM getcomics_config WHERE id = 1`,
+	).Scan(&enabled, &cfg.BaseURL, &cfg.DownloadDir, &rem, &cfg.MaxConcurrent, &cfg.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &GetComicsConfig{
+			Enabled:         false,
+			BaseURL:         DefaultGetComicsBaseURL,
+			RemoveCompleted: true,
+			MaxConcurrent:   1,
+		}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	cfg.Enabled = enabled == 1
+	cfg.RemoveCompleted = rem == 1
+	if strings.TrimSpace(cfg.BaseURL) == "" {
+		cfg.BaseURL = DefaultGetComicsBaseURL
+	}
+	if cfg.MaxConcurrent < 1 {
+		cfg.MaxConcurrent = 1
+	} else if cfg.MaxConcurrent > 4 {
+		cfg.MaxConcurrent = 4
+	}
+	return &cfg, nil
+}
+
+// UpdateGetComicsConfig validates and persists GetComics source settings.
+func (s *Service) UpdateGetComicsConfig(ctx context.Context, cfg GetComicsConfig) (*GetComicsConfig, error) {
+	baseURL := strings.TrimSpace(cfg.BaseURL)
+	if baseURL == "" {
+		baseURL = DefaultGetComicsBaseURL
+	}
+	validatedURL, valErr := netutil.ValidateHTTPURL(baseURL)
+	if valErr != nil {
+		return nil, fmt.Errorf("getcomics base_url: %w", valErr)
+	}
+	baseURL = strings.TrimRight(validatedURL, "/")
+
+	dlDir := strings.TrimSpace(cfg.DownloadDir)
+	if dlDir != "" {
+		if !filepath.IsAbs(dlDir) {
+			return nil, errors.New("download_dir must be an absolute path")
+		}
+		for _, seg := range strings.FieldsFunc(dlDir, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if seg == ".." {
+				return nil, errors.New("download_dir must not contain traversal segments")
+			}
+		}
+		dlDir = filepath.Clean(dlDir)
+	}
+
+	maxConc := cfg.MaxConcurrent
+	if maxConc < 1 {
+		maxConc = 1
+	}
+	if maxConc > 4 {
+		maxConc = 4
+	}
+
+	enInt := 0
+	if cfg.Enabled {
+		enInt = 1
+	}
+	remInt := 0
+	if cfg.RemoveCompleted {
+		remInt = 1
+	}
+
+	now := time.Now().UTC()
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO getcomics_config (id, enabled, base_url, download_dir, remove_completed, max_concurrent, updated_at)
+		VALUES (1, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			enabled = excluded.enabled,
+			base_url = excluded.base_url,
+			download_dir = excluded.download_dir,
+			remove_completed = excluded.remove_completed,
+			max_concurrent = excluded.max_concurrent,
+			updated_at = excluded.updated_at`,
+		enInt, baseURL, dlDir, remInt, maxConc, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetGetComicsConfig(ctx)
+}
+
+// TestGetComics checks connectivity against the configured GetComics search endpoint.
+func (s *Service) TestGetComics(ctx context.Context) (string, error) {
+	cfg, err := s.GetGetComicsConfig(ctx)
+	if err != nil {
+		return "", err
+	}
+	rels, err := s.searchGetComics(ctx, cfg, "batman")
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("GetComics reachable (%d sample result(s))", len(rels)), nil
+}
+
+// DetectChallengeResponse checks whether an HTTP response is a Cloudflare / anti-bot challenge.
+func DetectChallengeResponse(resp *http.Response, bodySnippet string) bool {
+	if resp == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("cf-mitigated")), "challenge") {
+		return true
+	}
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusServiceUnavailable {
+		lower := strings.ToLower(bodySnippet)
+		if strings.Contains(lower, "just a moment") ||
+			strings.Contains(lower, "cf-browser-verification") ||
+			strings.Contains(lower, "challenge-platform") ||
+			strings.Contains(lower, "checking your browser") {
+			return true
+		}
+	}
+	return false
+}
+
+// IsAllowedGetComicsURL reports whether rawURL uses http(s) and matches the configured GetComics host (or www. subdomain).
+func IsAllowedGetComicsURL(rawURL, baseURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	base, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	targetHost := strings.ToLower(u.Hostname())
+	baseHost := strings.ToLower(base.Hostname())
+	if targetHost == "" || baseHost == "" {
+		return false
+	}
+	if targetHost == baseHost {
+		return true
+	}
+	// Allow www.<baseHost> and apex if baseURL includes www.
+	if strings.TrimPrefix(targetHost, "www.") == strings.TrimPrefix(baseHost, "www.") {
+		return true
+	}
+	return false
+}
+
+func (s *Service) searchGetComics(ctx context.Context, cfg *GetComicsConfig, query string) ([]Release, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(cfg.BaseURL + "/")
+	if err != nil {
+		return nil, err
+	}
+	params := u.Query()
+	params.Set("s", q)
+	u.RawQuery = params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", GetComicsUserAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("getcomics unreachable: %w", redact.Error(err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxGetComicsBytes))
+	if err != nil {
+		return nil, fmt.Errorf("read getcomics search response: %w", err)
+	}
+	bodyStr := string(bodyBytes)
+	if DetectChallengeResponse(resp, bodyStr) {
+		return nil, fmt.Errorf("getcomics: %w", ErrChallengeBlocked)
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("getcomics search HTTP %d", resp.StatusCode)
+	}
+
+	return parseGetComicsSearchHTML(bodyStr, cfg.BaseURL)
+}
+
+func parseGetComicsSearchHTML(rawHTML, baseURL string) ([]Release, error) {
+	doc, err := html.Parse(strings.NewReader(rawHTML))
+	if err != nil {
+		return nil, err
+	}
+	baseParsed, _ := url.Parse(baseURL)
+
+	var out []Release
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "article" {
+			if rel, ok := extractGetComicsArticle(n, baseURL, baseParsed); ok {
+				out = append(out, rel)
+			}
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return out, nil
+}
+
+func extractGetComicsArticle(article *html.Node, baseURL string, baseParsed *url.URL) (Release, bool) {
+	var postID, title, postURL, pubDate, excerpt string
+
+	if idAttr := getAttr(article, "id"); idAttr != "" {
+		if m := reGetComicsPostID.FindStringSubmatch(idAttr); len(m) == 2 {
+			postID = m[1]
+		}
+	}
+
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "h1", "h2":
+				if title == "" && hasClass(n, "post-title") {
+					if a := findFirstChildTag(n, "a"); a != nil {
+						postURL = strings.TrimSpace(getAttr(a, "href"))
+						title = strings.TrimSpace(nodeText(a))
+					}
+				}
+			case "time":
+				if pubDate == "" {
+					pubDate = strings.TrimSpace(getAttr(n, "datetime"))
+				}
+			case "p":
+				if excerpt == "" && hasClass(n, "post-excerpt") {
+					excerpt = strings.TrimSpace(nodeText(n))
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(article)
+
+	if title == "" || postURL == "" {
+		return Release{}, false
+	}
+
+	if baseParsed != nil {
+		if resolved, err := baseParsed.Parse(postURL); err == nil {
+			postURL = resolved.String()
+		}
+	}
+	if !IsAllowedGetComicsURL(postURL, baseURL) {
+		return Release{}, false
+	}
+
+	guid := postURL
+	if postID != "" {
+		guid = "getcomics:" + postID
+	}
+
+	parsed := ParseReleaseTitle(title)
+	if parsed.Language == "" {
+		// GetComics is overwhelmingly US/English; default to EN so non-EN series (e.g. FR)
+		// don't auto-grab English releases while EN or unspecified-language series match normally.
+		parsed.Language = "EN"
+	}
+
+	return Release{
+		GUID:        guid,
+		Title:       title,
+		Indexer:     "GetComics",
+		Protocol:    "ddl",
+		DownloadURL: postURL,
+		InfoURL:     postURL,
+		SizeBytes:   parseGetComicsSizeBytes(excerpt),
+		PublishDate: normalizeGetComicsDate(pubDate),
+		Parsed:      parsed,
+	}, true
+}
+
+func parseGetComicsSizeBytes(excerpt string) int64 {
+	m := reGetComicsSize.FindStringSubmatch(excerpt)
+	if len(m) != 3 {
+		return 0
+	}
+	val, err := strconv.ParseFloat(m[1], 64)
+	if err != nil || val <= 0 {
+		return 0
+	}
+	switch strings.ToLower(m[2]) {
+	case "b":
+		return int64(val)
+	case "kb":
+		return int64(val * 1024)
+	case "mb":
+		return int64(val * 1024 * 1024)
+	case "gb":
+		return int64(val * 1024 * 1024 * 1024)
+	case "tb":
+		return int64(val * 1024 * 1024 * 1024 * 1024)
+	default:
+		return 0
+	}
+}
+
+func normalizeGetComicsDate(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.UTC().Format(time.RFC3339)
+	}
+	if t, err := time.Parse("2006-01-02", raw); err == nil {
+		return t.UTC().Format(time.RFC3339)
+	}
+	return raw
+}
+
+var thirdPartyHostLabels = []string{
+	"MEGA", "MEDIAFIRE", "PIXELDRAIN", "TERABOX", "1024TERABOX",
+	"VIKINGFILE", "DATANODES", "USERSCLOUD", "ZIPPYSHARE",
+	"READ ONLINE", "UFILE", "GOFILE", "SHAREMODS", "TORRENT",
+}
+
+var thirdPartyHostDomains = []string{
+	"mega.nz", "mega.co.nz", "mediafire.com", "pixeldrain.com",
+	"terabox.com", "1024terabox.com", "vikingfile.com", "datanodes.to",
+	"userscloud.com", "zippyshare.com", "ufile.io", "gofile.io",
+	"sharemods.com", "readcomiconline",
+}
+
+// ResolveGetComicsDownloadURL parses a GetComics article HTML page and extracts the primary
+// GetComics direct download link (DOWNLOAD NOW / MAIN SERVER / DIRECT DOWNLOAD), ignoring
+// third-party file hosts such as Mega, Pixeldrain, TeraBox, or MediaFire.
+func ResolveGetComicsDownloadURL(rawHTML, baseURL string) (string, error) {
+	doc, err := html.Parse(strings.NewReader(rawHTML))
+	if err != nil {
+		return "", fmt.Errorf("parse getcomics post HTML: %w", err)
+	}
+	baseParsed, _ := url.Parse(strings.TrimSpace(baseURL))
+
+	var (
+		bestPriority = 99
+		bestURL      string
+		skippedHosts []string
+		seenSkipped  = make(map[string]bool)
+	)
+
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "a" {
+			href := strings.TrimSpace(getAttr(n, "href"))
+			if href != "" && !strings.HasPrefix(strings.ToLower(href), "javascript:") && !strings.HasPrefix(href, "#") {
+				titleAttr := strings.ToUpper(strings.TrimSpace(getAttr(n, "title")))
+				text := strings.ToUpper(strings.TrimSpace(collapseSpaces(nodeText(n))))
+				label := titleAttr
+				if label == "" {
+					label = text
+				}
+
+				resolvedHref := href
+				if baseParsed != nil {
+					if u, parseErr := baseParsed.Parse(href); parseErr == nil {
+						resolvedHref = u.String()
+					}
+				}
+
+				if hostLabel := detectThirdPartyHost(label, text, resolvedHref); hostLabel != "" {
+					if !seenSkipped[hostLabel] {
+						seenSkipped[hostLabel] = true
+						skippedHosts = append(skippedHosts, hostLabel)
+					}
+				} else if prio := directButtonPriority(label, text, resolvedHref, baseURL); prio < bestPriority {
+					if _, valErr := netutil.ValidateHTTPURL(resolvedHref); valErr == nil {
+						bestPriority = prio
+						bestURL = resolvedHref
+					}
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+
+	if bestURL != "" {
+		return bestURL, nil
+	}
+	if len(skippedHosts) > 0 {
+		return "", fmt.Errorf("%w (only unsupported third-party hosts found: %s)", ErrNoDirectLink, strings.Join(skippedHosts, ", "))
+	}
+	return "", ErrNoDirectLink
+}
+
+func detectThirdPartyHost(label, text, resolvedHref string) string {
+	for _, h := range thirdPartyHostLabels {
+		if label == h || text == h || strings.Contains(label, h) || strings.Contains(text, h) {
+			return h
+		}
+	}
+	lowerHref := strings.ToLower(resolvedHref)
+	for _, dom := range thirdPartyHostDomains {
+		if strings.Contains(lowerHref, dom) {
+			return strings.ToUpper(strings.Split(dom, ".")[0])
+		}
+	}
+	return ""
+}
+
+func directButtonPriority(label, text, resolvedHref, baseURL string) int {
+	matchAny := func(targets ...string) bool {
+		for _, t := range targets {
+			if label == t || text == t {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case matchAny("DOWNLOAD NOW", "MAIN SERVER", "DIRECT DOWNLOAD"):
+		return 1
+	case matchAny("MAIN SERVER 1", "MAIN SERVER 2", "DOWNLOAD"):
+		if IsAllowedGetComicsURL(resolvedHref, baseURL) || hasDirectDownloadPath(resolvedHref) {
+			return 2
+		}
+	case strings.Contains(label, "DOWNLOAD NOW") || strings.Contains(text, "DOWNLOAD NOW") ||
+		strings.Contains(label, "MAIN SERVER") || strings.Contains(text, "MAIN SERVER"):
+		if IsAllowedGetComicsURL(resolvedHref, baseURL) || hasDirectDownloadPath(resolvedHref) {
+			return 3
+		}
+	}
+	return 99
+}
+
+func hasDirectDownloadPath(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	p := strings.ToLower(u.Path)
+	return strings.Contains(p, "/dls/") || strings.Contains(p, "/dlds/") ||
+		strings.HasSuffix(p, ".cbz") || strings.HasSuffix(p, ".cbr") ||
+		strings.HasSuffix(p, ".pdf") || strings.HasSuffix(p, ".zip")
+}
+
+func getAttr(n *html.Node, name string) string {
+	for _, a := range n.Attr {
+		if strings.EqualFold(a.Key, name) {
+			return a.Val
+		}
+	}
+	return ""
+}
+
+func hasClass(n *html.Node, className string) bool {
+	for _, c := range strings.Fields(getAttr(n, "class")) {
+		if c == className {
+			return true
+		}
+	}
+	return false
+}
+
+func findFirstChildTag(n *html.Node, tag string) *html.Node {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.Data == tag {
+			return c
+		}
+		if found := findFirstChildTag(c, tag); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func nodeText(n *html.Node) string {
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(cur *html.Node) {
+		if cur.Type == html.TextNode {
+			b.WriteString(cur.Data)
+		}
+		for c := cur.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return b.String()
+}
+
+func collapseSpaces(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
