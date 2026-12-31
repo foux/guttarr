@@ -486,3 +486,117 @@ func TestSearchSmartStrictSeriesYearTPBAndSoleComicVineOneShot(t *testing.T) {
 	assert.True(t, resZEM.Releases[0].MatchesTarget, "numberless Comic Vine one-shot release must match sole issue #1")
 	assert.Equal(t, "exact", resZEM.Releases[0].MatchKind)
 }
+
+func TestSearchSmartYearInTitleMetronOmnibusCoveredPackBoundsAndFreeSearch(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "smart_edge.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, default_naming_template, created_at, updated_at)
+		VALUES ('rf-us', 'Comics', ?, 'comic', 'comicvine', '{Series Title} #{Issue:000}.{Ext}', ?, ?)`, tmp, now, now)
+	require.NoError(t, err)
+
+	// 1. Spider-Man 2099 (year embedded in series title!) #1 (2015).
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
+		VALUES ('ser-sm2099', 'rf-us', 'Spider-Man 2099', 'Spider-Man 2099', 'spider-man 2099', 'comic', 'comicvine', 'ended', 'Marvel', 2015, 1, ?, ?)`, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-sm2099-1', 'ser-sm2099', '1', 1, 'issue', 'Issue 1', '2015-10-01', 1, 'wanted', ?, ?)`, now, now)
+	require.NoError(t, err)
+
+	// 2. Metron omnibus stored with issue_type='omnibus' and numeric number='1'.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
+		VALUES ('ser-bat-hc', 'rf-us', 'Batman', 'Batman', 'batman', 'comic', 'metron', 'continuing', 'DC Comics', 2024, 1, ?, ?)`, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-bat-omni1', 'ser-bat-hc', '1', 1, 'omnibus', 'Volume 1', '2024-05-01', 1, 'wanted', ?, ?)`, now, now)
+	require.NoError(t, err)
+
+	// 3. Long-running series with #1 (2012), #2 (2013), #10 (2020) for pack covered-issue bounds check.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
+		VALUES ('ser-span', 'rf-us', 'SpanSeries', 'SpanSeries', 'spanseries', 'comic', 'comicvine', 'continuing', 'Image', 2012, 1, ?, ?)`, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-sp-1', 'ser-span', '1', 1, 'issue', 'One', '2012-03-01', 1, 'wanted', ?, ?),
+		       ('iss-sp-2', 'ser-span', '2', 2, 'issue', 'Two', '2013-03-01', 1, 'wanted', ?, ?),
+		       ('iss-sp-10', 'ser-span', '10', 10, 'issue', 'Ten', '2020-03-01', 1, 'wanted', ?, ?)`, now, now, now, now, now, now)
+	require.NoError(t, err)
+
+	prowlarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		var resp []map[string]any
+		switch {
+		case q == "Spider-Man 2099 1" || q == "Spider-Man 2099":
+			resp = []map[string]any{
+				{"guid": "sm-2015", "title": "Spider-Man 2099 #1 (2015)", "indexer": "GetComics", "protocol": "ddl", "downloadUrl": "http://dl/sm"},
+			}
+		case q == "Batman 1" || q == "Batman":
+			resp = []map[string]any{
+				{"guid": "bat-hc1", "title": "Batman Vol. 1 (HC) (2024)", "indexer": "GetComics", "protocol": "ddl", "downloadUrl": "http://dl/hc"},
+			}
+		case q == "SpanSeries 1" || q == "SpanSeries":
+			resp = []map[string]any{
+				{"guid": "span-bad-pack", "title": "SpanSeries #1-2 (2020)", "indexer": "GetComics", "protocol": "ddl", "downloadUrl": "http://dl/spbad"},
+				{"guid": "span-good-pack", "title": "SpanSeries #1-2 (2012-2013)", "indexer": "GetComics", "protocol": "ddl", "downloadUrl": "http://dl/spgood"},
+			}
+		case q == "Blacksad HS1":
+			resp = []map[string]any{
+				{"guid": "bs-hs1", "title": "Blacksad HS1 (2020) FR CBZ", "indexer": "YGG", "protocol": "torrent", "downloadUrl": "http://dl/hs1"},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer prowlarr.Close()
+
+	svc := indexer.NewService(db, prowlarr.Client())
+	_, err = svc.UpdateProwlarrConfig(ctx, true, prowlarr.URL, "api-key", "7030")
+	require.NoError(t, err)
+
+	// 1. Spider-Man 2099 #1 (2015) must match as exact (2099 in title must not trigger year mismatch).
+	resSM, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID: "ser-sm2099", IssueID: "iss-sm2099-1", IssueNumber: "1", Smart: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, resSM.Releases, 1)
+	assert.True(t, resSM.Releases[0].MatchesTarget)
+	assert.Equal(t, "exact", resSM.Releases[0].MatchKind)
+
+	// 2. Metron omnibus with numeric number "1" matches "Batman Vol. 1 (HC) (2024)".
+	resBat, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID: "ser-bat-hc", IssueID: "iss-bat-omni1", IssueNumber: "1", Smart: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, resBat.Releases, 1)
+	assert.True(t, resBat.Releases[0].MatchesTarget)
+	assert.Equal(t, "exact", resBat.Releases[0].MatchKind)
+
+	// 3. Pack bounds computed from covered issues (#1-#2 = 2012-2013), NOT series-wide (#10 = 2020).
+	resSpan, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID: "ser-span", IssueID: "iss-sp-1", IssueNumber: "1", Smart: true,
+	})
+	require.NoError(t, err)
+	spanByGUID := make(map[string]indexer.Release, len(resSpan.Releases))
+	for _, r := range resSpan.Releases {
+		spanByGUID[r.GUID] = r
+	}
+	assert.True(t, spanByGUID["span-good-pack"].MatchesTarget)
+	assert.Equal(t, "pack", spanByGUID["span-good-pack"].MatchKind)
+	assert.False(t, spanByGUID["span-bad-pack"].MatchesTarget, "2020 pack for 2012-2013 issues must not match even though #10 is 2020")
+
+	// 4. Free-text SearchReleases with target "HS1" (no IssueID) retains target match flag.
+	freeRels, err := svc.SearchReleases(ctx, "Blacksad HS1", "HS1")
+	require.NoError(t, err)
+	require.Len(t, freeRels, 1)
+	assert.True(t, freeRels[0].MatchesTarget, "SearchReleases without IssueID must keep matching HS1")
+	assert.Equal(t, "exact", freeRels[0].MatchKind)
+}

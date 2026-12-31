@@ -83,7 +83,7 @@ var (
 	reTrailingExt         = regexp.MustCompile(`(?i)\.(?:cbz|cbr|pdf|epub)$`)
 	reFourDigitYearWord   = regexp.MustCompile(`\b(?:19|20)\d{2}\b`)
 	reFrenchElisionImport = regexp.MustCompile(`(?i)\b(?:l|d|qu|n|s|c|j|m|t)'`)
-	reTokenWithDecimal    = regexp.MustCompile(`(?:\d{1,3}\.\d{1,2}|[\p{L}\p{N}]+)`)
+	reTokenWithDecimal    = regexp.MustCompile(`(?:0*\d{1,3}\.\d{1,2}|[\p{L}\p{N}]+)`)
 	reIsIssueNumToken     = regexp.MustCompile(`^0*(\d{1,3}(?:\.\d{1,2})?)$`)
 )
 
@@ -581,7 +581,7 @@ func matchFileAgainstIssues(fileName string, issues []issueCandidateRow, seriesT
 	if !parsed.IsPack && parsed.IssueNumber != "" {
 		want := normalizeIssueKey(parsed.IssueNumber)
 		for _, iss := range issues {
-			if iss.normNum == want && indexer.IssueTypeMatchesRelease(iss.issueType, parsed.IssueType) {
+			if indexer.IssueNumbersMatch(iss.issueType, iss.normNum, want) && indexer.IssueTypeMatchesRelease(iss.issueType, parsed.IssueType) {
 				return iss.id, iss.hasFile
 			}
 		}
@@ -1411,14 +1411,14 @@ func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, to
 	// Update any matching grabbed history entries (by issue_id or token-overlap title),
 	// and always ensure durable per-issue 'imported' evidence exists for issueID while
 	// inheriting the original indexer_name and protocol (e.g. GetComics / ddl for pack imports).
-	type hRow struct{ id, issueID, title, indexerName, protocol string }
+	type hRow struct{ id, seriesID, issueID, title, indexerName, protocol string }
 	var grabbed []hRow
 	if rows, err := s.db.QueryContext(ctx,
-		"SELECT id, COALESCE(issue_id, ''), release_title, COALESCE(indexer_name, ''), COALESCE(protocol, '') FROM download_history WHERE status = 'grabbed' ORDER BY created_at DESC, rowid DESC",
+		"SELECT id, COALESCE(series_id, ''), COALESCE(issue_id, ''), release_title, COALESCE(indexer_name, ''), COALESCE(protocol, '') FROM download_history WHERE status = 'grabbed' ORDER BY created_at DESC, rowid DESC",
 	); err == nil {
 		for rows.Next() {
 			var r hRow
-			if err := rows.Scan(&r.id, &r.issueID, &r.title, &r.indexerName, &r.protocol); err == nil {
+			if err := rows.Scan(&r.id, &r.seriesID, &r.issueID, &r.title, &r.indexerName, &r.protocol); err == nil {
 				grabbed = append(grabbed, r)
 			}
 		}
@@ -1431,11 +1431,14 @@ func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, to
 	inheritedProtocol := ""
 	for _, g := range grabbed {
 		if torrentTitle != "" && titlesOverlap(g.title, torrentTitle) {
-			if inheritedIndexer == "" && g.indexerName != "" && g.indexerName != "manual" {
-				inheritedIndexer = g.indexerName
-			}
-			if inheritedProtocol == "" && g.protocol != "" {
-				inheritedProtocol = g.protocol
+			sameSeries := seriesID == "" || g.seriesID == "" || g.seriesID == seriesID
+			if sameSeries {
+				if inheritedIndexer == "" && g.indexerName != "" && g.indexerName != "manual" {
+					inheritedIndexer = g.indexerName
+				}
+				if inheritedProtocol == "" && g.protocol != "" {
+					inheritedProtocol = g.protocol
+				}
 			}
 			_, _ = s.db.ExecContext(ctx, "UPDATE download_history SET status = 'imported' WHERE id = ?", g.id)
 			if issueID == "" || g.issueID == issueID {

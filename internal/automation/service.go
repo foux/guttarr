@@ -794,8 +794,10 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 			if !matchesSeriesStrictForID(seriesCandidates, w.seriesID, rel.Title) {
 				continue
 			}
-			// Reject releases from a different publication run (e.g. 2026 reboot vs 1993 issue).
-			if !indexer.ReleaseYearMatchesIssue(rel.Parsed.Year, wantIssueYear, sm.startYear) {
+			// Reject releases from a different publication run (e.g. 2026 reboot vs 1993 issue),
+			// extracting publication year outside the series title (e.g. "Spider-Man 2099 #1 (2015)").
+			pubYear := indexer.ExtractPublicationYear(rel.Title, sm.allTitles()...)
+			if !indexer.ReleaseYearMatchesIssue(pubYear, wantIssueYear, sm.startYear) {
 				continue
 			}
 			// Exact issue number and issue type match (volume vs special vs omnibus).
@@ -803,7 +805,7 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 			// unambiguous sole-one-shot fallback guarded against conflicting standalone numbers).
 			parsedNum := normalizeIssueKey(rel.Parsed.IssueNumber)
 			if parsedNum != "" {
-				if parsedNum != wantNum || !issueTypeMatchesRelease(w.issueType, rel.Parsed.IssueType) {
+				if !indexer.IssueNumbersMatch(w.issueType, wantNum, parsedNum) || !issueTypeMatchesRelease(w.issueType, rel.Parsed.IssueType) {
 					continue
 				}
 			} else {

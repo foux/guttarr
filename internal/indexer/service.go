@@ -403,6 +403,7 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 			FROM series WHERE id = ?`, effectiveSeriesID).
 			Scan(&seriesTitle, &providerTitle, &aliasesRaw, &publisher, &seriesStartYear)
 	}
+	hasTargetType := false
 	if strings.TrimSpace(opts.IssueID) != "" {
 		var dbNum, dbTitle, dbSeriesID, dbIssueType, dbReleaseDate string
 		if err := s.db.QueryRowContext(ctx,
@@ -413,6 +414,7 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 			}
 			issueTitle = dbTitle
 			issueType = dbIssueType
+			hasTargetType = true
 			issueReleaseDate = dbReleaseDate
 			if effectiveSeriesID == "" && dbSeriesID != "" {
 				effectiveSeriesID = dbSeriesID
@@ -430,9 +432,12 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 	isSoleIssue := false
 	var knownIssueTitles []string
 	authorTokens := make(map[string]bool)
-	var minSeriesYear, maxSeriesYear int
+	type regularIssueYear struct {
+		number      string
+		releaseYear int
+	}
+	var regularIssues []regularIssueYear
 	if effectiveSeriesID != "" {
-		regularCount := 0
 		if iRows, qErr := s.db.QueryContext(ctx, `
 			SELECT number, issue_type, title, COALESCE(release_date, ''), COALESCE(writers, ''), COALESCE(artists, '')
 			FROM issues WHERE series_id = ?`, effectiveSeriesID); qErr == nil {
@@ -440,15 +445,10 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 				var num, iType, iTitle, relDate, writers, artists string
 				if scanErr := iRows.Scan(&num, &iType, &iTitle, &relDate, &writers, &artists); scanErr == nil {
 					if IsRegularIssueType(iType) {
-						regularCount++
-						if y := ExtractYearFromDate(relDate); y > 0 {
-							if minSeriesYear == 0 || y < minSeriesYear {
-								minSeriesYear = y
-							}
-							if y > maxSeriesYear {
-								maxSeriesYear = y
-							}
-						}
+						regularIssues = append(regularIssues, regularIssueYear{
+							number:      num,
+							releaseYear: ExtractYearFromDate(relDate),
+						})
 					}
 					if !IsGenericIssueTitle(iTitle, num) {
 						if folded := FoldForTitleMatch(iTitle); folded != "" {
@@ -464,7 +464,7 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 			}
 			_ = iRows.Close()
 		}
-		if regularCount == 1 && IssueTypeMatchesRelease(issueType, "volume") &&
+		if len(regularIssues) == 1 && IssueTypeMatchesRelease(issueType, "volume") &&
 			(isOneShot || normalizeIssueNumKey(targetNum) == "1") {
 			isSoleIssue = true
 		}
@@ -617,31 +617,48 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 			continue
 		}
 		parsedNum := normalizeIssueNumKey(r.Parsed.IssueNumber)
+		pubYear := ExtractPublicationYear(r.Title, knownTitles...)
+		typeCompatible := !hasTargetType || IssueTypeMatchesRelease(issueType, r.Parsed.IssueType)
+		numMatches := IssueNumbersMatch(issueType, wantNum, parsedNum)
+
+		var packMinYear, packMaxYear int
+		if r.Parsed.IsPack && len(regularIssues) > 0 {
+			for _, iss := range regularIssues {
+				if iss.releaseYear > 0 && r.Parsed.CoversIssue(iss.number) {
+					if packMinYear == 0 || iss.releaseYear < packMinYear {
+						packMinYear = iss.releaseYear
+					}
+					if iss.releaseYear > packMaxYear {
+						packMaxYear = iss.releaseYear
+					}
+				}
+			}
+		}
 
 		switch {
 		case isSoleIssue && !r.Parsed.IsPack && r.Parsed.IssueType == "volume" &&
-			ReleaseYearMatchesIssue(r.Parsed.Year, targetIssueYear, seriesStartYear) &&
-			((parsedNum == "" && !HasStandaloneIssueNumber(r.Title, knownTitles...)) || (wantNum != "" && parsedNum == wantNum)):
+			ReleaseYearMatchesIssue(pubYear, targetIssueYear, seriesStartYear) &&
+			((parsedNum == "" && !HasStandaloneIssueNumber(r.Title, knownTitles...)) || (wantNum != "" && numMatches)):
 			r.MatchesTarget = true
 			r.MatchKind = "exact"
 			r.Parsed.Score += 120
-		case wantNum != "" && !r.Parsed.IsPack && parsedNum == wantNum &&
-			IssueTypeMatchesRelease(issueType, r.Parsed.IssueType) &&
-			ReleaseYearMatchesIssue(r.Parsed.Year, targetIssueYear, seriesStartYear):
+		case wantNum != "" && !r.Parsed.IsPack && numMatches &&
+			typeCompatible &&
+			ReleaseYearMatchesIssue(pubYear, targetIssueYear, seriesStartYear):
 			r.MatchesTarget = true
 			r.MatchKind = "exact"
 			r.Parsed.Score += 120
 		case wantTitleFold != "" && !r.Parsed.IsPack &&
-			IssueTypeMatchesRelease(issueType, r.Parsed.IssueType) &&
-			ReleaseYearMatchesIssue(r.Parsed.Year, targetIssueYear, seriesStartYear) &&
-			(parsedNum == "" || wantNum == "" || parsedNum == wantNum) &&
+			typeCompatible &&
+			ReleaseYearMatchesIssue(pubYear, targetIssueYear, seriesStartYear) &&
+			(parsedNum == "" || wantNum == "" || numMatches) &&
 			strings.Contains(FoldForTitleMatch(r.Title), wantTitleFold):
 			r.MatchesTarget = true
 			r.MatchKind = "title"
 			r.Parsed.Score += 105
 		case wantNum != "" && r.Parsed.CoversIssue(targetNum) &&
-			IsRegularIssueType(issueType) &&
-			ReleaseYearMatchesPack(r.Parsed.Year, minSeriesYear, maxSeriesYear, seriesStartYear):
+			(!hasTargetType || IsRegularIssueType(issueType)) &&
+			ReleaseYearMatchesPack(pubYear, packMinYear, packMaxYear, seriesStartYear):
 			r.MatchesTarget = true
 			r.MatchKind = "pack"
 			r.Parsed.Score += 80

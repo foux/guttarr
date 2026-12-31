@@ -426,3 +426,76 @@ func TestYearGuardAndComicVineSoleOneShotInAutoSearchAndRSS(t *testing.T) {
 	assert.Equal(t, "ser-zem", insp.Files[0].SeriesID)
 	assert.Equal(t, "iss-zem-1", insp.Files[0].IssueID)
 }
+
+func TestFourDigitDecimalIssueAndCrossSeriesHistoryScoping(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	libRoot := filepath.Join(tmp, "library")
+	dlRoot := filepath.Join(tmp, "dl")
+	require.NoError(t, os.MkdirAll(libRoot, 0o755))
+	require.NoError(t, os.MkdirAll(dlRoot, 0o755))
+
+	db, err := database.Open(ctx, filepath.Join(tmp, "decimal_scope.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, default_naming_template)
+		VALUES ('rf-us', 'US Comics', ?, 'comic', 'comicvine', '{Series Title} #{Issue:000}.{Ext}')`, libRoot)
+	require.NoError(t, err)
+
+	// Series with both #7 and #7.5 to test 4-digit zero-padded decimal "0007.5".
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, title, sort_title, folder_name, media_type, primary_metadata_provider, monitored, start_year, language_iso)
+		VALUES ('ser-dec', 'rf-us', 'Decimal Hero', 'decimal hero', 'Decimal Hero', 'comic', 'comicvine', 1, 2020, 'EN'),
+		       ('ser-bat-11', 'rf-us', 'Batman', 'batman', 'Batman (2011)', 'comic', 'comicvine', 1, 2011, 'EN'),
+		       ('ser-bat-16', 'rf-us', 'Batman', 'batman', 'Batman (2016)', 'comic', 'comicvine', 1, 2016, 'EN')`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, title, issue_type, release_date, monitored, status)
+		VALUES ('iss-dec-7', 'ser-dec', '7', 7, 'Issue 7', 'issue', '2020-07-01', 1, 'wanted'),
+		       ('iss-dec-75', 'ser-dec', '7.5', 7.5, 'Issue 7.5', 'issue', '2020-07-15', 1, 'wanted'),
+		       ('iss-b11-1', 'ser-bat-11', '1', 1, 'Court of Owls', 'issue', '2011-09-01', 1, 'wanted'),
+		       ('iss-b16-1', 'ser-bat-16', '1', 1, 'I Am Gotham', 'issue', '2016-06-01', 1, 'wanted')`)
+	require.NoError(t, err)
+
+	decDir := filepath.Join(dlRoot, "dec")
+	require.NoError(t, os.MkdirAll(decDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(decDir, "Decimal Hero 0007.5 (2020).cbz"), makeValidCBZ(t), 0o644))
+
+	dlSvc := downloader.NewService(db, nil)
+	fileSvc := files.NewService(db, jobs.NewTracker())
+	autoSvc := automation.NewService(db, nil, fileSvc, indexer.NewService(db, nil), dlSvc, nil, jobs.NewTracker())
+
+	insp, err := autoSvc.InspectDownload(ctx, "", "Decimal Hero", decDir)
+	require.NoError(t, err)
+	require.Len(t, insp.Files, 1)
+	assert.Equal(t, "iss-dec-75", insp.Files[0].IssueID, "0007.5 must match #7.5 instead of #7")
+
+	// Cross-series history scoping: newer grabbed row on ser-bat-16 (YGG/torrent) must NOT leak
+	// into ser-bat-11's pack import (which belongs to GetComics/ddl).
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO download_history (id, series_id, issue_id, guid, release_title, indexer_name, protocol, status, created_at)
+		VALUES ('dh-b11', 'ser-bat-11', NULL, 'getcomics:11', 'Batman #1-10 (2011)', 'GetComics', 'ddl', 'grabbed', ?),
+		       ('dh-b16', 'ser-bat-16', NULL, 'ygg:16', 'Batman #1-10 (2016)', 'YGG', 'torrent', 'grabbed', ?)`,
+		now.Add(-time.Minute), now)
+	require.NoError(t, err)
+
+	b11File := filepath.Join(dlRoot, "Batman 001 (2011).cbz")
+	require.NoError(t, os.WriteFile(b11File, makeValidCBZ(t), 0o644))
+
+	res, err := autoSvc.ExecuteManualImport(ctx, automation.ManualImportRequest{
+		ReleaseTitle: "Batman #1-10 (2011)",
+		Items:        []automation.ManualImportItem{{Path: b11File, SeriesID: "ser-bat-11", IssueID: "iss-b11-1"}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Imported)
+
+	var idxName, proto string
+	require.NoError(t, db.QueryRowContext(ctx,
+		"SELECT indexer_name, protocol FROM download_history WHERE series_id = 'ser-bat-11' AND issue_id = 'iss-b11-1'",
+	).Scan(&idxName, &proto))
+	assert.Equal(t, "GetComics", idxName, "must inherit metadata from ser-bat-11, not overlapping ser-bat-16")
+	assert.Equal(t, "ddl", proto)
+}

@@ -138,6 +138,23 @@ func TestParseReleaseTitleUnicodeAndPrecedence(t *testing.T) {
 	comp1 := indexer.ParseReleaseTitle("Invincible Compendium Vol. 1 (2011)")
 	assert.Equal(t, "omnibus", comp1.IssueType)
 	assert.Equal(t, "INT1", comp1.IssueNumber)
+
+	// Years embedded inside series titles must not shadow the actual publication year.
+	sm2099 := indexer.ParseReleaseTitle("Spider-Man 2099 #1 (2015)")
+	assert.Equal(t, 2015, sm2099.Year)
+	assert.Equal(t, 2015, indexer.ExtractPublicationYear("Spider-Man 2099 #1 (2015)", "Spider-Man 2099"))
+	assert.Equal(t, 0, indexer.ExtractPublicationYear("Spider-Man 2099 #1", "Spider-Man 2099"))
+
+	gaston2018 := indexer.ParseReleaseTitle("Gaston (2018) - T23 (2023)")
+	assert.Equal(t, 2023, gaston2018.Year)
+	assert.Equal(t, 0, indexer.ExtractPublicationYear("Gaston (2018) - T23", "Gaston (2018)"))
+
+	assert.Equal(t, 2020, indexer.ExtractPublicationYear("1984 (2020) FR CBZ", "1984"))
+	assert.Equal(t, 0, indexer.ExtractPublicationYear("1984 FR CBZ", "1984"))
+
+	// Trailing language/format tags on numberless releases must not break strict series matching.
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Sol [FR] [CBZ]", []string{"Sol"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Sol.FR.CBZ", []string{"Sol"}, "", nil, nil))
 }
 
 func TestFetchRSSFeedQueriesEmptyProwlarrAndTorznab(t *testing.T) {

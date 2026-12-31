@@ -272,6 +272,23 @@ func IssueTypeMatchesRelease(issueType, releaseType string) bool {
 	}
 }
 
+// IssueNumbersMatch compares normalized issue numbers, treating omnibus numbers equivalently
+// with or without the "int" prefix (e.g. Metron "1" vs parsed "int1") when issueType is "omnibus".
+func IssueNumbersMatch(issueType, wantNum, parsedNum string) bool {
+	if wantNum == "" || parsedNum == "" {
+		return false
+	}
+	if wantNum == parsedNum {
+		return true
+	}
+	if issueType == "omnibus" {
+		w := strings.TrimPrefix(wantNum, "int")
+		p := strings.TrimPrefix(parsedNum, "int")
+		return w != "" && w == p
+	}
+	return false
+}
+
 // ReleaseYearMatchesIssue validates a release's parsed publication year against the target issue's
 // release year with a ±1 year tolerance (for cover-date skew). When the issue has no release_date,
 // releases predating seriesStartYear - 1 are rejected. Releases without a parsed year always pass.
