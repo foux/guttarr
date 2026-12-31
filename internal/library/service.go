@@ -784,9 +784,9 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 				SELECT i.id, i.issue_type
 				FROM issues i
 				JOIN issue_external_ids ie ON ie.issue_id = i.id
-				WHERE i.series_id = ? AND ie.provider = ? AND ie.external_id = ?
+				WHERE i.series_id = ? AND ie.provider = ? AND ie.external_id = ? AND i.number = ?
 				LIMIT 1`,
-				id, current.PrimaryMetadataProvider, iss.ExternalID,
+				id, current.PrimaryMetadataProvider, iss.ExternalID, iss.Number,
 			).Scan(&extMatchedID, &extMatchedType); err == nil && extMatchedID != "" {
 				if _, err := s.db.ExecContext(ctx, `
 					UPDATE issues

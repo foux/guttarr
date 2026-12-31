@@ -176,6 +176,12 @@ func TestOneShotSmartSearchRSSInspectAndImport(t *testing.T) {
 	require.Len(t, dottedHSInsp.Files, 1)
 	assert.Equal(t, "i-hs1", dottedHSInsp.Files[0].IssueID, "dotted .HS1 suffix must be preserved and matched as special")
 
+	// A dotted omnibus marker ("Carbone & Silicium.INT.1") with no omnibus issue in DB must NOT match One-Shot #1.
+	unmatchedIntInsp, err := autoSvc.InspectDownload(ctx, "", "Carbone & Silicium.INT.1", hsDir)
+	require.NoError(t, err)
+	require.Len(t, unmatchedIntInsp.Files, 1)
+	assert.Empty(t, unmatchedIntInsp.Files[0].IssueID, "unmatched omnibus marker INT.1 must not match one-shot #1")
+
 	// 6. Conflicting standalone number ("Carbone & Silicium 02 (2020).cbz") must NOT match the one-shot!
 	badNumDir := filepath.Join(t.TempDir(), "Carbone & Silicium 02 (2020)")
 	require.NoError(t, os.MkdirAll(badNumDir, 0o750))

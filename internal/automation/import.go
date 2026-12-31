@@ -499,7 +499,7 @@ func matchFileAgainstIssues(fileName string, issues []issueCandidateRow, seriesT
 			if n, err := strconv.Atoi(strings.Split(tok, ".")[0]); err == nil && n >= 0 && n <= 999 {
 				want := normalizeIssueKey(tok)
 				for _, iss := range issues {
-					if iss.normNum == want {
+					if iss.normNum == want && (parsed.IssueType == "volume" || iss.issueType == parsed.IssueType) {
 						return iss.id, iss.hasFile
 					}
 				}
@@ -523,7 +523,7 @@ func matchFileAgainstIssues(fileName string, issues []issueCandidateRow, seriesT
 		bestLen := 0
 		var best issueCandidateRow
 		for _, iss := range issues {
-			if iss.foldedName == "" || excluded[iss.foldedName] {
+			if iss.foldedName == "" || excluded[iss.foldedName] || (parsed.IssueType != "volume" && iss.issueType != parsed.IssueType) {
 				continue
 			}
 			if len(iss.foldedName) > bestLen && strings.Contains(foldedFile, iss.foldedName) {
