@@ -574,4 +574,49 @@ func TestFourDigitDecimalIssueAndCrossSeriesHistoryScoping(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, dotInsp.Files, 1)
 	assert.Equal(t, "iss-b11-7", dotInsp.Files[0].IssueID, "Batman.007.2015.cbz must match #7, not #15")
+
+	// Series containing a zero-padded token ("James Bond 007"): importing "James Bond 007 001.cbz"
+	// must anchor on the series title and match issue #1 rather than inferred #7.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, title, sort_title, folder_name, media_type, primary_metadata_provider, monitored, start_year, language_iso)
+		VALUES ('ser-jb007', 'rf-us', 'James Bond 007', 'james bond 007', 'James Bond 007', 'comic', 'comicvine', 1, 2018, 'EN')`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, title, issue_type, release_date, monitored, status)
+		VALUES ('iss-jb-1', 'ser-jb007', '1', 1, 'Issue 1', 'issue', '2018-11-01', 1, 'wanted'),
+		       ('iss-jb-7', 'ser-jb007', '7', 7, 'Issue 7', 'issue', '2019-05-01', 1, 'wanted')`)
+	require.NoError(t, err)
+
+	jbDir := filepath.Join(dlRoot, "jb007")
+	require.NoError(t, os.MkdirAll(jbDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(jbDir, "James Bond 007 001.cbz"), makeValidCBZ(t), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(jbDir, "James Bond 007 003.cbz"), makeValidCBZ(t), 0o644))
+	jbInsp, err := autoSvc.InspectDownload(ctx, "", "James Bond 007", jbDir)
+	require.NoError(t, err)
+	require.Len(t, jbInsp.Files, 2)
+	jbByName := make(map[string]string, len(jbInsp.Files))
+	for _, f := range jbInsp.Files {
+		jbByName[f.RelativeName] = f.IssueID
+	}
+	assert.Equal(t, "iss-jb-1", jbByName["James Bond 007 001.cbz"], "James Bond 007 001.cbz must match issue #1, not #7")
+	assert.Equal(t, "", jbByName["James Bond 007 003.cbz"], "missing issue #3 must stay unmatched rather than falling back to series-title 007")
+
+	// Unpadded decimal issue ("Decimal Quest 12.05 (2020).cbz") must match #12.05, NOT fractional #5.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, title, sort_title, folder_name, media_type, primary_metadata_provider, monitored, start_year, language_iso)
+		VALUES ('ser-dec12', 'rf-us', 'Decimal Quest', 'decimal quest', 'Decimal Quest', 'comic', 'comicvine', 1, 2020, 'EN')`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, title, issue_type, release_date, monitored, status)
+		VALUES ('iss-dec12-5', 'ser-dec12', '5', 5, 'Issue 5', 'issue', '2020-01-01', 1, 'wanted'),
+		       ('iss-dec12-1205', 'ser-dec12', '12.05', 12.05, 'Issue 12.05', 'issue', '2020-06-01', 1, 'wanted')`)
+	require.NoError(t, err)
+
+	dec12Dir := filepath.Join(dlRoot, "dec12")
+	require.NoError(t, os.MkdirAll(dec12Dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dec12Dir, "Decimal Quest 12.05 (2020).cbz"), makeValidCBZ(t), 0o644))
+	dec12Insp, err := autoSvc.InspectDownload(ctx, "", "Decimal Quest", dec12Dir)
+	require.NoError(t, err)
+	require.Len(t, dec12Insp.Files, 1)
+	assert.Equal(t, "iss-dec12-1205", dec12Insp.Files[0].IssueID, "Decimal Quest 12.05 must match #12.05, not #5")
 }

@@ -352,12 +352,13 @@ func issueTypeMatchesRelease(issueType, releaseType string) bool {
 }
 
 func matchRSSSingleIssue(rel indexer.Release, seriesTitles []string, issues []rssIssueRow) *rssIssueRow {
-	parsedNum := normalizeIssueKey(rel.Parsed.IssueNumber)
+	resolved := indexer.ResolveParsedForSeries(rel.Title, rel.Parsed, seriesTitles...)
+	parsedNum := normalizeIssueKey(resolved.IssueNumber)
 	if parsedNum != "" {
 		// Exact issue number match respecting issue type so a volume release (T01)
 		// never accidentally grabs a Special (HS) or Omnibus with the same number.
 		for i := range issues {
-			if indexer.IssueNumbersMatch(issues[i].issueType, issues[i].normNum, parsedNum) && issueTypeMatchesRelease(issues[i].issueType, rel.Parsed.IssueType) {
+			if indexer.IssueNumbersMatch(issues[i].issueType, issues[i].normNum, parsedNum) && issueTypeMatchesRelease(issues[i].issueType, resolved.IssueType) {
 				return &issues[i]
 			}
 		}

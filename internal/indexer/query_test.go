@@ -712,3 +712,123 @@ func TestSearchSmartRanksBySeriesEffectiveLanguage(t *testing.T) {
 	assert.Equal(t, "lf-fr-cbz", resFR.Releases[0].GUID)
 	assert.Equal(t, "lf-en-cbz", resFR.Releases[1].GUID)
 }
+
+func TestSearchSmartZeroPaddedUsenetAndMiniseriesArcSubtitles(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "zero_padded.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, created_at, updated_at)
+		VALUES ('rf-us', 'Comics', '/tmp/comics', 'comic', 'comicvine', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	require.NoError(t, err)
+
+	// 1. Zatanna (1993) miniseries with Comic Vine issue titles "Come Together, Part 1..4".
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, publisher, start_year, language_iso, monitored, created_at, updated_at)
+		VALUES ('ser-zat93', 'rf-us', 'Zatanna (1993)', 'Zatanna', 'zatanna', 'comic', 'comicvine', 'DC Comics', 1993, '', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES
+			('iss-zat93-1', 'ser-zat93', '1', 1, 'issue', 'Come Together, Part 1', '1993-07-01', 1, 'wanted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+			('iss-zat93-2', 'ser-zat93', '2', 2, 'issue', 'Come Together, Part 2', '1993-08-01', 1, 'wanted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	require.NoError(t, err)
+
+	// 2. Absolute Batman (2024) with issue #11 (2025).
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, publisher, start_year, language_iso, monitored, created_at, updated_at)
+		VALUES ('ser-ab24', 'rf-us', 'Absolute Batman', 'Absolute Batman', 'absolute batman', 'comic', 'comicvine', 'DC Comics', 2024, '', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+		       ('ser-jb007', 'rf-us', 'James Bond 007', 'James Bond 007', 'james bond 007', 'comic', 'comicvine', 'Dynamite', 2018, '', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES
+			('iss-ab24-1', 'ser-ab24', '1', 1, 'issue', 'The Zoo', '2024-10-09', 1, 'wanted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+			('iss-ab24-11', 'ser-ab24', '11', 11, 'issue', '', '2025-08-13', 1, 'wanted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+			('iss-jb007-7', 'ser-jb007', '7', 7, 'issue', '', '2019-05-01', 1, 'wanted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	require.NoError(t, err)
+
+	prowlarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		var resp []map[string]any
+		switch {
+		case q == "Zatanna 1" || q == "Zatanna Come Together Part 1" || q == "Zatanna":
+			resp = []map[string]any{
+				{"guid": "zat-ct-001", "title": "Zatanna.-.Come.Together.001.(1993).cbz-xpost", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/zat-ct-1"},
+				{"guid": "zat-2025-001", "title": "Zatanna.001.(2025).(Digital).(PyrateDownUnder).cbz-xpost", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/zat-25-1"},
+				{"guid": "zat-spec-001", "title": "Zatanna.Special.001.(1987).(Digital).(Shadowcat-Empire).cbz-xpost", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/zat-sp-1"},
+				{"guid": "zat-bc-001", "title": "Black.Canary.and.Zatanna.-.Bloodspell.001.cbz-xpost", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/zat-bc-1"},
+				{"guid": "zat-ripper", "title": "Zatanna.&.The.Ripper.v04.(TPB).(2024).(Pyrate-DCP).cbz-xpost", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/zat-rip"},
+			}
+		case q == "Absolute Batman 11" || q == "Absolute Batman":
+			resp = []map[string]any{
+				{"guid": "ab-011", "title": "Absolute.Batman.011.(2025).(Digital).(Shan-Empire).cbz-xpost", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/ab-11"},
+				{"guid": "ab-010", "title": "Absolute.Batman.010.(2025).(Digital).(Shan-Empire).cbz-xpost", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/ab-10"},
+			}
+		case q == "James Bond 007 7" || q == "James Bond 007":
+			resp = []map[string]any{
+				{"guid": "jb-bare", "title": "James Bond 007.cbz", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/jb-bare"},
+				{"guid": "jb-003", "title": "James Bond 007 003.cbz", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/jb-3"},
+				{"guid": "jb-007", "title": "James Bond 007 007 (2019).cbz", "indexer": "Nzb.su", "protocol": "usenet", "downloadUrl": "http://dl/jb-7"},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer prowlarr.Close()
+
+	svc := indexer.NewService(db, prowlarr.Client())
+	_, err = svc.UpdateProwlarrConfig(ctx, true, prowlarr.URL, "api-key", "7030")
+	require.NoError(t, err)
+
+	// 1. Zatanna (1993) #1 -> ONLY Zatanna.-.Come.Together.001.(1993).cbz-xpost is Exact #1!
+	resZat, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID: "ser-zat93", IssueID: "iss-zat93-1", IssueNumber: "1", Smart: true,
+	})
+	require.NoError(t, err)
+	zatByGUID := make(map[string]indexer.Release, len(resZat.Releases))
+	for _, r := range resZat.Releases {
+		zatByGUID[r.GUID] = r
+	}
+	assert.Equal(t, "zat-ct-001", resZat.Releases[0].GUID, "Zatanna.-.Come.Together.001.(1993) must rank #1")
+	assert.True(t, zatByGUID["zat-ct-001"].MatchesTarget)
+	assert.Equal(t, "exact", zatByGUID["zat-ct-001"].MatchKind)
+	assert.Equal(t, "1", zatByGUID["zat-ct-001"].Parsed.IssueNumber)
+	assert.False(t, zatByGUID["zat-2025-001"].MatchesTarget, "2025 reboot must not match 1993 miniseries")
+	assert.False(t, zatByGUID["zat-spec-001"].MatchesTarget, "1987 special must not match 1993 miniseries")
+	assert.False(t, zatByGUID["zat-bc-001"].MatchesTarget, "crossover Bloodspell must not match Zatanna")
+	assert.False(t, zatByGUID["zat-ripper"].MatchesTarget, "TPB spin-off must not match Zatanna")
+
+	// 2. Absolute Batman #11 -> Absolute.Batman.011.(2025)... is Exact #11; 010 is Other.
+	resAB, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID: "ser-ab24", IssueID: "iss-ab24-11", IssueNumber: "11", Smart: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, resAB.Releases, 2)
+	assert.Equal(t, "ab-011", resAB.Releases[0].GUID)
+	assert.True(t, resAB.Releases[0].MatchesTarget)
+	assert.Equal(t, "exact", resAB.Releases[0].MatchKind)
+	assert.Equal(t, "11", resAB.Releases[0].Parsed.IssueNumber)
+	assert.Equal(t, "ab-010", resAB.Releases[1].GUID)
+	assert.False(t, resAB.Releases[1].MatchesTarget)
+	assert.Equal(t, "10", resAB.Releases[1].Parsed.IssueNumber)
+
+	// 3. Series title with embedded zero-padded token ("James Bond 007"): bare title and issue #3
+	//    must NOT match issue #7; only "James Bond 007 007 (2019).cbz" matches #7.
+	resJB, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID: "ser-jb007", IssueID: "iss-jb007-7", IssueNumber: "7", Smart: true,
+	})
+	require.NoError(t, err)
+	jbByGUID := make(map[string]indexer.Release, len(resJB.Releases))
+	for _, r := range resJB.Releases {
+		jbByGUID[r.GUID] = r
+	}
+	assert.False(t, jbByGUID["jb-bare"].MatchesTarget, "bare series title James Bond 007.cbz must not match #7")
+	assert.Equal(t, "", jbByGUID["jb-bare"].Parsed.IssueNumber)
+	assert.False(t, jbByGUID["jb-003"].MatchesTarget, "James Bond 007 003.cbz must not match #7")
+	assert.Equal(t, "3", jbByGUID["jb-003"].Parsed.IssueNumber)
+	assert.True(t, jbByGUID["jb-007"].MatchesTarget)
+	assert.Equal(t, "exact", jbByGUID["jb-007"].MatchKind)
+	assert.Equal(t, "7", jbByGUID["jb-007"].Parsed.IssueNumber)
+}

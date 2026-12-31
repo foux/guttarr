@@ -314,6 +314,9 @@ func remainderMatchesKnownIssueOrAuthors(rem string, sr seriesCandidateRow) bool
 			if foldedRem == it || containsWholePhrase(foldedRem, it) {
 				return true
 			}
+			if arcBase := indexer.StripFoldedArcPartSuffix(it); arcBase != "" && arcBase != foldedSeriesRaw && arcBase != foldedSeriesClean && foldedRem == arcBase {
+				return true
+			}
 		}
 	}
 	// 2. Every significant token in the remainder belongs to the series's known writers/artists
@@ -591,10 +594,13 @@ func extractStandaloneNumberCandidates(baseNoExt string, seriesTitles []string) 
 
 func matchFileAgainstIssues(fileName string, issues []issueCandidateRow, seriesTitles ...string) (issueID string, alreadyOnDisk bool) {
 	baseNoExt := reTrailingExt.ReplaceAllString(filepath.Base(strings.TrimSpace(fileName)), "")
-	parsed := indexer.ParseReleaseTitle(baseNoExt)
+	parsed := indexer.ResolveParsedForSeries(baseNoExt, indexer.ParseReleaseTitle(baseNoExt), seriesTitles...)
 
 	// 1. Primary: explicit parsed issue number (T03, #3, Vol.3, HS1, INT1) when not a pack.
-	if !parsed.IsPack && parsed.IssueNumber != "" {
+	//    Inferred standalone zero-padded numbers (e.g. "007" inside "James Bond 007 001.cbz")
+	//    defer to series-aware matching in step 2 so numbers embedded in the series title never shadow
+	//    the actual issue number.
+	if !parsed.IsPack && parsed.IssueNumber != "" && !parsed.IssueNumberInferred {
 		want := normalizeIssueKey(parsed.IssueNumber)
 		for _, iss := range issues {
 			if indexer.IssueNumbersMatch(iss.issueType, iss.normNum, want) && indexer.IssueTypeMatchesRelease(iss.issueType, parsed.IssueType) {
@@ -604,7 +610,8 @@ func matchFileAgainstIssues(fileName string, issues []issueCandidateRow, seriesT
 	}
 
 	// 2. Fallback: standalone number token in filename (prioritizing the first number immediately
-	//    following the matched series title, e.g. "Hellboy in Hell 007 - The Hounds of Pluto 01").
+	//    following the matched series title, e.g. "Hellboy in Hell 007 - The Hounds of Pluto 01",
+	//    "James Bond 007 001.cbz").
 	for _, tok := range extractStandaloneNumberCandidates(baseNoExt, seriesTitles) {
 		if n, err := strconv.Atoi(strings.Split(tok, ".")[0]); err == nil && n >= 0 && n <= 999 {
 			want := normalizeIssueKey(tok)
@@ -612,6 +619,17 @@ func matchFileAgainstIssues(fileName string, issues []issueCandidateRow, seriesT
 				if iss.normNum == want && indexer.IssueTypeMatchesRelease(iss.issueType, parsed.IssueType) {
 					return iss.id, iss.hasFile
 				}
+			}
+		}
+	}
+
+	// 2b. Secondary fallback for inferred zero-padded issue numbers (e.g. omnibus TPB forms
+	//     like "Absolute Batman 001 (TPB)" -> INT1) when step 2 did not find a match.
+	if !parsed.IsPack && parsed.IssueNumber != "" && parsed.IssueNumberInferred {
+		want := normalizeIssueKey(parsed.IssueNumber)
+		for _, iss := range issues {
+			if indexer.IssueNumbersMatch(iss.issueType, iss.normNum, want) && indexer.IssueTypeMatchesRelease(iss.issueType, parsed.IssueType) {
+				return iss.id, iss.hasFile
 			}
 		}
 	}
@@ -670,7 +688,7 @@ func matchOneShotFallback(fileName, downloadTitle string, singleStem bool, serie
 		if base == "" {
 			return true
 		}
-		p := indexer.ParseReleaseTitle(base)
+		p := indexer.ResolveParsedForSeries(base, indexer.ParseReleaseTitle(base), seriesTitles...)
 		if p.IsPack || p.IssueNumber != "" || p.IssueType != "volume" {
 			return false
 		}

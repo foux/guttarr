@@ -193,6 +193,127 @@ func TestParseReleaseTitleUnicodeAndPrecedence(t *testing.T) {
 	assert.True(t, indexer.MatchesSeriesPrefixStrict("Invincible Compendium Vol. 1 (2011)", []string{"Invincible Compendium"}, "", nil, nil))
 }
 
+func TestParseReleaseTitleStandaloneZeroPaddedIssues(t *testing.T) {
+	// Real Usenet / scene US comic releases without '#' prefix.
+	cases := []struct {
+		title    string
+		wantNum  string
+		wantType string
+		wantFmt  string
+		wantYear int
+	}{
+		{"Absolute.Batman.011.(2025).(Digital).(Shan-Empire).cbz-xpost", "11", "volume", "cbz", 2025},
+		{"Absolute Batman 009 (2025) (Digital) (Shan-Empire) (cbz)-xpost", "9", "volume", "cbz", 2025},
+		{"Zatanna.001.(2025).(Digital).(PyrateDownUnder).cbz-xpost", "1", "volume", "cbz", 2025},
+		{"Zatanna 004 (2025) (digital) (Pyrate-DCP) (cbz) [phZyMDV]-xpost", "4", "volume", "cbz", 2025},
+		{"Zatanna.-.Come.Together.001.(1993).cbz-xpost", "1", "volume", "cbz", 1993},
+		{"Black.Canary.and.Zatanna.-.Bloodspell.001.cbz-xpost", "1", "volume", "cbz", 0},
+		{"Saga 067 (2026) (CBZ)", "67", "volume", "cbz", 2026},
+		{"Hellboy in Hell 007 - The Hounds of Pluto 01 (2015) (digital).cbz", "7", "volume", "cbz", 2015},
+		{"District 14 001 (of 04) (2007).cbz", "1", "volume", "cbz", 2007},
+		{"District.14.001.(2007).cbz", "1", "volume", "cbz", 2007},
+		{"District 14 - 001 (2007) (CBZ)", "1", "volume", "cbz", 2007},
+		{"100 Bullets 001 (1999) (Digital).cbz", "1", "volume", "cbz", 1999},
+		{"Spider-Man 2099 001 (2015) (Digital).cbz", "1", "volume", "cbz", 2015},
+		{"Spider-Man 2099 - 001 (2015).cbz", "1", "volume", "cbz", 2015},
+		{"Spider-Man.2099.01.(2015).cbz", "1", "volume", "cbz", 2015},
+		{"Spider-Man 2099 007 - Part 01.cbz", "7", "volume", "cbz", 2099},
+		{"Saga 067 - 2026.cbz", "67", "volume", "cbz", 2026},
+		{"Batman.007.2015.cbz", "7", "volume", "cbz", 2015},
+		{"Decimal Hero 0007.5 (2020).cbz", "7.5", "volume", "cbz", 2020},
+		{"Batman 000.5 (2012) (CBZ)", "0.5", "volume", "cbz", 2012},
+		{"Batman 000 (2012) (CBZ)", "0", "volume", "cbz", 2012},
+		{"52 001 (2006) (Digital).cbz", "1", "volume", "cbz", 2006},
+		{"[Saga] 067 (2026) (CBZ)", "67", "volume", "cbz", 2026},
+		{"Batman (2016) 050 (Digital).cbz", "50", "volume", "cbz", 2016},
+		// Collected-edition tag still reclassifies zero-padded volume to omnibus.
+		{"Absolute Batman 001 (TPB) (2025).cbz", "INT1", "omnibus", "cbz", 2025},
+		// Non-zero-padded series numbers, dates, parenthesized counts, ranges, and leading numbers must NOT false-match.
+		{"100 Bullets (1999) (CBZ)", "", "volume", "cbz", 1999},
+		{"District 14 (2011) FR CBZ", "", "volume", "cbz", 2011},
+		{"Spider-Man 2099 (2015) FR CBZ", "", "volume", "cbz", 2099},
+		{"Terminus.1.L'Homme.du.desert.2026.FR.CBZ", "", "volume", "cbz", 2026},
+		{"Carbone & Silicium (2020) FR CBZ", "", "volume", "cbz", 2020},
+		{"Some Comic (of 04) (2025).cbz", "", "volume", "cbz", 2025},
+		{"Some Comic of 04 (2025).cbz", "", "volume", "cbz", 2025},
+		{"Some Comic 2025-01-15.cbz", "", "volume", "cbz", 2025},
+		{"Some Comic 2025.01.15.cbz", "", "volume", "cbz", 2025},
+		{"Batman 2025.01.cbz", "", "volume", "cbz", 2025},
+		{"Batman 2025-01.cbz", "", "volume", "cbz", 2025},
+		{"Some Comic 01-2025.cbz", "", "volume", "cbz", 2025},
+		{"Decimal Hero 12.05 (2020).cbz", "", "volume", "cbz", 2020},
+		{"Absolute.Batman.001-005.(2025).cbz", "", "volume", "cbz", 2025},
+		{"Batman 1-006 (2025).cbz", "", "volume", "cbz", 2025},
+		{"Batman 001 - 006 (2025).cbz", "", "volume", "cbz", 2025},
+		{"Batman 001 to 005 (2025).cbz", "", "volume", "cbz", 2025},
+		{"Batman 001 à 005 (2025).cbz", "", "volume", "cbz", 2025},
+		{"Batman 001 a 005 (2025).cbz", "", "volume", "cbz", 2025},
+		{"007 - The Hounds of Pluto 01.cbr", "", "volume", "cbr", 0},
+		{"(2025) 001.cbz", "", "volume", "cbz", 2025},
+	}
+
+	for _, tc := range cases {
+		p := indexer.ParseReleaseTitle(tc.title)
+		assert.Equal(t, tc.wantNum, p.IssueNumber, "IssueNumber mismatch for %q", tc.title)
+		assert.Equal(t, tc.wantType, p.IssueType, "IssueType mismatch for %q", tc.title)
+		assert.Equal(t, tc.wantFmt, p.Format, "Format mismatch for %q", tc.title)
+		assert.Equal(t, tc.wantYear, p.Year, "Year mismatch for %q", tc.title)
+	}
+
+	// Pre-marker series disambiguation year vs post-marker issue year on zero-padded releases.
+	bat50 := indexer.ExtractReleaseYears("Batman (2016) 050 (Digital).cbz", "Batman")
+	assert.Equal(t, 2016, bat50.SeriesYear)
+	assert.Equal(t, 0, bat50.IssueYear)
+	okBat, _ := indexer.ReleaseYearsMatchIssue(bat50, 2018, 2016)
+	assert.True(t, okBat, "Batman (2016) 050 released in 2018 must pass for 2016 Batman series")
+
+	// Series-aware publication year extraction ignores years embedded inside the series title.
+	assert.Equal(t, 0, indexer.ExtractPublicationYear("Spider-Man 2099 007 - Part 01.cbz", "Spider-Man 2099"))
+	assert.Equal(t, 2015, indexer.ExtractPublicationYear("Spider-Man 2099 (2015) FR CBZ", "Spider-Man 2099"))
+	assert.Equal(t, 2015, indexer.ExtractPublicationYear("Spider-Man 2099 001 (2015) (Digital).cbz", "Spider-Man 2099"))
+
+	// Prefix extraction on series titles containing digits followed by a zero-padded issue number,
+	// plus preserved pre-year and full-title fallback prefixes.
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("District 14 001 (of 04) (2007).cbz", []string{"District 14"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("District.14.001.(2007).cbz", []string{"District 14"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("District 14 - 001 (2007) (CBZ)", []string{"District 14"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("100 Bullets 001 (1999) (Digital).cbz", []string{"100 Bullets"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Batman.2016.050.(2018).cbz", []string{"Batman"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("James Bond 007.cbz", []string{"James Bond 007"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("James.Bond.007.003.cbz", []string{"James Bond 007"}, "", nil, nil))
+
+	// Series-aware resolution strips inferred zero-padded tokens belonging to the matched series title.
+	jbBare := indexer.ResolveParsedForSeries("James Bond 007.cbz", indexer.ParseReleaseTitle("James Bond 007.cbz"), "James Bond 007")
+	assert.Equal(t, "", jbBare.IssueNumber)
+	assert.False(t, jbBare.IssueNumberInferred)
+
+	jb003 := indexer.ResolveParsedForSeries("James Bond 007 003.cbz", indexer.ParseReleaseTitle("James Bond 007 003.cbz"), "James Bond 007")
+	assert.Equal(t, "3", jb003.IssueNumber)
+
+	jbTPB := indexer.ResolveParsedForSeries("James Bond 007 001 (TPB).cbz", indexer.ParseReleaseTitle("James Bond 007 001 (TPB).cbz"), "James Bond 007")
+	assert.Equal(t, "omnibus", jbTPB.IssueType)
+	assert.Equal(t, "INT1", jbTPB.IssueNumber)
+
+	jbTPBBare := indexer.ResolveParsedForSeries("James Bond 007 (TPB).cbz", indexer.ParseReleaseTitle("James Bond 007 (TPB).cbz"), "James Bond 007")
+	assert.Equal(t, "omnibus", jbTPBBare.IssueType)
+	assert.Equal(t, "INT", jbTPBBare.IssueNumber)
+
+	jbYears := indexer.ExtractReleaseYears("James Bond 007 (2018) 003 (2019).cbz", "James Bond 007")
+	assert.Equal(t, 2018, jbYears.SeriesYear)
+	assert.Equal(t, 2019, jbYears.IssueYear)
+
+	// Miniseries arc subtitle matching: Comic Vine "Come Together, Part 1" matches "Zatanna.-.Come.Together.001.(1993).cbz-xpost"
+	// without allowing unrelated spin-offs ("Zatanna - Bring Down The House #1", "Zatanna.Special.001.(1987)").
+	zatIssueTitles := []string{
+		indexer.FoldForTitleMatch("Come Together, Part 1"),
+		indexer.FoldForTitleMatch("Come Together, Part 2"),
+	}
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Zatanna.-.Come.Together.001.(1993).cbz-xpost", []string{"Zatanna"}, "DC Comics", zatIssueTitles, nil))
+	assert.False(t, indexer.MatchesSeriesPrefixStrict("Zatanna – Bring Down The House #1 (2024)", []string{"Zatanna"}, "DC Comics", zatIssueTitles, nil))
+	assert.False(t, indexer.MatchesSeriesPrefixStrict("Zatanna.Special.001.(1987).(Digital).(Shadowcat-Empire).cbz-xpost", []string{"Zatanna"}, "DC Comics", zatIssueTitles, nil))
+	assert.False(t, indexer.MatchesSeriesPrefixStrict("Black.Canary.and.Zatanna.-.Bloodspell.001.cbz-xpost", []string{"Zatanna"}, "DC Comics", zatIssueTitles, nil))
+}
+
 func TestFetchRSSFeedQueriesEmptyProwlarrAndTorznab(t *testing.T) {
 	ctx := context.Background()
 	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "rss.db"))
