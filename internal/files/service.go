@@ -21,14 +21,15 @@ var (
 
 // FileManagementSettings holds global naming, hardlink, conversion, and tagging preferences.
 type FileManagementSettings struct {
-	SeriesFolderTemplate string    `json:"series_folder_template"`
-	FileNamingTemplate   string    `json:"file_naming_template"`
-	UseHardlinks         bool      `json:"use_hardlinks"`
-	AutoConvertMode      string    `json:"auto_convert_mode"` // none | cbr_to_cbz | cbr_pdf_to_cbz
-	EmbedComicInfo       bool      `json:"embed_comicinfo"`
-	AutoSyncComicInfo    bool      `json:"auto_sync_comicinfo"`
-	EmbedComicInfoPages  bool      `json:"embed_comicinfo_pages"`
-	UpdatedAt            time.Time `json:"updated_at"`
+	SeriesFolderTemplate  string    `json:"series_folder_template"`
+	FileNamingTemplate    string    `json:"file_naming_template"`
+	OneShotNamingTemplate string    `json:"oneshot_naming_template"`
+	UseHardlinks          bool      `json:"use_hardlinks"`
+	AutoConvertMode       string    `json:"auto_convert_mode"` // none | cbr_to_cbz | cbr_pdf_to_cbz
+	EmbedComicInfo        bool      `json:"embed_comicinfo"`
+	AutoSyncComicInfo     bool      `json:"auto_sync_comicinfo"`
+	EmbedComicInfoPages   bool      `json:"embed_comicinfo_pages"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }
 
 // IssueComicInfoPreview returns the computed ComicInfo v2.0/v2.1 metadata and XML for an issue.
@@ -81,10 +82,10 @@ func (s *Service) GetSettings(ctx context.Context) (*FileManagementSettings, err
 	var cfg FileManagementSettings
 	var hl, embed, autoSync, embedPages int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT series_folder_template, file_naming_template, use_hardlinks, auto_convert_mode,
+		SELECT series_folder_template, file_naming_template, oneshot_naming_template, use_hardlinks, auto_convert_mode,
 		       embed_comicinfo, auto_sync_comicinfo, embed_comicinfo_pages, updated_at
 		FROM file_management_settings WHERE id = 1`,
-	).Scan(&cfg.SeriesFolderTemplate, &cfg.FileNamingTemplate, &hl, &cfg.AutoConvertMode, &embed, &autoSync, &embedPages, &cfg.UpdatedAt)
+	).Scan(&cfg.SeriesFolderTemplate, &cfg.FileNamingTemplate, &cfg.OneShotNamingTemplate, &hl, &cfg.AutoConvertMode, &embed, &autoSync, &embedPages, &cfg.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("load file management settings: %w", err)
 	}
@@ -98,15 +99,21 @@ func (s *Service) GetSettings(ctx context.Context) (*FileManagementSettings, err
 // UpdateSettings persists global file management configuration.
 func (s *Service) UpdateSettings(ctx context.Context, cfg FileManagementSettings) (*FileManagementSettings, error) {
 	if strings.TrimSpace(cfg.SeriesFolderTemplate) == "" {
-		cfg.SeriesFolderTemplate = "{Series Title} ({Year})"
+		cfg.SeriesFolderTemplate = DefaultSeriesFolderTemplate
 	}
 	if strings.TrimSpace(cfg.FileNamingTemplate) == "" {
-		cfg.FileNamingTemplate = "{Series Title} - T{Issue:00} - {Issue Title} ({Year}).{Ext}"
+		cfg.FileNamingTemplate = DefaultFileNamingTemplate
+	}
+	if strings.TrimSpace(cfg.OneShotNamingTemplate) == "" {
+		cfg.OneShotNamingTemplate = DefaultOneShotNamingTemplate
 	}
 	if err := ValidateFolderTemplate(cfg.SeriesFolderTemplate); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 	if err := ValidateFileTemplate(cfg.FileNamingTemplate); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	if err := ValidateFileTemplate(cfg.OneShotNamingTemplate); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 	switch cfg.AutoConvertMode {
@@ -118,10 +125,11 @@ func (s *Service) UpdateSettings(ctx context.Context, cfg FileManagementSettings
 	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE file_management_settings
-		SET series_folder_template = ?, file_naming_template = ?, use_hardlinks = ?,
+		SET series_folder_template = ?, file_naming_template = ?, oneshot_naming_template = ?, use_hardlinks = ?,
 		    auto_convert_mode = ?, embed_comicinfo = ?, auto_sync_comicinfo = ?, embed_comicinfo_pages = ?, updated_at = ?
 		WHERE id = 1`,
 		strings.TrimSpace(cfg.SeriesFolderTemplate), strings.TrimSpace(cfg.FileNamingTemplate),
+		strings.TrimSpace(cfg.OneShotNamingTemplate),
 		boolToInt(cfg.UseHardlinks), cfg.AutoConvertMode,
 		boolToInt(cfg.EmbedComicInfo), boolToInt(cfg.AutoSyncComicInfo), boolToInt(cfg.EmbedComicInfoPages), now,
 	)
@@ -271,17 +279,13 @@ func (s *Service) PreviewRename(ctx context.Context, seriesID string) ([]RenameP
 		return nil, err
 	}
 
-	tpl := sc.namingTemplate
-	if strings.TrimSpace(tpl) == "" {
-		tpl = settings.FileNamingTemplate
-	}
-
 	out := make([]RenamePreviewItem, 0, len(items))
 	for _, r := range items {
 		fileExt := strings.TrimPrefix(strings.ToLower(filepath.Ext(r.relativePath)), ".")
 		if fileExt == "" {
 			fileExt = r.format
 		}
+		tpl := SelectIssueNamingTemplate(r.issueType, sc.namingTemplate, settings.FileNamingTemplate, settings.OneShotNamingTemplate)
 		newName := FormatIssueFilename(tpl,
 			SeriesNamingInfo{Title: sc.title, StartYear: sc.startYear, Publisher: sc.publisher},
 			IssueNamingInfo{Number: r.issueNumber, Title: r.issueTitle, ReleaseDate: r.releaseDate, IssueType: r.issueType},
@@ -926,11 +930,27 @@ func buildComicInfoFromRow(sc *seriesContext, r seriesFileRow) ComicInfo {
 		rating = sc.communityRating
 	}
 
+	isOneShot := strings.EqualFold(strings.TrimSpace(r.issueType), "oneshot")
+	issueTitle := strings.TrimSpace(r.issueTitle)
+	if issueTitle == "" && isOneShot {
+		issueTitle = sc.title
+	}
+	issueNumber := r.issueNumber
+	if isOneShot {
+		// Omit <Number> on standalone one-shots so Komga and BookOrbit do not display "#1" / "Tome 1",
+		// while <Format>One-Shot</Format> (Kavita) and <Count>1</Count> (Komga/Kavita/BookOrbit) signal completion.
+		issueNumber = ""
+	}
+	count := sc.regularIssueCount
+	if isOneShot {
+		count = 1
+	}
+
 	return ComicInfo{
-		Title:           r.issueTitle,
+		Title:           issueTitle,
 		Series:          sc.title,
-		Number:          r.issueNumber,
-		Count:           sc.regularIssueCount,
+		Number:          issueNumber,
+		Count:           count,
 		Volume:          sc.startYear,
 		Summary:         summary,
 		Notes:           "Tagged by Guttarr",

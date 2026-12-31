@@ -434,6 +434,7 @@ type issueCandidateRow struct {
 	id         string
 	number     string
 	normNum    string
+	issueType  string
 	title      string
 	foldedName string
 	hasFile    bool
@@ -441,7 +442,7 @@ type issueCandidateRow struct {
 
 func (s *Service) loadSeriesIssuesForMatch(ctx context.Context, seriesID string) []issueCandidateRow {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT i.id, i.number, i.title,
+		SELECT i.id, i.number, i.issue_type, i.title,
 		       EXISTS(SELECT 1 FROM book_files bf WHERE bf.issue_id = i.id) AS has_file
 		FROM issues i
 		WHERE i.series_id = ?
@@ -453,7 +454,7 @@ func (s *Service) loadSeriesIssuesForMatch(ctx context.Context, seriesID string)
 	for rows.Next() {
 		var r issueCandidateRow
 		var hf int
-		if err := rows.Scan(&r.id, &r.number, &r.title, &hf); err == nil {
+		if err := rows.Scan(&r.id, &r.number, &r.issueType, &r.title, &hf); err == nil {
 			r.normNum = normalizeIssueKey(r.number)
 			r.hasFile = hf == 1
 			if !indexer.IsGenericIssueTitle(r.title, r.number) {
@@ -474,8 +475,8 @@ func normalizeIssueKey(num string) string {
 	return cleaned
 }
 
-func matchFileAgainstIssues(fileName string, issues []issueCandidateRow) (issueID string, alreadyOnDisk bool) {
-	baseNoExt := strings.TrimSuffix(filepath.Base(fileName), filepath.Ext(fileName))
+func matchFileAgainstIssues(fileName string, issues []issueCandidateRow, seriesTitles ...string) (issueID string, alreadyOnDisk bool) {
+	baseNoExt := reTrailingExt.ReplaceAllString(filepath.Base(strings.TrimSpace(fileName)), "")
 	parsed := indexer.ParseReleaseTitle(baseNoExt)
 
 	// 1. Primary: explicit parsed issue number (T03, #3, Vol.3, HS1, INT1) when not a pack.
@@ -498,7 +499,7 @@ func matchFileAgainstIssues(fileName string, issues []issueCandidateRow) (issueI
 			if n, err := strconv.Atoi(strings.Split(tok, ".")[0]); err == nil && n >= 0 && n <= 999 {
 				want := normalizeIssueKey(tok)
 				for _, iss := range issues {
-					if iss.normNum == want {
+					if iss.normNum == want && (parsed.IssueType == "volume" || iss.issueType == parsed.IssueType) {
 						return iss.id, iss.hasFile
 					}
 				}
@@ -506,13 +507,26 @@ func matchFileAgainstIssues(fileName string, issues []issueCandidateRow) (issueI
 		}
 	}
 
-	// 3. Fallback: non-generic album title contained in filename (e.g. "Le Retour de Lagaffe (2023).cbz").
+	// 3. Fallback: non-generic album title contained in filename (e.g. "Le Retour de Lagaffe (2023).cbz"),
+	//    excluding issue titles that merely repeat the series title itself (e.g. Issue #1 titled "Saga").
+	excluded := make(map[string]bool, len(seriesTitles)*2)
+	for _, st := range seriesTitles {
+		if raw := indexer.FoldForTitleMatch(st); raw != "" {
+			excluded[raw] = true
+		}
+		if clean := indexer.FoldForTitleMatch(indexer.NormalizeSearchTitle(st)); clean != "" {
+			excluded[clean] = true
+		}
+	}
 	foldedFile := indexer.FoldForTitleMatch(baseNoExt)
 	if foldedFile != "" {
 		bestLen := 0
 		var best issueCandidateRow
 		for _, iss := range issues {
-			if iss.foldedName != "" && len(iss.foldedName) > bestLen && strings.Contains(foldedFile, iss.foldedName) {
+			if iss.foldedName == "" || excluded[iss.foldedName] || (parsed.IssueType != "volume" && iss.issueType != parsed.IssueType) {
+				continue
+			}
+			if len(iss.foldedName) > bestLen && strings.Contains(foldedFile, iss.foldedName) {
 				bestLen = len(iss.foldedName)
 				best = iss
 			}
@@ -523,6 +537,48 @@ func matchFileAgainstIssues(fileName string, issues []issueCandidateRow) (issueI
 	}
 
 	return "", false
+}
+
+// matchOneShotFallback matches a numberless single-album file/download to a series' sole
+// oneshot issue ONLY after explicit filename, torrent-title, and history-target lookups fail,
+// and only when neither the filename nor torrent title carries an explicit special/omnibus/volume
+// marker or a conflicting standalone issue number (preserving digits embedded in series titles).
+func matchOneShotFallback(fileName, downloadTitle string, singleStem bool, seriesTitles []string, issues []issueCandidateRow) (string, bool) {
+	var oneShot *issueCandidateRow
+	oneShotCount := 0
+	hasOtherRegular := false
+	for i := range issues {
+		switch issues[i].issueType {
+		case "oneshot":
+			oneShot = &issues[i]
+			oneShotCount++
+		case "", "volume", "issue":
+			hasOtherRegular = true
+		}
+	}
+	if oneShotCount != 1 || hasOtherRegular || oneShot == nil {
+		return "", false
+	}
+
+	isCleanNumberless := func(raw string) bool {
+		base := reTrailingExt.ReplaceAllString(filepath.Base(strings.TrimSpace(raw)), "")
+		if base == "" {
+			return true
+		}
+		p := indexer.ParseReleaseTitle(base)
+		if p.IsPack || p.IssueNumber != "" || p.IssueType != "volume" {
+			return false
+		}
+		return !indexer.HasStandaloneIssueNumber(base, seriesTitles...)
+	}
+
+	if !isCleanNumberless(fileName) {
+		return "", false
+	}
+	if singleStem && strings.TrimSpace(downloadTitle) != "" && !isCleanNumberless(downloadTitle) {
+		return "", false
+	}
+	return oneShot.id, oneShot.hasFile
 }
 
 type inspectContext struct {
@@ -629,11 +685,17 @@ func (s *Service) inspectDownloadWithContext(ctx context.Context, ic *inspectCon
 		var alreadyOnDisk bool
 		issues := s.getIssuesForInspect(ctx, ic, sid)
 		if len(issues) > 0 {
-			issID, alreadyOnDisk = matchFileAgainstIssues(relName, issues)
+			var sTitles []string
+			for _, sc := range ic.seriesList {
+				if sc.id == sid {
+					sTitles = append(sTitles, sc.title)
+				}
+			}
+			issID, alreadyOnDisk = matchFileAgainstIssues(relName, issues, sTitles...)
 			// If single-file (or multi-format single album), also try matching against the torrent/folder title,
 			// then trust download_history's exact issue_id if still unmatched.
 			if issID == "" && singleStem {
-				issID, alreadyOnDisk = matchFileAgainstIssues(title, issues)
+				issID, alreadyOnDisk = matchFileAgainstIssues(title, issues, sTitles...)
 			}
 			if issID == "" && singleStem && histIssueID != "" && sid == histSeriesID {
 				for _, iss := range issues {
@@ -643,6 +705,11 @@ func (s *Service) inspectDownloadWithContext(ctx context.Context, ic *inspectCon
 						break
 					}
 				}
+			}
+			// Only fall back to a sole one-shot after explicit filename, download-title,
+			// and download-history targets have been tried.
+			if issID == "" {
+				issID, alreadyOnDisk = matchOneShotFallback(relName, title, singleStem, sTitles, issues)
 			}
 		}
 

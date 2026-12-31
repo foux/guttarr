@@ -114,10 +114,38 @@ var (
 	reTrailingDash = regexp.MustCompile(`[\s\-_]+$`)
 )
 
+const (
+	// DefaultSeriesFolderTemplate is the fallback series folder naming template.
+	DefaultSeriesFolderTemplate = "{Series Title} ({Year})"
+	// DefaultFileNamingTemplate is the fallback file naming template for regular issues/volumes.
+	DefaultFileNamingTemplate = "{Series Title} - T{Issue:00} - {Issue Title} ({Year}).{Ext}"
+	// DefaultOneShotNamingTemplate is the fallback file naming template for standalone one-shot albums.
+	DefaultOneShotNamingTemplate = "{Series Title} ({Year}).{Ext}"
+)
+
+// SelectIssueNamingTemplate picks the effective file naming template for an issue.
+// Standalone one-shot issues use oneShotTpl (falling back to DefaultOneShotNamingTemplate) so they
+// never inherit a multi-volume T{Issue:00} template from the root folder or global settings.
+func SelectIssueNamingTemplate(issueType, rootFolderTpl, globalFileTpl, oneShotTpl string) string {
+	if strings.EqualFold(strings.TrimSpace(issueType), "oneshot") {
+		if tpl := strings.TrimSpace(oneShotTpl); tpl != "" {
+			return tpl
+		}
+		return DefaultOneShotNamingTemplate
+	}
+	if tpl := strings.TrimSpace(rootFolderTpl); tpl != "" {
+		return tpl
+	}
+	if tpl := strings.TrimSpace(globalFileTpl); tpl != "" {
+		return tpl
+	}
+	return DefaultFileNamingTemplate
+}
+
 // FormatSeriesFolder renders a series folder name from a template such as "{Series Title} ({Year})".
 func FormatSeriesFolder(template string, s SeriesNamingInfo) string {
 	if strings.TrimSpace(template) == "" {
-		template = "{Series Title} ({Year})"
+		template = DefaultSeriesFolderTemplate
 	}
 	yearStr := ""
 	if s.StartYear > 0 {

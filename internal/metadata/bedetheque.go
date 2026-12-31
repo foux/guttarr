@@ -246,6 +246,7 @@ func (p *BedethequeProvider) parseSeriesHTML(doc *html.Node, baseURL, externalID
 	var currentIssue *IssueMetadata
 	var currentParsed *parsedIssue
 	var pageTitle string
+	isOneShotSeries := false
 
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
@@ -262,10 +263,16 @@ func (p *BedethequeProvider) parseSeriesHTML(doc *html.Node, baseURL, externalID
 				pageTitle = cleanWhitespace(nodeText(n))
 			case n.Data == "h1" && details.Title == "":
 				raw := cleanWhitespace(nodeText(n))
-				raw = strings.TrimSpace(strings.TrimPrefix(raw, "Série :"))
-				details.Title = raw
+				cleanedTitle, detectedOneShot := stripBedethequeHeadingPrefix(raw)
+				if detectedOneShot {
+					isOneShotSeries = true
+				}
+				details.Title = cleanedTitle
 			case hasClass(class, "bdt-sh-parution") || hasClass(class, "serie-info") || hasClass(class, "info-serie"):
 				lower := strings.ToLower(cleanWhitespace(nodeText(n)))
+				if strings.Contains(lower, "one shot") || strings.Contains(lower, "one-shot") {
+					isOneShotSeries = true
+				}
 				if strings.Contains(lower, "finie") {
 					details.Status = "ended"
 				} else if strings.Contains(lower, "abandonn") {
@@ -437,6 +444,17 @@ func (p *BedethequeProvider) parseSeriesHTML(doc *html.Node, baseURL, externalID
 	}
 	if details.Title == "" {
 		details.Title = "Bedetheque #" + externalID
+	}
+
+	if isOneShotSeries {
+		if details.Status == "continuing" {
+			details.Status = "ended"
+		}
+		for i := range details.Issues {
+			if details.Issues[i].IssueType == "volume" {
+				details.Issues[i].IssueType = "oneshot"
+			}
+		}
 	}
 
 	sortIssues(details.Issues)
@@ -970,7 +988,22 @@ func foldAccents(s string) string {
 	return res
 }
 
-var rePureNumericIssue = regexp.MustCompile(`^\d+(?:\.\d+)?$`)
+var (
+	rePureNumericIssue       = regexp.MustCompile(`^\d+(?:\.\d+)?$`)
+	reBedethequeOneShotPref  = regexp.MustCompile(`(?i)^one[\s-]*shot\s*:\s*`)
+	reBedethequeSeriePref    = regexp.MustCompile(`(?i)^s[eé]rie\s*:\s*`)
+)
+
+func stripBedethequeHeadingPrefix(raw string) (title string, isOneShot bool) {
+	trimmed := strings.TrimSpace(raw)
+	if reBedethequeOneShotPref.MatchString(trimmed) {
+		return strings.TrimSpace(reBedethequeOneShotPref.ReplaceAllString(trimmed, "")), true
+	}
+	if reBedethequeSeriePref.MatchString(trimmed) {
+		return strings.TrimSpace(reBedethequeSeriePref.ReplaceAllString(trimmed, "")), false
+	}
+	return trimmed, false
+}
 
 func splitBedethequeTitle(raw string) (num, title string) {
 	if idx := strings.Index(raw, "."); idx > 0 && idx <= 18 {

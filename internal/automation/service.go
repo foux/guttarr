@@ -552,10 +552,7 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 		targetExt = "cbz"
 	}
 
-	namingTpl := strings.TrimSpace(rfNamingTemplate)
-	if namingTpl == "" {
-		namingTpl = settings.FileNamingTemplate
-	}
+	namingTpl := files.SelectIssueNamingTemplate(issueType, rfNamingTemplate, settings.FileNamingTemplate, settings.OneShotNamingTemplate)
 	filename := files.FormatIssueFilename(
 		namingTpl,
 		files.SeriesNamingInfo{Title: seriesTitle, StartYear: startYear, Publisher: publisher},
@@ -565,6 +562,15 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 	dstPath := filepath.Join(seriesPath, filename)
 	if err := files.EnsurePathConfined(seriesPath, dstPath, false); err != nil {
 		return "", fmt.Errorf("rendered destination path escapes series directory: %w", err)
+	}
+	relFilename := filepath.ToSlash(filename)
+	var existingOwnerID string
+	if ownerErr := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(issue_id, '') FROM book_files
+		WHERE series_id = ? AND relative_path = ?`,
+		seriesID, relFilename,
+	).Scan(&existingOwnerID); ownerErr == nil && existingOwnerID != "" && existingOwnerID != issueID {
+		return "", fmt.Errorf("destination file %s already belongs to another issue", relFilename)
 	}
 
 	var isHardlink bool
@@ -603,7 +609,6 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 	if metaHash != "" {
 		syncedAt = now
 	}
-	relFilename := filepath.ToSlash(filename)
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO book_files (id, series_id, issue_id, relative_path, format, size_bytes, page_count, is_hardlinked, metadata_hash, comicinfo_synced_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -722,7 +727,7 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 		return "", err
 	}
 	// Load series candidates, languages, and grab history upfront (all rows closed before network I/O!).
-	seriesCandidates, seriesByID, _, grabbedGUIDs, grabbedTitles, err := s.loadRSSMatchingContext(ctx)
+	seriesCandidates, seriesByID, issuesBySeries, grabbedGUIDs, grabbedTitles, err := s.loadRSSMatchingContext(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -777,8 +782,18 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 				continue
 			}
 			// Exact issue number and issue type match (volume vs special vs omnibus).
-			if normalizeIssueKey(rel.Parsed.IssueNumber) != wantNum || !issueTypeMatchesRelease(w.issueType, rel.Parsed.IssueType) {
-				continue
+			// For numberless releases, reuse RSS single-issue matching (album title match or
+			// unambiguous sole-one-shot fallback guarded against conflicting standalone numbers).
+			parsedNum := normalizeIssueKey(rel.Parsed.IssueNumber)
+			if parsedNum != "" {
+				if parsedNum != wantNum || !issueTypeMatchesRelease(w.issueType, rel.Parsed.IssueType) {
+					continue
+				}
+			} else {
+				matched := matchRSSSingleIssue(*rel, sm.allTitles(), issuesBySeries[w.seriesID])
+				if matched == nil || matched.id != w.issueID {
+					continue
+				}
 			}
 			// Duplicate prevention against download_history.
 			if g := strings.TrimSpace(rel.GUID); g != "" && grabbedGUIDs[g] {

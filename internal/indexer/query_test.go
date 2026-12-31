@@ -348,3 +348,13 @@ func TestSearchSmartDoesNotBoostUnrelatedSeriesRelease(t *testing.T) {
 	assert.False(t, res.Releases[1].MatchesTarget, "stemmed false positive must not be flagged as MatchesTarget")
 	assert.Equal(t, "", res.Releases[1].MatchKind)
 }
+
+func TestHasStandaloneIssueNumber(t *testing.T) {
+	assert.False(t, indexer.HasStandaloneIssueNumber("Carbone & Silicium (2020) FR CBZ", "Carbone & Silicium"))
+	assert.False(t, indexer.HasStandaloneIssueNumber("District 14 (2011) FR CBZ", "District", "District 14"),
+		"longer title containing digits must be stripped before shorter prefix")
+	assert.True(t, indexer.HasStandaloneIssueNumber("Sol 02 (2020) FR CBZ", "Sol"))
+	assert.True(t, indexer.HasStandaloneIssueNumber("Sol 0002 (2020) FR CBZ", "Sol"),
+		"zero-padded 4-digit issue number must be distinguished from a publication year")
+	assert.False(t, indexer.HasStandaloneIssueNumber("Sol (1999) FR CBZ", "Sol"))
+}

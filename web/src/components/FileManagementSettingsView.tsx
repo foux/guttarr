@@ -12,10 +12,17 @@ function previewFolder(tpl: string) {
     .replaceAll('{Publisher}', 'Dargaud');
 }
 
-function previewFile(tpl: string, series: string, num: number, title: string, year: number) {
+function previewFile(
+  tpl: string,
+  series: string,
+  num: number,
+  title: string,
+  year: number,
+  publisher = 'Dargaud',
+) {
   return tpl
     .replaceAll('{Series Title}', series)
-    .replaceAll('{Publisher}', 'Dargaud')
+    .replaceAll('{Publisher}', publisher)
     .replaceAll('{Issue:000}', String(num).padStart(3, '0'))
     .replaceAll('{Issue:00}', String(num).padStart(2, '0'))
     .replaceAll('{Issue}', String(num))
@@ -24,6 +31,8 @@ function previewFile(tpl: string, series: string, num: number, title: string, ye
     .replaceAll('{Ext}', 'cbz');
 }
 
+const DEFAULT_ONESHOT_TEMPLATE = '{Series Title} ({Year}).{Ext}';
+
 export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsViewProps) {
   const [cfg, setCfg] = useState<FileManagementSettings | null>(null);
   const [saving, setSaving] = useState(false);
@@ -31,14 +40,18 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
   const [error, setError] = useState<string | null>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const oneShotInputRef = useRef<HTMLInputElement>(null);
 
   function insertToken(
-    field: 'series_folder_template' | 'file_naming_template',
+    field: 'series_folder_template' | 'file_naming_template' | 'oneshot_naming_template',
     ref: React.RefObject<HTMLInputElement | null>,
     token: string,
   ) {
     if (!cfg) return;
-    const current = cfg[field];
+    const current =
+      field === 'oneshot_naming_template'
+        ? (cfg.oneshot_naming_template ?? DEFAULT_ONESHOT_TEMPLATE)
+        : cfg[field];
     const el = ref.current;
     const start = el?.selectionStart ?? current.length;
     const end = el?.selectionEnd ?? current.length;
@@ -76,6 +89,7 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
       const updated = await api.updateFileSettings({
         series_folder_template: cfg.series_folder_template,
         file_naming_template: cfg.file_naming_template,
+        oneshot_naming_template: cfg.oneshot_naming_template ?? DEFAULT_ONESHOT_TEMPLATE,
         use_hardlinks: cfg.use_hardlinks,
         auto_convert_mode: cfg.auto_convert_mode,
         embed_comicinfo: cfg.embed_comicinfo,
@@ -189,6 +203,56 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
           </div>
           <div className="text-zinc-400">
             Comic: {previewFile(cfg.file_naming_template, 'Saga', 1, 'Chapter One', 2012)}
+          </div>
+        </div>
+      </div>
+
+      {/* Category 3: Standalone One-Shot File Naming */}
+      <div className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
+        <div>
+          <h2 className="text-sm font-semibold text-white">One-Shot File Naming</h2>
+          <p className="text-xs text-zinc-400">
+            Dedicated filename template for standalone one-shot albums (avoids artificial T01
+            prefixes; ComicInfo.xml emits Format=One-Shot without a volume Number).
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 text-xs">
+          {['{Series Title}', '{Year}', '{Publisher}', '{Issue Title}', '{Ext}'].map((tok) => (
+            <button
+              key={tok}
+              type="button"
+              disabled={!isAdmin}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => insertToken('oneshot_naming_template', oneShotInputRef, tok)}
+              className="cursor-pointer rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 font-mono text-zinc-200 hover:bg-zinc-700"
+            >
+              {tok}
+            </button>
+          ))}
+        </div>
+
+        <input
+          ref={oneShotInputRef}
+          aria-label="One-Shot file naming template"
+          type="text"
+          disabled={!isAdmin}
+          value={cfg.oneshot_naming_template ?? DEFAULT_ONESHOT_TEMPLATE}
+          onChange={(e) => setCfg({ ...cfg, oneshot_naming_template: e.target.value })}
+          className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-white"
+        />
+
+        <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 font-mono text-xs">
+          <div className="text-emerald-400">
+            One-Shot:{' '}
+            {previewFile(
+              cfg.oneshot_naming_template ?? DEFAULT_ONESHOT_TEMPLATE,
+              'Carbone & Silicium',
+              1,
+              'Carbone & Silicium',
+              2020,
+              'Ankama Éditions',
+            )}
           </div>
         </div>
       </div>

@@ -15,13 +15,14 @@ type FileSettingsOutput struct {
 
 type UpdateFileSettingsInput struct {
 	Body struct {
-		SeriesFolderTemplate string `json:"series_folder_template"`
-		FileNamingTemplate   string `json:"file_naming_template"`
-		UseHardlinks         bool   `json:"use_hardlinks"`
-		AutoConvertMode      string `json:"auto_convert_mode" enum:"none,cbr_to_cbz,cbr_pdf_to_cbz"`
-		EmbedComicInfo       bool   `json:"embed_comicinfo"`
-		AutoSyncComicInfo    bool   `json:"auto_sync_comicinfo"`
-		EmbedComicInfoPages  bool   `json:"embed_comicinfo_pages,omitempty"`
+		SeriesFolderTemplate  string `json:"series_folder_template"`
+		FileNamingTemplate    string `json:"file_naming_template"`
+		OneShotNamingTemplate string `json:"oneshot_naming_template,omitempty"`
+		UseHardlinks          bool   `json:"use_hardlinks"`
+		AutoConvertMode       string `json:"auto_convert_mode" enum:"none,cbr_to_cbz,cbr_pdf_to_cbz"`
+		EmbedComicInfo        bool   `json:"embed_comicinfo"`
+		AutoSyncComicInfo     bool   `json:"auto_sync_comicinfo"`
+		EmbedComicInfoPages   bool   `json:"embed_comicinfo_pages,omitempty"`
 	}
 }
 
@@ -68,13 +69,14 @@ func (s *Server) registerFileRoutes() {
 			return nil, err
 		}
 		cfg, err := s.files.UpdateSettings(ctx, files.FileManagementSettings{
-			SeriesFolderTemplate: in.Body.SeriesFolderTemplate,
-			FileNamingTemplate:   in.Body.FileNamingTemplate,
-			UseHardlinks:         in.Body.UseHardlinks,
-			AutoConvertMode:      in.Body.AutoConvertMode,
-			EmbedComicInfo:       in.Body.EmbedComicInfo,
-			AutoSyncComicInfo:    in.Body.AutoSyncComicInfo,
-			EmbedComicInfoPages:  in.Body.EmbedComicInfoPages,
+			SeriesFolderTemplate:  in.Body.SeriesFolderTemplate,
+			FileNamingTemplate:    in.Body.FileNamingTemplate,
+			OneShotNamingTemplate: in.Body.OneShotNamingTemplate,
+			UseHardlinks:          in.Body.UseHardlinks,
+			AutoConvertMode:       in.Body.AutoConvertMode,
+			EmbedComicInfo:        in.Body.EmbedComicInfo,
+			AutoSyncComicInfo:     in.Body.AutoSyncComicInfo,
+			EmbedComicInfoPages:   in.Body.EmbedComicInfoPages,
 		})
 		if errors.Is(err, files.ErrValidation) {
 			return nil, huma.Error400BadRequest(err.Error())
