@@ -122,6 +122,8 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
         base_url: getcomics.base_url,
         download_dir: getcomics.download_dir,
         remove_completed: getcomics.remove_completed,
+        pixeldrain_enabled: getcomics.pixeldrain_enabled,
+        speed_limit_kbps: getcomics.speed_limit_kbps,
         max_concurrent: getcomics.max_concurrent,
       });
       setGetcomics(updated);
@@ -142,6 +144,8 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
         base_url: getcomics.base_url,
         download_dir: getcomics.download_dir,
         remove_completed: getcomics.remove_completed,
+        pixeldrain_enabled: getcomics.pixeldrain_enabled,
+        speed_limit_kbps: getcomics.speed_limit_kbps,
         max_concurrent: getcomics.max_concurrent,
       });
       setGetcomics(updated);
@@ -324,8 +328,8 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
               </div>
               <p className="mt-1 text-xs text-zinc-400">
                 Optional US comics direct download source (off by default). Guttarr resolves the
-                main GetComics link, downloads the archive itself, and runs the normal import
-                pipeline.
+                main GetComics link (with optional Pixeldrain fallback), downloads the archive
+                itself, and runs the normal import pipeline.
               </p>
             </div>
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
@@ -341,7 +345,7 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
             </label>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-zinc-400">Base URL</label>
               <input
@@ -397,30 +401,106 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
                 <option value={4}>4 simultaneous</option>
               </select>
             </div>
+            <div>
+              <label className="mb-1 block text-zinc-400">Speed Limit (KB/s)</label>
+              <input
+                type="number"
+                min={0}
+                step={1}
+                aria-label="Direct Download Speed Limit (KB/s)"
+                disabled={!isAdmin}
+                value={getcomics.speed_limit_kbps}
+                onChange={(e) => {
+                  const parsed = Number.parseInt(e.target.value || '0', 10);
+                  setGetcomics({
+                    ...getcomics,
+                    speed_limit_kbps: Number.isNaN(parsed) || parsed < 0 ? 0 : parsed,
+                  });
+                }}
+                placeholder="0 (unlimited)"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
+              />
+              <p className="mt-1 text-[11px] text-zinc-500">
+                {getcomics.speed_limit_kbps <= 0
+                  ? '0 = Unlimited'
+                  : getcomics.speed_limit_kbps >= 1024
+                    ? `Capped at ${(getcomics.speed_limit_kbps / 1024).toFixed(1)} MB/s (${getcomics.speed_limit_kbps} KB/s) per active download`
+                    : `Capped at ${getcomics.speed_limit_kbps} KB/s per active download`}
+              </p>
+              {isAdmin && (
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {[
+                    { label: 'Unlimited', value: 0 },
+                    { label: '1 MB/s', value: 1024 },
+                    { label: '5 MB/s', value: 5120 },
+                    { label: '10 MB/s', value: 10240 },
+                  ].map((preset) => (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      onClick={() =>
+                        setGetcomics({ ...getcomics, speed_limit_kbps: preset.value })
+                      }
+                      className={`cursor-pointer rounded-md border px-2 py-0.5 text-[10.5px] transition-colors ${
+                        getcomics.speed_limit_kbps === preset.value
+                          ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-amber-500/50 hover:text-amber-300'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
-          <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5 text-xs">
-            <label className="flex cursor-pointer items-start gap-2.5">
-              <input
-                type="checkbox"
-                aria-label="Remove completed direct downloads after import"
-                disabled={!isAdmin}
-                checked={getcomics.remove_completed}
-                onChange={(e) =>
-                  setGetcomics({ ...getcomics, remove_completed: e.target.checked })
-                }
-                className="mt-0.5 accent-amber-500"
-              />
-              <span>
-                <span className="font-medium text-zinc-100">
-                  Remove completed downloads after import
+          <div className="space-y-2.5 text-xs">
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5">
+              <label className="flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  aria-label="Use Pixeldrain fallback"
+                  disabled={!isAdmin}
+                  checked={getcomics.pixeldrain_enabled}
+                  onChange={(e) =>
+                    setGetcomics({ ...getcomics, pixeldrain_enabled: e.target.checked })
+                  }
+                  className="mt-0.5 accent-amber-500"
+                />
+                <span>
+                  <span className="font-medium text-zinc-100">Use Pixeldrain fallback</span>
+                  <span className="mt-0.5 block text-[11px] text-zinc-400">
+                    When the primary GetComics link is missing or fails, fall back to the
+                    Pixeldrain mirror via Pixeldrain&apos;s official public API.
+                  </span>
                 </span>
-                <span className="mt-0.5 block text-[11px] text-zinc-400">
-                  Matches Usenet behavior: deletes the temporary direct-download folder from disk
-                  and clears the queue entry once every matched file has been imported.
+              </label>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5">
+              <label className="flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  aria-label="Remove completed direct downloads after import"
+                  disabled={!isAdmin}
+                  checked={getcomics.remove_completed}
+                  onChange={(e) =>
+                    setGetcomics({ ...getcomics, remove_completed: e.target.checked })
+                  }
+                  className="mt-0.5 accent-amber-500"
+                />
+                <span>
+                  <span className="font-medium text-zinc-100">
+                    Remove completed downloads after import
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-zinc-400">
+                    Matches Usenet behavior: deletes the temporary direct-download folder from disk
+                    and clears the queue entry once every matched file has been imported.
+                  </span>
                 </span>
-              </span>
-            </label>
+              </label>
+            </div>
           </div>
 
           {gcMsg && <p className="text-xs font-medium text-emerald-400">{gcMsg}</p>}

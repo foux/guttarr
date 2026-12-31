@@ -40,18 +40,27 @@ var (
 
 // GetComicsConfig holds settings for the optional GetComics direct download source.
 type GetComicsConfig struct {
-	Enabled         bool      `json:"enabled"`
-	BaseURL         string    `json:"base_url"`
-	DownloadDir     string    `json:"download_dir"`
-	RemoveCompleted bool      `json:"remove_completed"`
-	MaxConcurrent   int       `json:"max_concurrent"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	Enabled           bool      `json:"enabled"`
+	BaseURL           string    `json:"base_url"`
+	DownloadDir       string    `json:"download_dir"`
+	RemoveCompleted   bool      `json:"remove_completed"`
+	PixeldrainEnabled bool      `json:"pixeldrain_enabled"`
+	SpeedLimitKBps    int       `json:"speed_limit_kbps"`
+	MaxConcurrent     int       `json:"max_concurrent"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+// GetComicsDownloadCandidate represents one resolved download link on a GetComics post page.
+type GetComicsDownloadCandidate struct {
+	URL  string
+	Host string // "getcomics" | "pixeldrain"
 }
 
 var (
 	reGetComicsPostID   = regexp.MustCompile(`^post-(\d+)$`)
 	reGetComicsGUIDID   = regexp.MustCompile(`[?&]p=(\d+)(?:&|$)`)
 	reGetComicsSize     = regexp.MustCompile(`(?i)\bsize\s*:\s*(\d+(?:\.\d+)?)\s*(kb|mb|gb|tb|b)\b`)
+	rePixeldrainID      = regexp.MustCompile(`^[A-Za-z0-9_-]{4,64}$`)
 	getComicsLookupIP   = func(ctx context.Context, host string) ([]net.IPAddr, error) { return net.DefaultResolver.LookupIPAddr(ctx, host) }
 	getComicsBaseDialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, addr)
@@ -187,17 +196,19 @@ func (s *Service) getComicsHTTPClient() *http.Client {
 // GetGetComicsConfig returns the persisted GetComics configuration.
 func (s *Service) GetGetComicsConfig(ctx context.Context) (*GetComicsConfig, error) {
 	var cfg GetComicsConfig
-	var enabled, rem int
+	var enabled, rem, pd int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT enabled, base_url, download_dir, remove_completed, max_concurrent, updated_at
+		SELECT enabled, base_url, download_dir, remove_completed, pixeldrain_enabled, speed_limit_kbps, max_concurrent, updated_at
 		FROM getcomics_config WHERE id = 1`,
-	).Scan(&enabled, &cfg.BaseURL, &cfg.DownloadDir, &rem, &cfg.MaxConcurrent, &cfg.UpdatedAt)
+	).Scan(&enabled, &cfg.BaseURL, &cfg.DownloadDir, &rem, &pd, &cfg.SpeedLimitKBps, &cfg.MaxConcurrent, &cfg.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &GetComicsConfig{
-			Enabled:         false,
-			BaseURL:         DefaultGetComicsBaseURL,
-			RemoveCompleted: true,
-			MaxConcurrent:   1,
+			Enabled:           false,
+			BaseURL:           DefaultGetComicsBaseURL,
+			RemoveCompleted:   true,
+			PixeldrainEnabled: true,
+			SpeedLimitKBps:    0,
+			MaxConcurrent:     1,
 		}, nil
 	}
 	if err != nil {
@@ -205,6 +216,10 @@ func (s *Service) GetGetComicsConfig(ctx context.Context) (*GetComicsConfig, err
 	}
 	cfg.Enabled = enabled == 1
 	cfg.RemoveCompleted = rem == 1
+	cfg.PixeldrainEnabled = pd == 1
+	if cfg.SpeedLimitKBps < 0 {
+		cfg.SpeedLimitKBps = 0
+	}
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		cfg.BaseURL = DefaultGetComicsBaseURL
 	}
@@ -241,6 +256,10 @@ func (s *Service) UpdateGetComicsConfig(ctx context.Context, cfg GetComicsConfig
 		dlDir = filepath.Clean(dlDir)
 	}
 
+	if cfg.SpeedLimitKBps < 0 {
+		return nil, errors.New("speed_limit_kbps must be 0 or greater")
+	}
+
 	maxConc := cfg.MaxConcurrent
 	if maxConc < 1 {
 		maxConc = 1
@@ -257,19 +276,25 @@ func (s *Service) UpdateGetComicsConfig(ctx context.Context, cfg GetComicsConfig
 	if cfg.RemoveCompleted {
 		remInt = 1
 	}
+	pdInt := 0
+	if cfg.PixeldrainEnabled {
+		pdInt = 1
+	}
 
 	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO getcomics_config (id, enabled, base_url, download_dir, remove_completed, max_concurrent, updated_at)
-		VALUES (1, ?, ?, ?, ?, ?, ?)
+		INSERT INTO getcomics_config (id, enabled, base_url, download_dir, remove_completed, pixeldrain_enabled, speed_limit_kbps, max_concurrent, updated_at)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			enabled = excluded.enabled,
 			base_url = excluded.base_url,
 			download_dir = excluded.download_dir,
 			remove_completed = excluded.remove_completed,
+			pixeldrain_enabled = excluded.pixeldrain_enabled,
+			speed_limit_kbps = excluded.speed_limit_kbps,
 			max_concurrent = excluded.max_concurrent,
 			updated_at = excluded.updated_at`,
-		enInt, baseURL, dlDir, remInt, maxConc, now,
+		enInt, baseURL, dlDir, remInt, pdInt, cfg.SpeedLimitKBps, maxConc, now,
 	)
 	if err != nil {
 		return nil, err
@@ -661,17 +686,29 @@ var thirdPartyHostDomains = []string{
 // GetComics direct download link (DOWNLOAD NOW / MAIN SERVER / DIRECT DOWNLOAD), ignoring
 // third-party file hosts such as Mega, Pixeldrain, TeraBox, or MediaFire.
 func ResolveGetComicsDownloadURL(rawHTML, baseURL string) (string, error) {
+	cands, err := ResolveGetComicsDownloadCandidates(rawHTML, baseURL, false)
+	if err != nil {
+		return "", err
+	}
+	return cands[0].URL, nil
+}
+
+// ResolveGetComicsDownloadCandidates parses a GetComics article HTML page and returns ordered
+// download candidates: primary GetComics direct link first, followed by Pixeldrain fallback
+// when allowPixeldrain is true.
+func ResolveGetComicsDownloadCandidates(rawHTML, baseURL string, allowPixeldrain bool) ([]GetComicsDownloadCandidate, error) {
 	doc, err := html.Parse(strings.NewReader(rawHTML))
 	if err != nil {
-		return "", fmt.Errorf("parse getcomics post HTML: %w", err)
+		return nil, fmt.Errorf("parse getcomics post HTML: %w", err)
 	}
 	baseParsed, _ := url.Parse(strings.TrimSpace(baseURL))
 
 	var (
-		bestPriority = 99
-		bestURL      string
-		skippedHosts []string
-		seenSkipped  = make(map[string]bool)
+		bestPriority  = 99
+		bestURL       string
+		pixeldrainURL string
+		skippedHosts  []string
+		seenSkipped   = make(map[string]bool)
 	)
 
 	var walk func(*html.Node)
@@ -694,7 +731,13 @@ func ResolveGetComicsDownloadURL(rawHTML, baseURL string) (string, error) {
 				}
 
 				if hostLabel := detectThirdPartyHost(label, text, resolvedHref); hostLabel != "" {
-					if !seenSkipped[hostLabel] {
+					if hostLabel == "PIXELDRAIN" && allowPixeldrain {
+						if pixeldrainURL == "" {
+							if _, valErr := netutil.ValidateHTTPURL(resolvedHref); valErr == nil {
+								pixeldrainURL = resolvedHref
+							}
+						}
+					} else if !seenSkipped[hostLabel] {
 						seenSkipped[hostLabel] = true
 						skippedHosts = append(skippedHosts, hostLabel)
 					}
@@ -712,13 +755,72 @@ func ResolveGetComicsDownloadURL(rawHTML, baseURL string) (string, error) {
 	}
 	walk(doc)
 
+	candidates := make([]GetComicsDownloadCandidate, 0, 2)
 	if bestURL != "" {
-		return bestURL, nil
+		candidates = append(candidates, GetComicsDownloadCandidate{URL: bestURL, Host: "getcomics"})
+	}
+	if allowPixeldrain && pixeldrainURL != "" {
+		candidates = append(candidates, GetComicsDownloadCandidate{URL: pixeldrainURL, Host: "pixeldrain"})
+	}
+	if len(candidates) > 0 {
+		return candidates, nil
 	}
 	if len(skippedHosts) > 0 {
-		return "", fmt.Errorf("%w (only unsupported third-party hosts found: %s)", ErrNoDirectLink, strings.Join(skippedHosts, ", "))
+		return nil, fmt.Errorf("%w (only unsupported third-party hosts found: %s)", ErrNoDirectLink, strings.Join(skippedHosts, ", "))
 	}
-	return "", ErrNoDirectLink
+	return nil, ErrNoDirectLink
+}
+
+// NormalizePixeldrainURL converts an official Pixeldrain file or list URL
+// (pixeldrain.com/u/<id>, /d/<id>, /api/file/<id>, /l/<id>, /api/list/<id>/zip)
+// into its official direct public API download URL.
+func NormalizePixeldrainURL(rawURL string) (string, bool) {
+	return NormalizePixeldrainURLWithHostPolicy(rawURL, false)
+}
+
+// NormalizePixeldrainURLWithHostPolicy converts a Pixeldrain file/list URL to its API download URL.
+// When allowAnyHost is false (production default), only pixeldrain.com / www.pixeldrain.com is accepted
+// and the result always uses https://pixeldrain.com. allowAnyHost is intended strictly for unit tests.
+func NormalizePixeldrainURLWithHostPolicy(rawURL string, allowAnyHost bool) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	isOfficial := host == "pixeldrain.com" || host == "www.pixeldrain.com"
+	if !isOfficial && !allowAnyHost {
+		return "", false
+	}
+	if host == "" {
+		return "", false
+	}
+
+	targetOrigin := "https://pixeldrain.com"
+	if !isOfficial && allowAnyHost {
+		targetOrigin = scheme + "://" + u.Host
+	}
+
+	cleanPath := strings.Trim(u.Path, "/")
+	if cleanPath == "" || strings.Contains(u.Path, "..") {
+		return "", false
+	}
+	segs := strings.Split(cleanPath, "/")
+	switch {
+	case len(segs) == 2 && (segs[0] == "u" || segs[0] == "d") && rePixeldrainID.MatchString(segs[1]):
+		return targetOrigin + "/api/file/" + segs[1] + "?download", true
+	case len(segs) == 3 && segs[0] == "api" && segs[1] == "file" && rePixeldrainID.MatchString(segs[2]):
+		return targetOrigin + "/api/file/" + segs[2] + "?download", true
+	case len(segs) == 2 && segs[0] == "l" && rePixeldrainID.MatchString(segs[1]):
+		return targetOrigin + "/api/list/" + segs[1] + "/zip", true
+	case len(segs) == 4 && segs[0] == "api" && segs[1] == "list" && segs[3] == "zip" && rePixeldrainID.MatchString(segs[2]):
+		return targetOrigin + "/api/list/" + segs[2] + "/zip", true
+	default:
+		return "", false
+	}
 }
 
 func detectThirdPartyHost(label, text, resolvedHref string) string {

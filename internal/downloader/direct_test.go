@@ -376,3 +376,186 @@ func TestDirectDownloadBlocksPrivateRedirectByDefault(t *testing.T) {
 	errItem := waitForDirectStatus(t, svc, "error", 5*time.Second)
 	assert.Contains(t, errItem.ErrorMessage, "private or local")
 }
+
+func TestDirectDownloadPixeldrainFallbackAndToggle(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "ddl_pixeldrain.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	cbzBytes := makeTestCBZBytes(t)
+	var pdHits atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pd-only/":
+			w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+			_, _ = w.Write([]byte(`<html><body>
+				<a class="aio-blue" href="` + srv.URL + `/dls/pd-wrap" title="PIXELDRAIN">PIXELDRAIN</a>
+				<a class="aio-blue" href="https://mega.nz/file/abc" title="MEGA">MEGA</a>
+			</body></html>`))
+		case "/main-broken/":
+			w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+			_, _ = w.Write([]byte(`<html><body>
+				<a class="aio-red" href="` + srv.URL + `/dls/main-dead" title="DOWNLOAD NOW">DOWNLOAD NOW</a>
+				<a class="aio-blue" href="` + srv.URL + `/dls/pd-wrap" title="PIXELDRAIN">PIXELDRAIN</a>
+			</body></html>`))
+		case "/dls/main-dead":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("not found"))
+		case "/dls/pd-wrap":
+			http.Redirect(w, r, srv.URL+"/u/pfFGK7pH", http.StatusFound)
+		case "/pd-rate-limit/":
+			w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+			_, _ = w.Write([]byte(`<html><body>
+				<a class="aio-blue" href="` + srv.URL + `/u/rateLim1" title="PIXELDRAIN">PIXELDRAIN</a>
+			</body></html>`))
+		case "/api/file/rateLim1":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"success":false,"value":"file_rate_limited","message":"Bandwidth limit exceeded"}`))
+		case "/api/file/pfFGK7pH":
+			pdHits.Add(1)
+			w.Header().Set("Content-Type", "application/vnd.comicbook+zip")
+			w.Header().Set("Content-Disposition", `attachment; filename="Ripcord (2026).cbz"`)
+			_, _ = w.Write(cbzBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. With pixeldrain_enabled = 0, Pixeldrain-only post fails cleanly.
+	_, err = db.ExecContext(ctx, `
+		UPDATE getcomics_config SET enabled = 1, base_url = ?, pixeldrain_enabled = 0, max_concurrent = 1 WHERE id = 1`, srv.URL)
+	require.NoError(t, err)
+
+	svc := downloader.NewService(db, srv.Client())
+	svc.SetDataDir(tmp)
+	svc.SetAllowPrivateDirectDownloadsForTest(true)
+	svc.StartDirectManager(ctx)
+
+	_, err = svc.GrabRelease(ctx, downloader.GrabInput{
+		Title:       "Ripcord (TPB) (2026)",
+		Indexer:     "GetComics",
+		Protocol:    "ddl",
+		DownloadURL: srv.URL + "/pd-only/",
+	})
+	require.NoError(t, err)
+
+	errItem := waitForDirectStatus(t, svc, "error", 5*time.Second)
+	assert.Contains(t, errItem.ErrorMessage, "PIXELDRAIN")
+	assert.Equal(t, int32(0), pdHits.Load())
+
+	// 2. Enable Pixeldrain and Retry -> succeeds via /api/file/pfFGK7pH!
+	_, err = db.ExecContext(ctx, "UPDATE getcomics_config SET pixeldrain_enabled = 1 WHERE id = 1")
+	require.NoError(t, err)
+	require.NoError(t, svc.RetryDirectDownload(ctx, errItem.ID))
+
+	doneItem := waitForDirectStatus(t, svc, "completed", 5*time.Second)
+	assert.Equal(t, errItem.ID, doneItem.ID)
+	assert.Equal(t, int32(1), pdHits.Load())
+	_, err = os.Stat(filepath.Join(doneItem.SavePath, "Ripcord (2026).cbz"))
+	require.NoError(t, err)
+	require.NoError(t, svc.RemoveDirectDownload(ctx, doneItem.ID, true))
+
+	// 3. When primary DOWNLOAD NOW returns 404, automatically falls back to Pixeldrain!
+	_, err = svc.GrabRelease(ctx, downloader.GrabInput{
+		Title:       "Fallback Comic #1",
+		Indexer:     "GetComics",
+		Protocol:    "ddl",
+		DownloadURL: srv.URL + "/main-broken/",
+	})
+	require.NoError(t, err)
+
+	fbItem := waitForDirectStatus(t, svc, "completed", 5*time.Second)
+	assert.Equal(t, int32(2), pdHits.Load())
+	_, err = os.Stat(filepath.Join(fbItem.SavePath, "Ripcord (2026).cbz"))
+	require.NoError(t, err)
+	require.NoError(t, svc.RemoveDirectDownload(ctx, fbItem.ID, true))
+
+	// 4. Pixeldrain JSON error (e.g., 429 bandwidth limit) surfaces cleanly in error_message.
+	_, err = svc.GrabRelease(ctx, downloader.GrabInput{
+		Title:       "Rate Limited Comic #1",
+		Indexer:     "GetComics",
+		Protocol:    "ddl",
+		DownloadURL: srv.URL + "/pd-rate-limit/",
+	})
+	require.NoError(t, err)
+
+	rlItem := waitForDirectStatus(t, svc, "error", 5*time.Second)
+	assert.Contains(t, rlItem.ErrorMessage, "HTTP 429")
+	assert.Contains(t, rlItem.ErrorMessage, "Bandwidth limit exceeded")
+}
+
+func TestDirectDownloadAutoResumeOnRestartAndSpeedLimit(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "ddl_resume_speed.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	// Build a ~96 KiB uncompressed valid CBZ payload so speed throttling is measurable without slowing tests.
+	var bigBuf bytes.Buffer
+	zw := zip.NewWriter(&bigBuf)
+	w, err := zw.CreateHeader(&zip.FileHeader{Name: "page001.jpg", Method: zip.Store})
+	require.NoError(t, err)
+	_, err = w.Write(bytes.Repeat([]byte("A"), 96*1024))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	bigCBZ := bigBuf.Bytes()
+	require.GreaterOrEqual(t, len(bigCBZ), 96*1024)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/resume/":
+			_, _ = w.Write([]byte(`<a href="` + srv.URL + `/dl/big.cbz" title="DOWNLOAD NOW">DOWNLOAD NOW</a>`))
+		case "/dl/big.cbz":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(bigCBZ)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Configure a 256 KB/s speed limit (~96 KiB payload should take >= ~200ms).
+	rootDir := filepath.Join(tmp, "ddl-root")
+	jobDir := filepath.Join(rootDir, "dl-interrupted")
+	require.NoError(t, os.MkdirAll(jobDir, 0o755))
+	stalePart := filepath.Join(jobDir, "stale.cbz.part")
+	require.NoError(t, os.WriteFile(stalePart, []byte("partial"), 0o644))
+
+	_, err = db.ExecContext(ctx, `
+		UPDATE getcomics_config
+		SET enabled = 1, base_url = ?, download_dir = ?, speed_limit_kbps = 256, max_concurrent = 1
+		WHERE id = 1`, srv.URL, rootDir)
+	require.NoError(t, err)
+
+	// Simulate a row left in status='downloading' from before a container restart.
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO direct_downloads (id, title, source_name, page_url, root_dir, dest_dir, status, downloaded_bytes, total_bytes, created_at, updated_at)
+		VALUES ('dl-interrupted', 'Interrupted Comic #1', 'GetComics', ?, ?, ?, 'downloading', 12345, 98304, ?, ?)`,
+		srv.URL+"/resume/", rootDir, jobDir, now, now)
+	require.NoError(t, err)
+
+	svc := downloader.NewService(db, srv.Client())
+	svc.SetDataDir(tmp)
+	svc.SetAllowPrivateDirectDownloadsForTest(true)
+
+	start := time.Now()
+	svc.StartDirectManager(ctx)
+
+	// Must automatically requeue and complete without any manual Retry click!
+	done := waitForDirectStatus(t, svc, "completed", 5*time.Second)
+	elapsed := time.Since(start)
+	assert.Equal(t, "dl-interrupted", done.ID)
+	_, err = os.Stat(stalePart)
+	assert.True(t, os.IsNotExist(err), "stale .part file from interrupted download must be cleaned up")
+	_, err = os.Stat(filepath.Join(done.SavePath, "big.cbz"))
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, elapsed, 200*time.Millisecond, "256 KB/s speed limit must throttle a ~96 KiB download")
+}

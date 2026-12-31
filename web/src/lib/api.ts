@@ -356,6 +356,8 @@ export interface GetComicsConfig {
   base_url: string;
   download_dir: string;
   remove_completed: boolean;
+  pixeldrain_enabled: boolean;
+  speed_limit_kbps: number;
   max_concurrent: number;
   updated_at: string;
 }
@@ -833,6 +835,8 @@ export const api = {
     base_url?: string;
     download_dir?: string;
     remove_completed?: boolean;
+    pixeldrain_enabled?: boolean;
+    speed_limit_kbps?: number;
     max_concurrent?: number;
   }) =>
     request<GetComicsConfig>('/api/v1/settings/getcomics', {

@@ -25,6 +25,8 @@ describe('GetComics Direct Download UI', () => {
       base_url: 'https://getcomics.org',
       download_dir: '',
       remove_completed: true,
+      pixeldrain_enabled: true,
+      speed_limit_kbps: 0,
       max_concurrent: 1,
       updated_at: '2026-12-31T00:00:00Z',
     });
@@ -33,6 +35,8 @@ describe('GetComics Direct Download UI', () => {
       base_url: 'https://getcomics.org',
       download_dir: '/datas/medias/Downloads/direct',
       remove_completed: true,
+      pixeldrain_enabled: false,
+      speed_limit_kbps: 5120,
       max_concurrent: 2,
       updated_at: '2026-12-31T00:01:00Z',
     });
@@ -44,14 +48,18 @@ describe('GetComics Direct Download UI', () => {
     expect(
       screen.getByLabelText('Remove completed direct downloads after import'),
     ).toBeChecked();
+    const pdCheckbox = screen.getByLabelText('Use Pixeldrain fallback');
+    expect(pdCheckbox).toBeChecked();
 
     fireEvent.click(enableCheckbox);
+    fireEvent.click(pdCheckbox);
     fireEvent.change(screen.getByLabelText('GetComics Download Directory'), {
       target: { value: '/datas/medias/Downloads/direct' },
     });
     fireEvent.change(screen.getByLabelText('Max Concurrent Direct Downloads'), {
       target: { value: '2' },
     });
+    fireEvent.click(screen.getByRole('button', { name: '5 MB/s' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save GetComics' }));
 
     await waitFor(() => {
@@ -60,6 +68,8 @@ describe('GetComics Direct Download UI', () => {
         base_url: 'https://getcomics.org',
         download_dir: '/datas/medias/Downloads/direct',
         remove_completed: true,
+        pixeldrain_enabled: false,
+        speed_limit_kbps: 5120,
         max_concurrent: 2,
       });
     });
@@ -224,6 +234,8 @@ describe('GetComics Direct Download UI', () => {
         base_url: 'https://getcomics.org',
         download_dir: '',
         remove_completed: true,
+        pixeldrain_enabled: true,
+        speed_limit_kbps: 0,
         max_concurrent: 1,
         updated_at: '2026-12-31T00:00:00Z',
       });
@@ -246,6 +258,8 @@ describe('GetComics Direct Download UI', () => {
       base_url: 'https://getcomics.org',
       download_dir: '',
       remove_completed: false,
+      pixeldrain_enabled: true,
+      speed_limit_kbps: 0,
       max_concurrent: 1,
       updated_at: '2026-12-31T00:00:00Z',
     });
