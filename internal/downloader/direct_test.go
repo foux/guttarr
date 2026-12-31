@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -809,4 +810,162 @@ func TestDirectDownloadAutoRetryTransientAndExhaustion(t *testing.T) {
 	completedNow := waitForDirectStatus(t, svc, "completed", 5*time.Second)
 	assert.Equal(t, int32(2), retryNowHits.Load())
 	assert.Equal(t, retryingItem.ID, completedNow.ID)
+}
+
+func TestDirectDownloadMultiPartPostWithPerPartPixeldrainFallbackAndCollisionDedup(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "ddl_multipart.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	part1Zip := makeTestZipPackBytes(t, "Hellboy in Hell 001.cbz", "Hellboy in Hell 002.cbz")
+	part2CBZ := makeTestCBZBytes(t)
+	var part1Hits, part2MainHits, part2PDHits, mirrorHits atomic.Int32
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/other-comics/hellboy-hell-1-10/":
+			w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+			_, _ = w.Write([]byte(`<html><body><section class="post-contents">
+				<p><strong>Hellboy in Hell #1-9</strong></p>
+				<div class="aio-button-center"><a href="` + srv.URL + `/dls/p1-main" title="Download Now">Download Now</a></div>
+				<div class="aio-button-center"><a href="` + srv.URL + `/dls/p1-mirror" title="Mirror Download">Mirror Download</a></div>
+				<div class="aio-button-center"><a href="` + srv.URL + `/u/Part1PD" title="PIXELDRAIN">PIXELDRAIN</a></div>
+				<hr />
+				<p><strong>Hellboy in Hell #10</strong></p>
+				<div class="aio-button-center"><a href="` + srv.URL + `/dls/p2-main" title="Download Now">Download Now</a></div>
+				<div class="aio-button-center"><a href="` + srv.URL + `/dls/p2-mirror" title="Mirror Download">Mirror Download</a></div>
+				<div class="aio-button-center"><a href="` + srv.URL + `/u/Part2PD" title="PIXELDRAIN">PIXELDRAIN</a></div>
+				<hr />
+				<p><strong>Screenshots :</strong></p>
+			</section></body></html>`))
+		case "/dls/p1-main":
+			part1Hits.Add(1)
+			w.Header().Set("Content-Type", "application/zip")
+			w.Header().Set("Content-Disposition", `attachment; filename="Hellboy-1-9.zip"`)
+			_, _ = w.Write(part1Zip)
+		case "/dls/p1-mirror", "/dls/p2-mirror":
+			mirrorHits.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/dls/p2-main":
+			part2MainHits.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+		case "/api/file/Part2PD":
+			part2PDHits.Add(1)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", `attachment; filename="Hellboy in Hell 010.cbz"`)
+			_, _ = w.Write(part2CBZ)
+		case "/collision/":
+			w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+			_, _ = w.Write([]byte(`<html><body><section class="post-contents">
+				<a href="` + srv.URL + `/dls/col-1" title="Download Now">Download Now</a>
+				<hr />
+				<a href="` + srv.URL + `/dls/col-2" title="Download Now">Download Now</a>
+			</section></body></html>`))
+		case "/dls/col-1", "/dls/col-2":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", `attachment; filename="download.cbz"`)
+			_, _ = w.Write(part2CBZ)
+		case "/longcollision/":
+			w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+			_, _ = w.Write([]byte(`<html><body><section class="post-contents">
+				<a href="` + srv.URL + `/dls/long-1" title="Download Now">Download Now</a>
+				<hr />
+				<a href="` + srv.URL + `/dls/long-2" title="Download Now">Download Now</a>
+			</section></body></html>`))
+		case "/dls/long-1", "/dls/long-2":
+			longZip := makeTestZipPackBytes(t, strings.Repeat("x", 251)+".cbz")
+			w.Header().Set("Content-Type", "application/zip")
+			w.Header().Set("Content-Disposition", `attachment; filename="longpack.zip"`)
+			_, _ = w.Write(longZip)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	_, err = db.ExecContext(ctx, `
+		UPDATE getcomics_config
+		SET enabled = 1, base_url = ?, pixeldrain_enabled = 1, remove_completed = 1, max_concurrent = 1, max_retries = 0
+		WHERE id = 1`, srv.URL)
+	require.NoError(t, err)
+
+	svc := downloader.NewService(db, srv.Client())
+	svc.SetDataDir(tmp)
+	svc.SetAllowPrivateDirectDownloadsForTest(true)
+	svc.StartDirectManager(ctx)
+
+	// 1. Multi-part post: Part 1 from Main Server (ZIP pack) + Part 2 failing Main Server -> Pixeldrain fallback
+	//    without wiping or re-downloading Part 1.
+	_, err = svc.GrabRelease(ctx, downloader.GrabInput{
+		GUID:        "getcomics:hih-multi",
+		Title:       "Hellboy in Hell #1-10 (2012-2016)",
+		Indexer:     "GetComics",
+		Protocol:    "ddl",
+		DownloadURL: srv.URL + "/other-comics/hellboy-hell-1-10/",
+	})
+	require.NoError(t, err)
+
+	item := waitForDirectStatus(t, svc, "completed", 5*time.Second)
+	assert.Equal(t, float64(100), item.ProgressPct)
+	assert.Equal(t, int64(len(part1Zip)+len(part2CBZ)), item.SizeBytes)
+	assert.Equal(t, int32(1), part1Hits.Load(), "Part 1 must be downloaded exactly once")
+	assert.Equal(t, int32(1), part2MainHits.Load(), "Part 2 primary must be tried once")
+	assert.Equal(t, int32(1), part2PDHits.Load(), "Part 2 must fall back to its own Pixeldrain link")
+	assert.Equal(t, int32(0), mirrorHits.Load(), "Mirror Download buttons must never be downloaded as parts")
+
+	entries, err := os.ReadDir(item.SavePath)
+	require.NoError(t, err)
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	assert.ElementsMatch(t, []string{
+		"Hellboy in Hell 001.cbz",
+		"Hellboy in Hell 002.cbz",
+		"Hellboy in Hell 010.cbz",
+	}, names, "save_path must contain all extracted files from both parts with no .part-* leftovers")
+
+	require.NoError(t, svc.RemoveDirectDownload(ctx, item.ID, true))
+
+	// 2. Identical generic filenames across two parts must be deduplicated instead of overwriting.
+	_, err = svc.GrabRelease(ctx, downloader.GrabInput{
+		GUID:        "getcomics:col-multi",
+		Title:       "Generic Pack #1-2",
+		Indexer:     "GetComics",
+		Protocol:    "ddl",
+		DownloadURL: srv.URL + "/collision/",
+	})
+	require.NoError(t, err)
+
+	colItem := waitForDirectStatus(t, svc, "completed", 5*time.Second)
+	colEntries, err := os.ReadDir(colItem.SavePath)
+	require.NoError(t, err)
+	colNames := make([]string, 0, len(colEntries))
+	for _, e := range colEntries {
+		colNames = append(colNames, e.Name())
+	}
+	assert.ElementsMatch(t, []string{"download.cbz", "download_2.cbz"}, colNames)
+	require.NoError(t, svc.RemoveDirectDownload(ctx, colItem.ID, true))
+
+	// 3. 255-byte filename collision across two parts truncates stem cleanly for "_2" suffix instead of ENAMETOOLONG.
+	_, err = svc.GrabRelease(ctx, downloader.GrabInput{
+		GUID:        "getcomics:longcol-multi",
+		Title:       "Long Filename Pack #1-2",
+		Indexer:     "GetComics",
+		Protocol:    "ddl",
+		DownloadURL: srv.URL + "/longcollision/",
+	})
+	require.NoError(t, err)
+
+	longItem := waitForDirectStatus(t, svc, "completed", 5*time.Second)
+	longEntries, err := os.ReadDir(longItem.SavePath)
+	require.NoError(t, err)
+	require.Len(t, longEntries, 2)
+	for _, e := range longEntries {
+		assert.LessOrEqual(t, len(e.Name()), 255)
+		assert.True(t, strings.HasSuffix(e.Name(), ".cbz"))
+	}
 }
