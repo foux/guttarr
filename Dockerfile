@@ -31,6 +31,7 @@ RUN : "${ALPINE_CACHE_DATE}" \
 WORKDIR /app
 COPY --from=go-builder /out/guttarr /usr/local/bin/guttarr
 COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY --chmod=0644 LICENSE /usr/share/licenses/guttarr/LICENSE
 ENV GUTTARR_ADDR=:8787 \
     GUTTARR_DATA_DIR=/config
 VOLUME ["/config"]
