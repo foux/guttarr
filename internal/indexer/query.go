@@ -241,7 +241,33 @@ func BuildSearchQueries(seriesTitle, issueNumber, issueTitle string, aliases ...
 var (
 	reDateYear          = regexp.MustCompile(`^(19\d{2}|20\d{2})\b`)
 	leadingArticlesFold = []string{"les ", "des ", "the ", "une ", "le ", "la ", "un ", "an ", "l ", "a "}
+	// Trailing installment suffixes on already-folded Comic Vine / miniseries issue titles
+	// (e.g. "come together part 1" -> "come together", "the hounds of pluto 1" -> "the hounds of pluto").
+	reFoldedExplicitArcSuffix = regexp.MustCompile(`\s+(?:(?:part|pt|partie|chapter|chapitre|ch|book|livre|act|acte)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|i|ii|iii|iv|v|vi|vii|viii|ix|x)(?:\s+of\s+\d+)?|\d+\s+of\s+\d+|conclusion|finale)$`)
+	reFoldedBareNumArcSuffix  = regexp.MustCompile(`\s+\d{1,2}$`)
 )
+
+// StripFoldedArcPartSuffix strips a trailing story-arc installment marker (such as "part 1",
+// "pt 2", "chapter 3", "1 of 4", "conclusion", or a bare trailing number on multi-word titles)
+// from an already-folded issue title. Returns "" when nothing was stripped or the base is too short.
+func StripFoldedArcPartSuffix(foldedIssueTitle string) string {
+	s := strings.TrimSpace(foldedIssueTitle)
+	if s == "" {
+		return ""
+	}
+	if base := strings.TrimSpace(reFoldedExplicitArcSuffix.ReplaceAllString(s, "")); base != s {
+		if len([]rune(base)) >= 4 {
+			return base
+		}
+		return ""
+	}
+	if base := strings.TrimSpace(reFoldedBareNumArcSuffix.ReplaceAllString(s, "")); base != s {
+		if len(strings.Fields(base)) >= 2 && len([]rune(base)) >= 4 {
+			return base
+		}
+	}
+	return ""
+}
 
 // ExtractYearFromDate parses a leading 4-digit publication year (1900-2099) from an issue release_date.
 func ExtractYearFromDate(dateStr string) int {
@@ -469,6 +495,9 @@ func MatchesSeriesPrefixStrict(releaseTitle string, seriesTitles []string, publi
 				continue
 			}
 			if rem == it || containsWholeFoldedPhrase(rem, it) {
+				return true
+			}
+			if arcBase := StripFoldedArcPartSuffix(it); arcBase != "" && !candSet[arcBase] && rem == arcBase {
 				return true
 			}
 		}

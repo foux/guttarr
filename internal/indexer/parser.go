@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ParsedRelease holds structured BD/Comics/Manga attributes extracted from a release title.
@@ -39,6 +41,13 @@ var (
 	reRelTrailTag        = regexp.MustCompile(`(?i)[\s._\-]*(?:\[(?:CBZ|CBR|PDF|EPUB|MULTI|FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|RAW|DIGITAL|HYBRID|WEB|SCAN)\]|\((?:CBZ|CBR|PDF|EPUB|MULTI|FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|RAW|DIGITAL|HYBRID|WEB|SCAN)\)|(?:^|[\s._\-])(?:CBZ|CBR|PDF|EPUB|MULTI|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|DIGITAL|HYBRID)|(?:^|[\s._\-])(?-i:FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU))\s*$`)
 	reRelExt       = regexp.MustCompile(`(?i)\.(?:cbz|cbr|pdf|epub)$`)
 	reRelStandaloneIssue = regexp.MustCompile(`(?:[^\p{L}\p{N}])0*(\d{1,3}(?:\.\d{1,2})?)(?:[^\p{L}\p{N}]|$)`)
+	reRelDateFull        = regexp.MustCompile(`\b(?:19|20)\d{2}[-./](?:0[1-9]|1[0-2])[-./](?:0[1-9]|[12]\d|3[01])\b`)
+	reRelDateYM          = regexp.MustCompile(`\b(?:19|20)\d{2}[-/](?:0[1-9]|1[0-2])\b`)
+	reRelDateMY          = regexp.MustCompile(`\b(?:0[1-9]|1[0-2])[-/](?:19|20)\d{2}\b`)
+	reRelLeadingZeroPad  = regexp.MustCompile(`^0\d{1,3}(?:[^\p{L}\p{N}]|$)`)
+	reRelZeroPadPreRange = regexp.MustCompile(`\d\s*[-–/]\s*$`)
+	reRelZeroPadPostRng  = regexp.MustCompile(`^\s*(?:[-–/]|(?i:à|a|to)(?:[^\p{L}\p{N}]|$))\s*\d`)
+	reRelPrevWord        = regexp.MustCompile(`([\p{L}]+)[^\p{L}\p{N}]*$`)
 	reRelCBZ   = regexp.MustCompile(`(?i)\bCBZ\b`)
 	reRelCBR   = regexp.MustCompile(`(?i)\bCBR\b`)
 	reRelPDF   = regexp.MustCompile(`(?i)\bPDF\b`)
@@ -136,10 +145,11 @@ func ParseReleaseTitle(title string) ParsedRelease {
 	// Neutral language detection (no language bias in base score; RSS Sync filters strictly per series language).
 	p.Language = detectReleaseLanguage(title)
 
-	// Year: when an explicit issue/pack/special/omnibus marker exists, prefer a year appearing
-	// at or after that marker so years embedded in the series title (e.g. "Spider-Man 2099 #1 (2015)",
-	// "Gaston (2018) - T23 (2023)") don't shadow the actual publication year.
-	earliestMarker := earliestExplicitMarkerIndex(title)
+	// Year: when an explicit issue/pack/special/omnibus or standalone zero-padded issue marker
+	// exists, prefer a year appearing at or after that marker so years embedded in the series
+	// title (e.g. "Spider-Man 2099 #1 (2015)", "Spider-Man 2099 001 (2015)", "Gaston (2018) - T23 (2023)")
+	// don't shadow the actual publication year.
+	earliestMarker := earliestIssueMarkerIndex(title)
 	if earliestMarker > 0 {
 		if m := reRelYear.FindStringSubmatch(title[earliestMarker:]); len(m) >= 2 {
 			p.Year, _ = strconv.Atoi(m[1])
@@ -225,13 +235,16 @@ func ParseReleaseTitle(title string) ParsedRelease {
 				p.IssueNumber = "INT"
 			}
 		case "volume":
-			num := strings.TrimLeft(best.num, "0")
-			if num == "" {
-				num = "0"
-			}
+			num := normalizeParsedZeroPaddedNum(best.num)
 			p.IssueNumber = num
 			p.Score += 15
 		}
+	} else if _, num, ok := findStandaloneZeroPaddedIssue(title); ok {
+		// Fallback for US comic Usenet/scene releases that omit '#' and use standalone
+		// zero-padded issue numbers (e.g. "Absolute.Batman.011.(2025)...cbz-xpost",
+		// "Zatanna.-.Come.Together.001.(1993).cbz-xpost", "Saga 067 (2026) (CBZ)").
+		p.IssueNumber = num
+		p.Score += 15
 	}
 
 	// Collected-edition tags (TPB, Trade Paperback, HC, Hardcover, Compendium) reclassify
@@ -364,6 +377,20 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 		return nil, true, false
 	}
 
+	// 1b. Standalone zero-padded US comic issue number (e.g. "District 14 001 (of 04) (2007)",
+	//     "Absolute.Batman.011.(2025)...cbz-xpost", "Zatanna.-.Come.Together.001.(1993).cbz-xpost").
+	//     Prefer the prefix before the zero-padded token so series titles containing non-zero-padded
+	//     digits ("District 14", "100 Bullets") remain intact.
+	if zpIdx, _, ok := findStandaloneZeroPaddedIssue(s); ok && zpIdx > 0 {
+		addUnique(s[:zpIdx])
+		if loc := reRelYear.FindStringIndex(s); loc != nil && loc[0] > zpIdx {
+			addUnique(s[:loc[0]])
+		}
+		if len(prefixes) > 0 {
+			return prefixes, false, true
+		}
+	}
+
 	// 2. Fallback when no explicit marker exists: earliest standalone 1-3 digit issue number
 	//    (e.g. "Chronosquad-6-...", "Saga 067 (2026)") or 4-digit year (e.g. "...Bonhomme.2026...").
 	standaloneIdx := -1
@@ -399,6 +426,143 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 		return prefixes, false, false
 	}
 	return nil, false, false
+}
+
+func earliestIssueMarkerIndex(s string) int {
+	if idx := earliestExplicitMarkerIndex(s); idx > 0 {
+		return idx
+	}
+	if idx, _, ok := findStandaloneZeroPaddedIssue(s); ok && idx > 0 {
+		return idx
+	}
+	return -1
+}
+
+func normalizeParsedZeroPaddedNum(raw string) string {
+	num := strings.TrimLeft(raw, "0")
+	if num == "" {
+		return "0"
+	}
+	if strings.HasPrefix(num, ".") {
+		return "0" + num
+	}
+	return num
+}
+
+func maskReleaseDates(s string) string {
+	mask := func(in string, re *regexp.Regexp) string {
+		return re.ReplaceAllStringFunc(in, func(m string) string {
+			return strings.Repeat(" ", len(m))
+		})
+	}
+	out := mask(s, reRelDateFull)
+	out = mask(out, reRelDateYM)
+	out = mask(out, reRelDateMY)
+	return out
+}
+
+func isNonIssueQualifierWord(w string) bool {
+	switch strings.ToLower(w) {
+	case "of", "sur", "part", "pt", "partie", "page", "pg", "pp":
+		return true
+	default:
+		return false
+	}
+}
+
+// findStandaloneZeroPaddedIssue locates the leftmost standalone zero-padded comic issue number
+// (2–4 digits starting with '0', optionally with a 1–2 digit decimal like "0007.5" or "000.5")
+// outside parentheses/brackets and outside numeric dates or ranges.
+// Leading bare zero-padded titles (e.g. "007 - The Hounds of Pluto 01.cbr") are skipped so
+// series-aware filename matching handles them without grabbing trailing part numbers.
+func findStandaloneZeroPaddedIssue(title string) (start int, num string, ok bool) {
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" || reRelLeadingZeroPad.MatchString(trimmed) {
+		return -1, "", false
+	}
+	masked := maskReleaseDates(title)
+
+	parenDepth := 0
+	bracketDepth := 0
+	hasPrefixToken := false
+
+	for i := 0; i < len(masked); {
+		r, size := utf8.DecodeRuneInString(masked[i:])
+		switch r {
+		case '(':
+			parenDepth++
+			i += size
+			continue
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
+			i += size
+			continue
+		case '[':
+			bracketDepth++
+			i += size
+			continue
+		case ']':
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+			i += size
+			continue
+		}
+
+		if parenDepth == 0 && bracketDepth == 0 && r == '0' && hasPrefixToken {
+			// Verify left boundary is a non-letter, non-digit rune.
+			prevR, _ := utf8.DecodeLastRuneInString(masked[:i])
+			if !unicode.IsLetter(prevR) && !unicode.IsDigit(prevR) {
+				// Scan 2..4 ASCII digits starting with '0'.
+				j := i
+				for j < len(masked) && masked[j] >= '0' && masked[j] <= '9' {
+					j++
+				}
+				intLen := j - i
+				if intLen >= 2 && intLen <= 4 {
+					end := j
+					// Optional 1-2 digit decimal suffix (e.g. "0007.5", "000.5") only when
+					// bounded by a non-letter/non-digit so dot-separated years like ".2015"
+					// are never consumed as decimals.
+					if j+1 < len(masked) && masked[j] == '.' && masked[j+1] >= '0' && masked[j+1] <= '9' {
+						k := j + 1
+						for k < len(masked) && masked[k] >= '0' && masked[k] <= '9' {
+							k++
+						}
+						decLen := k - (j + 1)
+						if decLen >= 1 && decLen <= 2 {
+							nextR, _ := utf8.DecodeRuneInString(masked[k:])
+							if k == len(masked) || (!unicode.IsLetter(nextR) && !unicode.IsDigit(nextR)) {
+								end = k
+							}
+						}
+					}
+					nextR, _ := utf8.DecodeRuneInString(masked[end:])
+					if end == len(masked) || (!unicode.IsLetter(nextR) && !unicode.IsDigit(nextR)) {
+						before := masked[:i]
+						after := masked[end:]
+						skip := reRelZeroPadPreRange.MatchString(before) || reRelZeroPadPostRng.MatchString(after)
+						if !skip {
+							if m := reRelPrevWord.FindStringSubmatch(before); len(m) >= 2 && isNonIssueQualifierWord(m[1]) {
+								skip = true
+							}
+						}
+						if !skip {
+							return i, normalizeParsedZeroPaddedNum(masked[i:end]), true
+						}
+					}
+				}
+			}
+		}
+
+		if unicode.IsLetter(r) || (unicode.IsDigit(r) && parenDepth == 0 && bracketDepth == 0) {
+			hasPrefixToken = true
+		}
+		i += size
+	}
+	return -1, "", false
 }
 
 func earliestExplicitMarkerIndex(s string) int {
@@ -487,7 +651,7 @@ func ExtractReleaseYears(title string, seriesTitles ...string) ReleaseYears {
 		return ReleaseYears{}
 	}
 	var ry ReleaseYears
-	if earliest := earliestExplicitMarkerIndex(cleaned); earliest > 0 {
+	if earliest := earliestIssueMarkerIndex(cleaned); earliest > 0 {
 		if m := reRelYear.FindStringSubmatch(cleaned[earliest:]); len(m) >= 2 {
 			ry.IssueYear, _ = strconv.Atoi(m[1])
 		}

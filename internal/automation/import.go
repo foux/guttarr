@@ -314,6 +314,9 @@ func remainderMatchesKnownIssueOrAuthors(rem string, sr seriesCandidateRow) bool
 			if foldedRem == it || containsWholePhrase(foldedRem, it) {
 				return true
 			}
+			if arcBase := indexer.StripFoldedArcPartSuffix(it); arcBase != "" && arcBase != foldedSeriesRaw && arcBase != foldedSeriesClean && foldedRem == arcBase {
+				return true
+			}
 		}
 	}
 	// 2. Every significant token in the remainder belongs to the series's known writers/artists
