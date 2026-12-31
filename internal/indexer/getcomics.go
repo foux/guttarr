@@ -29,6 +29,7 @@ const (
 	// GetComicsUserAgent is sent on outbound requests to GetComics.
 	GetComicsUserAgent = "Guttarr/1.0 (+https://github.com/guttarr/guttarr)"
 	maxGetComicsBytes  = 8 << 20 // 8 MiB max HTML page size
+	maxGetComicsParts  = 30      // safety cap on parts resolved from a single GetComics post
 )
 
 var (
@@ -55,6 +56,12 @@ type GetComicsConfig struct {
 type GetComicsDownloadCandidate struct {
 	URL  string
 	Host string // "getcomics" | "pixeldrain"
+}
+
+// GetComicsDownloadPart represents one logical download section on a GetComics post page
+// (e.g. an <hr />-separated block or an <li> part item) with its own ordered fallback candidates.
+type GetComicsDownloadPart struct {
+	Candidates []GetComicsDownloadCandidate
 }
 
 var (
@@ -717,57 +724,119 @@ func ResolveGetComicsDownloadURL(rawHTML, baseURL string) (string, error) {
 }
 
 // ResolveGetComicsDownloadCandidates parses a GetComics article HTML page and returns ordered
-// download candidates: primary GetComics direct link first, followed by Pixeldrain fallback
-// when allowPixeldrain is true.
+// download candidates for the first resolved download section: primary GetComics direct link first,
+// followed by Pixeldrain fallback when allowPixeldrain is true.
 func ResolveGetComicsDownloadCandidates(rawHTML, baseURL string, allowPixeldrain bool) ([]GetComicsDownloadCandidate, error) {
+	parts, err := ResolveGetComicsDownloadParts(rawHTML, baseURL, allowPixeldrain)
+	if err != nil {
+		return nil, err
+	}
+	return parts[0].Candidates, nil
+}
+
+// ResolveGetComicsDownloadParts parses a GetComics article HTML page and returns one entry per
+// distinct download section (e.g. <hr />-separated blocks, <li> part lists with descriptive text,
+// or repeated primary Download Now / Main Server buttons), keeping mirrors (Mirror Download,
+// Main Server 2, Mega, MediaFire, Pixeldrain) grouped inside their own section rather than
+// duplicating downloads.
+func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool) ([]GetComicsDownloadPart, error) {
 	doc, err := html.Parse(strings.NewReader(rawHTML))
 	if err != nil {
 		return nil, fmt.Errorf("parse getcomics post HTML: %w", err)
 	}
 	baseParsed, _ := url.Parse(strings.TrimSpace(baseURL))
+	root := findGetComicsContentRoot(doc)
 
-	var (
-		bestPriority  = 99
+	type partBuilder struct {
+		bestPriority  int
 		bestURL       string
 		pixeldrainURL string
-		skippedHosts  []string
-		seenSkipped   = make(map[string]bool)
-	)
+	}
+
+	cur := partBuilder{bestPriority: 99}
+	parts := make([]GetComicsDownloadPart, 0, 2)
+	seenPrimary := make(map[string]bool)
+	var skippedHosts []string
+	seenSkipped := make(map[string]bool)
+
+	flush := func() {
+		cands := make([]GetComicsDownloadCandidate, 0, 2)
+		if cur.bestURL != "" {
+			cands = append(cands, GetComicsDownloadCandidate{URL: cur.bestURL, Host: "getcomics"})
+		}
+		if allowPixeldrain && cur.pixeldrainURL != "" {
+			cands = append(cands, GetComicsDownloadCandidate{URL: cur.pixeldrainURL, Host: "pixeldrain"})
+		}
+		cur = partBuilder{bestPriority: 99}
+		if len(cands) == 0 {
+			return
+		}
+		if seenPrimary[cands[0].URL] {
+			return
+		}
+		if len(parts) >= maxGetComicsParts {
+			return
+		}
+		seenPrimary[cands[0].URL] = true
+		parts = append(parts, GetComicsDownloadPart{Candidates: cands})
+	}
 
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
-		if n.Type == html.ElementNode && n.Data == "a" {
-			href := strings.TrimSpace(getAttr(n, "href"))
-			if href != "" && !strings.HasPrefix(strings.ToLower(href), "javascript:") && !strings.HasPrefix(href, "#") {
-				titleAttr := strings.ToUpper(strings.TrimSpace(getAttr(n, "title")))
-				text := strings.ToUpper(strings.TrimSpace(collapseSpaces(nodeText(n))))
-				label := titleAttr
-				if label == "" {
-					label = text
-				}
-
-				resolvedHref := href
-				if baseParsed != nil {
-					if u, parseErr := baseParsed.Parse(href); parseErr == nil {
-						resolvedHref = u.String()
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "hr":
+				flush()
+				return
+			case "li":
+				if liDescribesDistinctPart(n) {
+					flush()
+					for c := n.FirstChild; c != nil; c = c.NextSibling {
+						walk(c)
 					}
+					flush()
+					return
 				}
+			case "a":
+				href := strings.TrimSpace(getAttr(n, "href"))
+				if href != "" && !strings.HasPrefix(strings.ToLower(href), "javascript:") && !strings.HasPrefix(href, "#") {
+					titleAttr := strings.ToUpper(strings.TrimSpace(getAttr(n, "title")))
+					text := strings.ToUpper(strings.TrimSpace(collapseSpaces(nodeText(n))))
+					label := titleAttr
+					if label == "" {
+						label = text
+					}
 
-				if hostLabel := detectThirdPartyHost(label, text, resolvedHref); hostLabel != "" {
-					if hostLabel == "PIXELDRAIN" && allowPixeldrain {
-						if pixeldrainURL == "" {
-							if _, valErr := netutil.ValidateHTTPURL(resolvedHref); valErr == nil {
-								pixeldrainURL = resolvedHref
+					resolvedHref := href
+					if baseParsed != nil {
+						if u, parseErr := baseParsed.Parse(href); parseErr == nil {
+							resolvedHref = u.String()
+						}
+					}
+
+					if hostLabel := detectThirdPartyHost(label, text, resolvedHref); hostLabel != "" {
+						if hostLabel == "PIXELDRAIN" && allowPixeldrain {
+							if cur.pixeldrainURL == "" {
+								if _, valErr := netutil.ValidateHTTPURL(resolvedHref); valErr == nil {
+									cur.pixeldrainURL = resolvedHref
+								}
+							}
+						} else if !seenSkipped[hostLabel] {
+							seenSkipped[hostLabel] = true
+							skippedHosts = append(skippedHosts, hostLabel)
+						}
+					} else if prio := directButtonPriority(label, text, resolvedHref, baseURL); prio < 99 {
+						if _, valErr := netutil.ValidateHTTPURL(resolvedHref); valErr == nil {
+							if prio == 1 && cur.bestPriority == 1 && cur.bestURL != "" && cur.bestURL != resolvedHref {
+								// Second distinct primary Download Now / Main Server button in a flat block -> new part.
+								flush()
+								cur.bestPriority = 1
+								cur.bestURL = resolvedHref
+							} else if prio < cur.bestPriority {
+								cur.bestPriority = prio
+								cur.bestURL = resolvedHref
 							}
 						}
-					} else if !seenSkipped[hostLabel] {
-						seenSkipped[hostLabel] = true
-						skippedHosts = append(skippedHosts, hostLabel)
-					}
-				} else if prio := directButtonPriority(label, text, resolvedHref, baseURL); prio < bestPriority {
-					if _, valErr := netutil.ValidateHTTPURL(resolvedHref); valErr == nil {
-						bestPriority = prio
-						bestURL = resolvedHref
 					}
 				}
 			}
@@ -776,22 +845,75 @@ func ResolveGetComicsDownloadCandidates(rawHTML, baseURL string, allowPixeldrain
 			walk(c)
 		}
 	}
-	walk(doc)
+	walk(root)
+	flush()
 
-	candidates := make([]GetComicsDownloadCandidate, 0, 2)
-	if bestURL != "" {
-		candidates = append(candidates, GetComicsDownloadCandidate{URL: bestURL, Host: "getcomics"})
-	}
-	if allowPixeldrain && pixeldrainURL != "" {
-		candidates = append(candidates, GetComicsDownloadCandidate{URL: pixeldrainURL, Host: "pixeldrain"})
-	}
-	if len(candidates) > 0 {
-		return candidates, nil
+	if len(parts) > 0 {
+		return parts, nil
 	}
 	if len(skippedHosts) > 0 {
 		return nil, fmt.Errorf("%w (only unsupported third-party hosts found: %s)", ErrNoDirectLink, strings.Join(skippedHosts, ", "))
 	}
 	return nil, ErrNoDirectLink
+}
+
+func findGetComicsContentRoot(doc *html.Node) *html.Node {
+	var postContents, article *html.Node
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if postContents != nil {
+			return
+		}
+		if n.Type == html.ElementNode {
+			if hasClass(n, "post-contents") {
+				postContents = n
+				return
+			}
+			if article == nil && n.Data == "article" {
+				article = n
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	if postContents != nil {
+		return postContents
+	}
+	if article != nil {
+		return article
+	}
+	return doc
+}
+
+// liDescribesDistinctPart reports whether an <li> element carries descriptive non-link text
+// identifying a distinct part (e.g. "Batman Beyond #1-16 (477 MB) : Main Server | Mega"),
+// as opposed to a bare bullet list of mirrors for a single file (e.g. "<li><a>Pixeldrain</a></li>").
+func liDescribesDistinctPart(li *html.Node) bool {
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(cur *html.Node) {
+		if cur.Type == html.ElementNode && cur.Data == "a" {
+			return
+		}
+		if cur.Type == html.TextNode {
+			b.WriteString(cur.Data)
+		}
+		for c := cur.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(li)
+	folded := FoldForTitleMatch(b.String())
+	if len([]rune(folded)) < 2 {
+		return false
+	}
+	switch folded {
+	case "mirror", "mirrors", "backup", "alt", "alternative", "fallback", "download", "downloads", "link", "links":
+		return false
+	}
+	return true
 }
 
 // NormalizePixeldrainURL converts an official Pixeldrain file or list URL

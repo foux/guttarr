@@ -318,6 +318,128 @@ func TestNormalizePixeldrainURL(t *testing.T) {
 	}
 }
 
+func TestResolveGetComicsDownloadParts(t *testing.T) {
+	// 1. Real <hr />-separated multi-part post (Hellboy in Hell #1-9 + #10) with Mirror Download per section,
+	//    Screenshots, Notes, and an unrelated sidebar Download Now link outside post-contents.
+	hellboyHTML := `<!DOCTYPE html><html><body>
+	<aside class="sidebar"><a href="https://getcomics.org/dls/sidebar-ad" title="Download Now">Download Now</a></aside>
+	<section class="post-contents">
+		<h2>Free Comics Download</h2>
+		<p><strong>Hellboy in Hell #1 &#8211; 9</strong> | Size : 187 MB</p>
+		<div class="aio-button-center"><a href="https://getcomics.org/dls/hih-1-9-main" title="Download Now">Download Now</a></div>
+		<div class="aio-button-center"><a href="https://getcomics.org/dls/hih-1-9-mirror" title="Mirror Download">Mirror Download</a></div>
+		<div class="aio-button-center"><a href="https://pixeldrain.com/u/HiHPart1" title="PIXELDRAIN">PIXELDRAIN</a></div>
+		<div class="aio-button-center"><a href="https://mega.nz/file/abc1" title="MEGA">MEGA</a></div>
+		<hr />
+		<p><strong>Hellboy in Hell #10</strong> | Size : 27 MB</p>
+		<div class="aio-button-center"><a href="https://getcomics.org/dls/hih-10-main" title="Download Now">Download Now</a></div>
+		<div class="aio-button-center"><a href="https://getcomics.org/dls/hih-10-mirror" title="Mirror Download">Mirror Download</a></div>
+		<div class="aio-button-center"><a href="https://pixeldrain.com/u/HiHPart2" title="PIXELDRAIN">PIXELDRAIN</a></div>
+		<hr />
+		<p><strong>Screenshots :</strong></p>
+		<a href="https://imgur.com/QM2Ocyr">img</a>
+		<hr />
+		<ul><li><a href="https://getcomics.org/how-to-download/">how-to download page</a></li></ul>
+	</section>
+	</body></html>`
+
+	parts, err := indexer.ResolveGetComicsDownloadParts(hellboyHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, parts, 2, "must resolve exactly 2 parts, ignoring mirrors, screenshots, notes, and sidebar")
+	require.Len(t, parts[0].Candidates, 2)
+	assert.Equal(t, indexer.GetComicsDownloadCandidate{URL: "https://getcomics.org/dls/hih-1-9-main", Host: "getcomics"}, parts[0].Candidates[0])
+	assert.Equal(t, indexer.GetComicsDownloadCandidate{URL: "https://pixeldrain.com/u/HiHPart1", Host: "pixeldrain"}, parts[0].Candidates[1])
+	require.Len(t, parts[1].Candidates, 2)
+	assert.Equal(t, indexer.GetComicsDownloadCandidate{URL: "https://getcomics.org/dls/hih-10-main", Host: "getcomics"}, parts[1].Candidates[0])
+	assert.Equal(t, indexer.GetComicsDownloadCandidate{URL: "https://pixeldrain.com/u/HiHPart2", Host: "pixeldrain"}, parts[1].Candidates[1])
+
+	// With Pixeldrain disabled, each part has only its GetComics Main Server link.
+	partsNoPD, err := indexer.ResolveGetComicsDownloadParts(hellboyHTML, "https://getcomics.org", false)
+	require.NoError(t, err)
+	require.Len(t, partsNoPD, 2)
+	assert.Len(t, partsNoPD[0].Candidates, 1)
+	assert.Len(t, partsNoPD[1].Candidates, 1)
+
+	// 2. Real <ul><li> multi-part post (Batman Beyond #1-16, #17-30, #31-50) with Read Online button + mirrors.
+	batmanBeyondHTML := `<!DOCTYPE html><html><body>
+	<section class="post-contents">
+		<div class="aio-button-center"><a href="https://readcomicsonline.ru/comic/batman-beyond" title="Read Online">Read Online</a></div>
+		<ul>
+			<li>Batman Beyond #1-16 (477 MB) :<br /><strong>
+				<a href="https://getcomics.org/dls/bb-p1">Main Server</a> |
+				<a href="https://getcomics.ufile.io/ln6p2ixs">UFile</a> |
+				<a href="https://getcomics.org/dls/bb-p1-mega">Mega</a>
+			</strong></li>
+			<li>Batman Beyond #17-30 (453 MB) :<br /><strong>
+				<a href="https://getcomics.org/dls/bb-p2">Main Server</a> |
+				<a href="https://pixeldrain.com/u/BBPart2">Pixeldrain</a> |
+				<a href="https://getcomics.org/dls/bb-p2-mediafire">Mediafire</a>
+			</strong></li>
+			<li>Batman Beyond #31-50 (555 MB) :<br /><strong>
+				<a href="https://getcomics.org/dls/bb-p3">Main Server</a>
+			</strong></li>
+		</ul>
+		<ul><li><a href="https://www.7-zip.org/download.html">7-Zip</a></li></ul>
+	</section>
+	</body></html>`
+
+	bbParts, err := indexer.ResolveGetComicsDownloadParts(batmanBeyondHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, bbParts, 3)
+	assert.Equal(t, "https://getcomics.org/dls/bb-p1", bbParts[0].Candidates[0].URL)
+	assert.Equal(t, "https://getcomics.org/dls/bb-p2", bbParts[1].Candidates[0].URL)
+	require.Len(t, bbParts[1].Candidates, 2)
+	assert.Equal(t, "https://pixeldrain.com/u/BBPart2", bbParts[1].Candidates[1].URL)
+	assert.Equal(t, "https://getcomics.org/dls/bb-p3", bbParts[2].Candidates[0].URL)
+
+	// 3. Single-file post listing multiple providers in a bullet list (<li> with no descriptive part text)
+	//    must stay 1 single part with Pixeldrain as fallback, NEVER 2 separate parts!
+	mirrorBulletHTML := `<html><body><section class="post-contents"><ul>
+		<li><a href="https://getcomics.org/dls/single-main" title="Download Now">Download Now</a></li>
+		<li><a href="https://getcomics.org/dls/single-mirror" title="Mirror Download">Mirror Download</a></li>
+		<li><a href="https://pixeldrain.com/u/SinglePD" title="Pixeldrain">Pixeldrain</a></li>
+		<li><a href="https://mega.nz/file/single" title="Mega">Mega</a></li>
+	</ul></section></body></html>`
+
+	singleParts, err := indexer.ResolveGetComicsDownloadParts(mirrorBulletHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, singleParts, 1, "mirror bullet list for one file must produce 1 part, not 2")
+	require.Len(t, singleParts[0].Candidates, 2)
+	assert.Equal(t, "https://getcomics.org/dls/single-main", singleParts[0].Candidates[0].URL)
+	assert.Equal(t, "https://pixeldrain.com/u/SinglePD", singleParts[0].Candidates[1].URL)
+
+	// 4. Single-file post with Main Server + Main Server 2 + Pixeldrain -> 1 part (Main Server 2 is a mirror).
+	ms2HTML := `<html><body><section class="post-contents">
+		<a href="https://getcomics.org/dls/ms1" title="Main Server">Main Server</a>
+		<a href="https://getcomics.org/dls/ms2" title="Main Server 2">Main Server 2</a>
+		<a href="https://pixeldrain.com/u/MSPD1234" title="Pixeldrain">Pixeldrain</a>
+	</section></body></html>`
+	ms2Parts, err := indexer.ResolveGetComicsDownloadParts(ms2HTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, ms2Parts, 1)
+	assert.Equal(t, "https://getcomics.org/dls/ms1", ms2Parts[0].Candidates[0].URL)
+
+	// 5. Flat multi-part post with two distinct primary Download Now buttons without <hr /> -> 2 parts,
+	//    and duplicate primary URLs are deduplicated.
+	flatHTML := `<html><body><section class="post-contents">
+		<p>Part 1</p>
+		<a href="https://getcomics.org/dls/flat-1" title="Download Now">Download Now</a>
+		<a href="https://pixeldrain.com/u/FlatPD1" title="Pixeldrain">Pixeldrain</a>
+		<p>Part 2</p>
+		<a href="https://getcomics.org/dls/flat-2" title="Download Now">Download Now</a>
+		<a href="https://pixeldrain.com/u/FlatPD2" title="Pixeldrain">Pixeldrain</a>
+		<hr />
+		<a href="https://getcomics.org/dls/flat-1" title="Download Now">Download Now</a>
+	</section></body></html>`
+	flatParts, err := indexer.ResolveGetComicsDownloadParts(flatHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, flatParts, 2, "duplicate primary URL must be deduplicated")
+	assert.Equal(t, "https://getcomics.org/dls/flat-1", flatParts[0].Candidates[0].URL)
+	assert.Equal(t, "https://pixeldrain.com/u/FlatPD1", flatParts[0].Candidates[1].URL)
+	assert.Equal(t, "https://getcomics.org/dls/flat-2", flatParts[1].Candidates[0].URL)
+	assert.Equal(t, "https://pixeldrain.com/u/FlatPD2", flatParts[1].Candidates[1].URL)
+}
+
 func TestIsAllowedGetComicsURL(t *testing.T) {
 	assert.True(t, indexer.IsAllowedGetComicsURL("https://getcomics.org/dc/batman-1/", "https://getcomics.org"))
 	assert.True(t, indexer.IsAllowedGetComicsURL("https://www.getcomics.org/dc/batman-1/", "https://getcomics.org"))

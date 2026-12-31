@@ -72,6 +72,10 @@ type directLiveProgress struct {
 	downloaded int64
 	total      int64
 	speed      int64
+	partIndex  int
+	partCount  int
+	partDone   int64
+	partTotal  int64
 }
 
 type directActiveHandle struct {
@@ -900,7 +904,15 @@ func formatPixeldrainHTTPError(status int, body []byte) error {
 	return &directHTTPStatusError{status: status, msg: fmt.Sprintf("Pixeldrain returned HTTP %d", status)}
 }
 
-func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL, destDir string, cand indexer.GetComicsDownloadCandidate) (int64, int64, error) {
+func (s *Service) streamDirectCandidate(
+	ctx context.Context,
+	id, title, pageURL, partDir string,
+	cand indexer.GetComicsDownloadCandidate,
+	partIdx, partCount int,
+	baseTotalBytes, baseDownBytes int64,
+	maxZipEntries int,
+	maxZipBytes int64,
+) (int64, int64, error) {
 	resolvedURL := cand.URL
 	if cand.Host == "pixeldrain" {
 		var err error
@@ -960,16 +972,16 @@ func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL,
 		return 0, 0, fmt.Errorf("archive size (%d bytes) exceeds maximum allowed limit", dlResp.ContentLength)
 	}
 
-	if st, statErr := os.Lstat(destDir); statErr == nil && st.Mode()&os.ModeSymlink != 0 {
+	if st, statErr := os.Lstat(partDir); statErr == nil && st.Mode()&os.ModeSymlink != 0 {
 		return 0, 0, errors.New("refusing to write into symlinked direct download directory")
 	}
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
+	if err := os.MkdirAll(partDir, 0o755); err != nil {
 		return 0, 0, fmt.Errorf("create download directory: %w", err)
 	}
 
 	filename := deriveDirectFilename(dlResp, title)
-	finalPath := filepath.Join(destDir, filename)
-	if err := files.EnsurePathConfined(destDir, finalPath, false); err != nil {
+	finalPath := filepath.Join(partDir, filename)
+	if err := files.EnsurePathConfined(partDir, finalPath, false); err != nil {
 		return 0, 0, fmt.Errorf("unsafe download filename: %w", err)
 	}
 	partPath := finalPath + ".part"
@@ -997,10 +1009,16 @@ func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL,
 	)
 
 	s.direct.mu.Lock()
-	s.direct.liveProgress[id] = directLiveProgress{total: totalBytes}
+	s.direct.liveProgress[id] = directLiveProgress{
+		downloaded: baseDownBytes,
+		total:      baseTotalBytes + totalBytes,
+		partIndex:  partIdx,
+		partCount:  partCount,
+		partTotal:  totalBytes,
+	}
 	s.direct.mu.Unlock()
-	if totalBytes > 0 {
-		_, _ = s.db.ExecContext(ctx, "UPDATE direct_downloads SET total_bytes = ?, updated_at = ? WHERE id = ?", totalBytes, time.Now().UTC(), id)
+	if baseTotalBytes+totalBytes > 0 {
+		_, _ = s.db.ExecContext(ctx, "UPDATE direct_downloads SET total_bytes = ?, updated_at = ? WHERE id = ?", baseTotalBytes+totalBytes, time.Now().UTC(), id)
 	}
 
 	for {
@@ -1046,11 +1064,19 @@ func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL,
 				s.direct.mu.Unlock()
 			}
 
+			cumTotal := baseTotalBytes + totalBytes
+			if totalBytes == 0 {
+				cumTotal = baseTotalBytes + downloaded
+			}
 			s.direct.mu.Lock()
 			s.direct.liveProgress[id] = directLiveProgress{
-				downloaded: downloaded,
-				total:      totalBytes,
+				downloaded: baseDownBytes + downloaded,
+				total:      cumTotal,
 				speed:      speed,
+				partIndex:  partIdx,
+				partCount:  partCount,
+				partDone:   downloaded,
+				partTotal:  totalBytes,
 			}
 			s.direct.mu.Unlock()
 
@@ -1060,7 +1086,7 @@ func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL,
 					UPDATE direct_downloads
 					SET downloaded_bytes = ?, speed_bytes = ?, updated_at = ?
 					WHERE id = ?`,
-					downloaded, speed, now.UTC(), id,
+					baseDownBytes+downloaded, speed, now.UTC(), id,
 				)
 			}
 		}
@@ -1112,7 +1138,7 @@ func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL,
 	// Inspect ZIP archives (both explicit .zip and unnamed ZIP downloads) to extract
 	// multi-issue packs or rename image-only ZIPs to .cbz.
 	if magicKind == "zip" && (strings.EqualFold(filepath.Ext(finalPath), ".zip") || !strings.EqualFold(filepath.Ext(finalPath), ".cbz")) {
-		if err := normalizeDownloadedZip(ctx, finalPath, destDir); err != nil {
+		if err := normalizeDownloadedZip(ctx, finalPath, partDir, maxZipEntries, maxZipBytes); err != nil {
 			_ = os.Remove(finalPath)
 			return 0, 0, err
 		}
@@ -1122,6 +1148,69 @@ func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL,
 		totalBytes = downloaded
 	}
 	return totalBytes, downloaded, nil
+}
+
+// promoteStagedDirectFiles moves validated comic archives from a per-part staging directory into destDir,
+// enforcing confinement, symlink rejection, cumulative entry/byte quotas, and collision-safe naming.
+func promoteStagedDirectFiles(partDir, destDir string, remainingEntries int, remainingBytes int64) (int, int64, error) {
+	entries, err := os.ReadDir(partDir)
+	if err != nil {
+		return 0, 0, fmt.Errorf("read staged direct download directory: %w", err)
+	}
+	var (
+		addedFiles int
+		addedBytes int64
+	)
+	for _, entry := range entries {
+		src := filepath.Join(partDir, entry.Name())
+		st, statErr := os.Lstat(src)
+		if statErr != nil {
+			return addedFiles, addedBytes, statErr
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return addedFiles, addedBytes, errors.New("refusing to move symlinked file from direct download")
+		}
+		if st.IsDir() {
+			continue
+		}
+		if addedFiles+1 > remainingEntries {
+			return addedFiles, addedBytes, fmt.Errorf("direct download exceeds maximum entry limit (%d)", maxDirectZipEntries)
+		}
+		if addedBytes+st.Size() > remainingBytes {
+			return addedFiles, addedBytes, errors.New("direct download extracted size exceeds maximum allowed limit")
+		}
+
+		base := sanitizeDirectFilename(entry.Name())
+		if base == "" {
+			return addedFiles, addedBytes, errors.New("unsafe download filename")
+		}
+		candidate := base
+		if _, lstatErr := os.Lstat(filepath.Join(destDir, candidate)); lstatErr == nil {
+			ext := filepath.Ext(base)
+			stem := strings.TrimSuffix(base, ext)
+			for suffix := 2; ; suffix++ {
+				candidate = fmt.Sprintf("%s_%d%s", stem, suffix, ext)
+				if _, err := os.Lstat(filepath.Join(destDir, candidate)); os.IsNotExist(err) {
+					break
+				} else if err != nil {
+					return addedFiles, addedBytes, err
+				}
+			}
+		} else if !os.IsNotExist(lstatErr) {
+			return addedFiles, addedBytes, lstatErr
+		}
+		target := filepath.Join(destDir, candidate)
+		if err := files.EnsurePathConfined(destDir, target, false); err != nil {
+			return addedFiles, addedBytes, fmt.Errorf("unsafe download filename: %w", err)
+		}
+		if err := os.Rename(src, target); err != nil {
+			return addedFiles, addedBytes, fmt.Errorf("promote staged comic archive: %w", err)
+		}
+		addedFiles++
+		addedBytes += st.Size()
+	}
+	_ = os.RemoveAll(partDir)
+	return addedFiles, addedBytes, nil
 }
 
 func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, id, guid, title, pageURL, rootDir, destDir string, retryCount int, cfg *directSourceConfig) {
@@ -1254,49 +1343,121 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 		return
 	}
 
-	candidates, err := indexer.ResolveGetComicsDownloadCandidates(pageHTML, cfg.baseURL, cfg.pixeldrainEnabled)
+	parts, err := indexer.ResolveGetComicsDownloadParts(pageHTML, cfg.baseURL, cfg.pixeldrainEnabled)
 	if err != nil {
 		fail(err, false)
 		return
 	}
 
-	// Step 2: Try candidates in order (primary GetComics link first, falling back to Pixeldrain if primary fails).
+	// Validate and prepare destDir upfront before staging per-part subdirectories.
+	if err := files.EnsurePathConfined(rootDir, destDir, false); err != nil {
+		fail(fmt.Errorf("invalid direct download path: %w", err), false)
+		return
+	}
+	if st, statErr := os.Lstat(destDir); statErr == nil && st.Mode()&os.ModeSymlink != 0 {
+		fail(errors.New("refusing to write into symlinked direct download directory"), false)
+		return
+	}
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		fail(fmt.Errorf("create download directory: %w", err), false)
+		return
+	}
+
+	// Step 2: Download all resolved parts sequentially into isolated per-part staging folders,
+	// trying each part's own fallback candidates (GetComics primary -> Pixeldrain) without
+	// discarding previously completed parts, then promoting validated archives into destDir.
+	partCount := len(parts)
 	var (
-		totalBytes   int64
-		downloaded   int64
-		lastErr      error
-		anyRetryable bool
+		totalBytes     int64
+		downloaded     int64
+		extractedFiles int
+		extractedBytes int64
+		lastErr        error
+		anyRetryable   bool
 	)
-	for i, cand := range candidates {
+	for partIdx, part := range parts {
 		if ctx.Err() != nil {
 			return
 		}
-		totalBytes, downloaded, lastErr = s.streamDirectCandidate(ctx, id, title, pageURL, destDir, cand)
-		if lastErr == nil {
+		partDir := filepath.Join(destDir, fmt.Sprintf(".part-%02d", partIdx+1))
+		if err := files.EnsurePathConfined(destDir, partDir, false); err != nil {
+			lastErr = fmt.Errorf("invalid staging directory: %w", err)
+			anyRetryable = false
 			break
 		}
-		if ctx.Err() != nil {
-			return
-		}
-		if isRetryableDirectError(lastErr) {
-			anyRetryable = true
-		}
-		if i+1 < len(candidates) {
-			slog.Warn("direct download candidate failed, trying fallback",
-				"id", id, "title", title, "failed_host", cand.Host, "next_host", candidates[i+1].Host, "error", redact.Error(lastErr))
-			if rmErr := s.safeRemoveDirectDir(ctx, destDir, rootDir); rmErr != nil {
-				slog.Warn("failed to clean partial dir before fallback candidate", "id", id, "error", rmErr)
-				lastErr = fmt.Errorf("clean partial download directory before fallback: %w", rmErr)
-				anyRetryable = false
+
+		var partTotal, partDown int64
+		lastErr = nil
+		partAnyRetryable := false
+		for ci, cand := range part.Candidates {
+			if ctx.Err() != nil {
+				return
+			}
+			remEntries := maxDirectZipEntries - extractedFiles
+			remBytes := maxDirectZipExtractBytes - extractedBytes
+			if remEntries <= 0 {
+				lastErr = fmt.Errorf("direct download exceeds maximum entry limit (%d)", maxDirectZipEntries)
+				partAnyRetryable = false
 				break
 			}
-			s.direct.mu.Lock()
-			s.direct.liveProgress[id] = directLiveProgress{}
-			s.direct.mu.Unlock()
-			_, _ = s.db.ExecContext(ctx, `
-				UPDATE direct_downloads SET downloaded_bytes = 0, total_bytes = 0, speed_bytes = 0, updated_at = ?
-				WHERE id = ?`, time.Now().UTC(), id)
+			if remBytes <= 0 {
+				lastErr = errors.New("direct download extracted size exceeds maximum allowed limit")
+				partAnyRetryable = false
+				break
+			}
+			partTotal, partDown, lastErr = s.streamDirectCandidate(
+				ctx, id, title, pageURL, partDir, cand,
+				partIdx+1, partCount, totalBytes, downloaded,
+				remEntries, remBytes,
+			)
+			if lastErr == nil {
+				var addedF int
+				var addedB int64
+				addedF, addedB, lastErr = promoteStagedDirectFiles(partDir, destDir, remEntries, remBytes)
+				if lastErr == nil {
+					extractedFiles += addedF
+					extractedBytes += addedB
+					break
+				}
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if isRetryableDirectError(lastErr) {
+				partAnyRetryable = true
+			}
+			if ci+1 < len(part.Candidates) {
+				slog.Warn("direct download candidate failed, trying fallback",
+					"id", id, "title", title, "part", partIdx+1, "parts", partCount,
+					"failed_host", cand.Host, "next_host", part.Candidates[ci+1].Host, "error", redact.Error(lastErr))
+				if rmErr := s.safeRemoveDirectDir(ctx, partDir, destDir); rmErr != nil {
+					slog.Warn("failed to clean staging dir before fallback candidate", "id", id, "part", partIdx+1, "error", rmErr)
+					lastErr = fmt.Errorf("clean partial download directory before fallback: %w", rmErr)
+					partAnyRetryable = false
+					break
+				}
+				s.direct.mu.Lock()
+				s.direct.liveProgress[id] = directLiveProgress{
+					downloaded: downloaded,
+					total:      totalBytes,
+					partIndex:  partIdx + 1,
+					partCount:  partCount,
+				}
+				s.direct.mu.Unlock()
+				_, _ = s.db.ExecContext(ctx, `
+					UPDATE direct_downloads SET downloaded_bytes = ?, total_bytes = ?, speed_bytes = 0, updated_at = ?
+					WHERE id = ?`, downloaded, totalBytes, time.Now().UTC(), id)
+			}
 		}
+		if lastErr != nil {
+			anyRetryable = partAnyRetryable
+			break
+		}
+		totalBytes += partTotal
+		downloaded += partDown
+		_, _ = s.db.ExecContext(ctx, `
+			UPDATE direct_downloads SET downloaded_bytes = ?, total_bytes = ?, updated_at = ?
+			WHERE id = ?`, downloaded, totalBytes, time.Now().UTC(), id)
 	}
 	if lastErr != nil {
 		fail(lastErr, anyRetryable)
@@ -1409,9 +1570,15 @@ func isComicImageExt(name string) bool {
 //   - If it contains nested comic archives (.cbz/.cbr/.pdf), it safely extracts them into destDir
 //     (enforcing confinement and decompression quotas) and removes the parent .zip.
 //   - Otherwise, if it contains comic page images, it renames the .zip to .cbz.
-func normalizeDownloadedZip(ctx context.Context, zipPath, destDir string) error {
+func normalizeDownloadedZip(ctx context.Context, zipPath, destDir string, maxEntries int, maxExtractBytes int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if maxEntries <= 0 {
+		return fmt.Errorf("zip pack exceeds maximum entry limit (%d)", maxDirectZipEntries)
+	}
+	if maxExtractBytes <= 0 {
+		return errors.New("zip pack extracted size exceeds maximum allowed limit")
 	}
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -1436,7 +1603,7 @@ func normalizeDownloadedZip(ctx context.Context, zipPath, destDir string) error 
 	}
 
 	if len(comicEntries) > 0 {
-		if len(comicEntries) > maxDirectZipEntries {
+		if len(comicEntries) > maxEntries {
 			_ = zr.Close()
 			return fmt.Errorf("zip pack exceeds maximum entry limit (%d)", maxDirectZipEntries)
 		}
@@ -1482,7 +1649,7 @@ func normalizeDownloadedZip(ctx context.Context, zipPath, destDir string) error 
 				_ = zr.Close()
 				return fmt.Errorf("create extracted archive %q: %w", base, err)
 			}
-			remaining := maxDirectZipExtractBytes - totalWritten
+			remaining := maxExtractBytes - totalWritten
 			n, copyErr := io.Copy(out, io.LimitReader(rc, remaining+1))
 			_ = rc.Close()
 			closeErr := out.Close()
@@ -1495,7 +1662,7 @@ func normalizeDownloadedZip(ctx context.Context, zipPath, destDir string) error 
 				return fmt.Errorf("close extracted archive %q: %w", base, closeErr)
 			}
 			totalWritten += n
-			if totalWritten > maxDirectZipExtractBytes {
+			if totalWritten > maxExtractBytes {
 				_ = os.Remove(target)
 				_ = zr.Close()
 				return errors.New("zip pack extracted size exceeds maximum allowed limit")
@@ -1566,7 +1733,11 @@ func (s *Service) listDirectQueueItems(ctx context.Context) ([]QueueItem, bool, 
 		total := r.total
 		dl := r.downloaded
 		speed := r.speed
+		var live directLiveProgress
+		var hasLive bool
 		if lp, ok := liveSnap[r.id]; ok && r.status == "downloading" {
+			live = lp
+			hasLive = true
 			if lp.total > 0 {
 				total = lp.total
 			}
@@ -1589,7 +1760,19 @@ func (s *Service) listDirectQueueItems(ctx context.Context) ([]QueueItem, bool, 
 		case "completed":
 			pct = 100
 		case "downloading":
-			if total > 0 {
+			if hasLive && live.partCount > 1 && live.partIndex >= 1 {
+				partFrac := 0.0
+				if live.partTotal > 0 {
+					partFrac = float64(live.partDone) / float64(live.partTotal)
+					if partFrac > 1 {
+						partFrac = 1
+					}
+				}
+				pct = (float64(live.partIndex-1) + partFrac) / float64(live.partCount) * 100
+				if pct > 100 {
+					pct = 100
+				}
+			} else if total > 0 {
 				pct = float64(dl) / float64(total) * 100
 				if pct > 100 {
 					pct = 100
@@ -1602,7 +1785,7 @@ func (s *Service) listDirectQueueItems(ctx context.Context) ([]QueueItem, bool, 
 			size = dl
 		}
 		var eta int64
-		if status == "downloading" && speed > 0 && total > dl {
+		if status == "downloading" && speed > 0 && total > dl && (!hasLive || live.partCount <= 1 || live.partIndex == live.partCount) {
 			eta = (total - dl) / speed
 		}
 
