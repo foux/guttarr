@@ -1639,32 +1639,48 @@ func (s *Service) listDirectQueueItems(ctx context.Context) ([]QueueItem, bool, 
 // deletes its temporary files, removes it from the queue, and starts the next queued download.
 func (s *Service) CancelDirectDownload(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
-	var rootDir, destDir string
-	err := s.db.QueryRowContext(ctx, "SELECT root_dir, dest_dir FROM direct_downloads WHERE id = ?", id).Scan(&rootDir, &destDir)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrDirectDownloadNotFound
-	}
-	if err != nil {
-		return err
-	}
-
-	s.direct.mu.Lock()
-	handle, hasHandle := s.direct.active[id]
-	s.direct.mu.Unlock()
-	if hasHandle {
-		handle.cancel()
-		select {
-		case <-handle.done:
-		case <-ctx.Done():
-			return ctx.Err()
+	foundOnce := false
+	for {
+		s.direct.retryMu.Lock()
+		var rootDir, destDir string
+		err := s.db.QueryRowContext(ctx, "SELECT root_dir, dest_dir FROM direct_downloads WHERE id = ?", id).Scan(&rootDir, &destDir)
+		if errors.Is(err, sql.ErrNoRows) {
+			s.direct.retryMu.Unlock()
+			if !foundOnce {
+				return ErrDirectDownloadNotFound
+			}
+			break
 		}
-	}
+		if err != nil {
+			s.direct.retryMu.Unlock()
+			return err
+		}
+		foundOnce = true
 
-	if rmErr := s.safeRemoveDirectDir(ctx, destDir, rootDir); rmErr != nil {
-		return rmErr
-	}
-	if _, err := s.db.ExecContext(ctx, "DELETE FROM direct_downloads WHERE id = ?", id); err != nil {
-		return err
+		s.direct.mu.Lock()
+		handle, hasHandle := s.direct.active[id]
+		s.direct.mu.Unlock()
+		if hasHandle {
+			s.direct.retryMu.Unlock()
+			handle.cancel()
+			select {
+			case <-handle.done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			continue
+		}
+
+		if rmErr := s.safeRemoveDirectDir(ctx, destDir, rootDir); rmErr != nil {
+			s.direct.retryMu.Unlock()
+			return rmErr
+		}
+		if _, err := s.db.ExecContext(ctx, "DELETE FROM direct_downloads WHERE id = ?", id); err != nil {
+			s.direct.retryMu.Unlock()
+			return err
+		}
+		s.direct.retryMu.Unlock()
+		break
 	}
 
 	s.notifyDirectChange()

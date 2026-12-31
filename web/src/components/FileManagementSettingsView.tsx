@@ -502,18 +502,30 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
 
         {rbStats?.enabled && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5">
-            <div>
-              <div className="font-semibold text-zinc-100">
-                {rbStats.file_count} file(s) · {formatBytes(rbStats.total_bytes)}
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-zinc-100">
+                  {rbStats.file_count} file(s) · {formatBytes(rbStats.total_bytes)}
+                </span>
+                <code className="truncate rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-400">
+                  {rbStats.path}
+                </code>
               </div>
               <div className="mt-0.5 text-[11px] text-zinc-400">
-                Preserves <code className="font-mono text-zinc-300">&lt;Series Folder&gt;/&lt;Filename&gt;</code> structure. Retention counts from the time each file was recycled.
+                {(cfg.recycle_bin_path ?? '').trim() !== rbStats.path
+                  ? 'Save settings first before emptying — the folder field has unsaved changes.'
+                  : 'Preserves <Series Folder>/<Filename> structure. Retention counts from the time each file was recycled.'}
               </div>
             </div>
             {isAdmin && (
               <button
                 type="button"
-                disabled={emptyingBin || rbStats.file_count === 0}
+                disabled={
+                  emptyingBin ||
+                  saving ||
+                  rbStats.file_count === 0 ||
+                  (cfg.recycle_bin_path ?? '').trim() !== rbStats.path
+                }
                 onClick={() => void handleEmptyRecycleBin()}
                 className="cursor-pointer rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-1.5 text-xs font-medium text-red-200 hover:bg-red-500/25 disabled:cursor-not-allowed disabled:opacity-50"
               >

@@ -194,11 +194,24 @@ func (s *Service) reconcileDownloadingIssues(ctx context.Context, items []Enrich
 			}
 		}
 
-		terminallyFailedDirect := false
-		for _, pq := range failedDirectQueue {
-			if queueItemCoversIssue(pq, iss, history, "", getSeriesIssues) {
-				terminallyFailedDirect = true
+		hasNewerActiveGrab := false
+		for _, h := range history {
+			if h.status == "grabbed" && historyRowCoversIssue(h, iss) && !h.createdAt.Before(iss.updatedAt.Add(-5*time.Second)) {
+				hasNewerActiveGrab = true
 				break
+			}
+		}
+
+		terminallyFailedDirect := false
+		if !hasNewerActiveGrab {
+			for _, pq := range failedDirectQueue {
+				if pq.item.AddedAt != nil && pq.item.AddedAt.Before(iss.updatedAt.Add(-5*time.Second)) {
+					continue
+				}
+				if queueItemCoversIssue(pq, iss, history, "", getSeriesIssues) {
+					terminallyFailedDirect = true
+					break
+				}
 			}
 		}
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,6 +141,18 @@ func ValidateRecycleBinPath(ctx context.Context, db *sql.DB, rawPath string) (st
 		for _, sd := range seriesDirs {
 			if clean == sd || EnsurePathConfined(clean, sd, false) == nil || EnsurePathConfined(sd, clean, false) == nil {
 				return "", fmt.Errorf("%w: recycle_bin_path cannot overlap an existing series directory", ErrValidation)
+			}
+		}
+
+		// Also reject overlap with the configured GetComics direct download directory.
+		var gcDLDir string
+		if dlErr := db.QueryRowContext(ctx, "SELECT COALESCE(download_dir, '') FROM getcomics_config WHERE id = 1").Scan(&gcDLDir); dlErr == nil {
+			gcDLDir = strings.TrimSpace(gcDLDir)
+			if gcDLDir != "" && filepath.IsAbs(gcDLDir) {
+				cleanDL := filepath.Clean(gcDLDir)
+				if clean == cleanDL || EnsurePathConfined(clean, cleanDL, false) == nil || EnsurePathConfined(cleanDL, clean, false) == nil {
+					return "", fmt.Errorf("%w: recycle_bin_path cannot overlap the configured GetComics download directory", ErrValidation)
+				}
 			}
 		}
 	}
@@ -400,7 +413,8 @@ func MoveFileToRecycleBin(ctx context.Context, db *sql.DB, srcPath, subFolder, o
 	}
 
 	if err := refreshRecycledFileMtime(dstPath, time.Now().UTC()); err != nil {
-		return false, "", err
+		// Move already completed; log rather than returning an error so callers do not leave stale DB rows.
+		slog.Warn("recycled file moved but failed to refresh mtime", "path", dstPath, "error", err)
 	}
 	return true, dstPath, nil
 }
@@ -434,6 +448,11 @@ func MoveDirToRecycleBin(ctx context.Context, db *sql.DB, srcDir, folderName str
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
 		return false, "", errors.New("refusing to recycle symlinked or non-directory path")
+	}
+
+	cleanSrc := filepath.Clean(srcDir)
+	if cleanSrc == cleanBin || EnsurePathConfined(cleanSrc, cleanBin, false) == nil || EnsurePathConfined(cleanBin, cleanSrc, false) == nil {
+		return false, "", fmt.Errorf("%w: refusing to recycle directory overlapping the Recycle Bin", ErrValidation)
 	}
 
 	seg := sanitizeRecycleSegment(folderName)
@@ -508,7 +527,8 @@ func MoveDirToRecycleBin(ctx context.Context, db *sql.DB, srcDir, folderName str
 		return nil
 	})
 	if mtimeErr != nil {
-		return false, "", mtimeErr
+		// Move already completed; log rather than returning an error so callers do not leave stale DB rows.
+		slog.Warn("recycled directory moved but failed to refresh mtime on one or more files", "dir", dstDir, "error", mtimeErr)
 	}
 	return true, dstDir, nil
 }

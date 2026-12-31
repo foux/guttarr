@@ -1297,7 +1297,9 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 		if stagedBackupPath != "" {
 			recycled, _, rbErr := files.MoveFileToRecycleBin(ctx, s.db, stagedBackupPath, existingFolderName, filepath.Base(existingRelPath))
 			if rbErr != nil {
-				slog.Warn("failed to move replaced file to recycle bin", "file", existingRelPath, "error", rbErr)
+				slog.Warn("failed to move replaced file to recycle bin", "file", existingRelPath, "backup", stagedBackupPath, "error", rbErr)
+				res.Errors = append(res.Errors, fmt.Sprintf("%s: imported replacement, but failed to move previous file to Recycle Bin (retained backup %s): %v",
+					filepath.Base(cleanPath), filepath.Base(stagedBackupPath), rbErr))
 			}
 			if !recycled && rbErr == nil {
 				_ = os.Remove(stagedBackupPath)
@@ -1308,6 +1310,8 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 				recycled, _, rbErr := files.MoveFileToRecycleBin(ctx, s.db, existingAbs, existingFolderName, filepath.Base(existingRelPath))
 				if rbErr != nil {
 					slog.Warn("failed to move replaced file to recycle bin", "file", existingRelPath, "error", rbErr)
+					res.Errors = append(res.Errors, fmt.Sprintf("%s: imported replacement, but failed to move previous file %s to Recycle Bin: %v",
+						filepath.Base(cleanPath), filepath.Base(existingRelPath), rbErr))
 				} else if !recycled {
 					_ = os.Remove(existingAbs)
 				}
