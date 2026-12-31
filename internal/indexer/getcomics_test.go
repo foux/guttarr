@@ -92,21 +92,35 @@ func TestGetComicsConfigDefaultsAndValidation(t *testing.T) {
 	assert.Equal(t, "https://getcomics.org", cfg.BaseURL)
 	assert.Equal(t, "", cfg.DownloadDir)
 	assert.True(t, cfg.RemoveCompleted, "remove_completed must be enabled by default")
+	assert.True(t, cfg.PixeldrainEnabled, "pixeldrain_enabled must be enabled by default")
+	assert.Equal(t, 0, cfg.SpeedLimitKBps, "speed_limit_kbps must default to 0 (unlimited)")
 	assert.Equal(t, 1, cfg.MaxConcurrent)
 
 	updated, err := svc.UpdateGetComicsConfig(ctx, indexer.GetComicsConfig{
-		Enabled:         true,
-		BaseURL:         "https://getcomics.org/",
-		DownloadDir:     "/tmp/guttarr-ddl",
-		RemoveCompleted: false,
-		MaxConcurrent:   2,
+		Enabled:           true,
+		BaseURL:           "https://getcomics.org/",
+		DownloadDir:       "/tmp/guttarr-ddl",
+		RemoveCompleted:   false,
+		PixeldrainEnabled: false,
+		SpeedLimitKBps:    5120,
+		MaxConcurrent:     2,
 	})
 	require.NoError(t, err)
 	assert.True(t, updated.Enabled)
 	assert.Equal(t, "https://getcomics.org", updated.BaseURL)
 	assert.Equal(t, "/tmp/guttarr-ddl", updated.DownloadDir)
 	assert.False(t, updated.RemoveCompleted)
+	assert.False(t, updated.PixeldrainEnabled)
+	assert.Equal(t, 5120, updated.SpeedLimitKBps)
 	assert.Equal(t, 2, updated.MaxConcurrent)
+
+	// Negative speed limit rejected.
+	_, err = svc.UpdateGetComicsConfig(ctx, indexer.GetComicsConfig{
+		Enabled:        true,
+		BaseURL:        "https://getcomics.org",
+		SpeedLimitKBps: -10,
+	})
+	require.Error(t, err)
 
 	// Invalid base URL rejected.
 	_, err = svc.UpdateGetComicsConfig(ctx, indexer.GetComicsConfig{
@@ -260,6 +274,48 @@ func TestResolveGetComicsDownloadURL(t *testing.T) {
 	assert.ErrorIs(t, err, indexer.ErrNoDirectLink)
 	assert.Contains(t, err.Error(), "PIXELDRAIN")
 	assert.Contains(t, err.Error(), "MEGA")
+
+	// With Pixeldrain enabled, candidates include GetComics primary first and Pixeldrain second as fallback.
+	cands, err := indexer.ResolveGetComicsDownloadCandidates(sampleGetComicsPostHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, cands, 2)
+	assert.Equal(t, "getcomics", cands[0].Host)
+	assert.Equal(t, "https://getcomics.org/dls/main-server-token", cands[0].URL)
+	assert.Equal(t, "pixeldrain", cands[1].Host)
+	assert.Equal(t, "https://getcomics.org/dls/pixeldrain-token", cands[1].URL)
+
+	// Pixeldrain-only post succeeds when Pixeldrain is enabled and fails when disabled.
+	pdOnly, err := indexer.ResolveGetComicsDownloadCandidates(sampleGetComicsThirdPartyOnlyHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, pdOnly, 1)
+	assert.Equal(t, "pixeldrain", pdOnly[0].Host)
+	assert.Equal(t, "https://getcomics.org/dls/pixeldrain-only", pdOnly[0].URL)
+
+	_, err = indexer.ResolveGetComicsDownloadCandidates(sampleGetComicsThirdPartyOnlyHTML, "https://getcomics.org", false)
+	require.ErrorIs(t, err, indexer.ErrNoDirectLink)
+}
+
+func TestNormalizePixeldrainURL(t *testing.T) {
+	cases := []struct {
+		in     string
+		want   string
+		wantOK bool
+	}{
+		{"https://pixeldrain.com/u/pfFGK7pH", "https://pixeldrain.com/api/file/pfFGK7pH?download", true},
+		{"http://www.pixeldrain.com/d/pfFGK7pH/", "https://pixeldrain.com/api/file/pfFGK7pH?download", true},
+		{"https://pixeldrain.com/api/file/pfFGK7pH", "https://pixeldrain.com/api/file/pfFGK7pH?download", true},
+		{"https://pixeldrain.com/l/AbCd1234", "https://pixeldrain.com/api/list/AbCd1234/zip", true},
+		{"https://pixeldrain.com/api/list/AbCd1234/zip", "https://pixeldrain.com/api/list/AbCd1234/zip", true},
+		{"https://evil.pixeldrain.com.example/u/pfFGK7pH", "", false},
+		{"https://pixeldrain.com/u/../../etc/passwd", "", false},
+		{"https://pixeldrain.com/u/ab", "", false},
+		{"javascript:alert(1)", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := indexer.NormalizePixeldrainURL(tc.in)
+		assert.Equal(t, tc.wantOK, ok, "input=%q", tc.in)
+		assert.Equal(t, tc.want, got, "input=%q", tc.in)
+	}
 }
 
 func TestIsAllowedGetComicsURL(t *testing.T) {

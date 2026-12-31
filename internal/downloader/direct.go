@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -78,42 +79,88 @@ type directActiveHandle struct {
 }
 
 type directManager struct {
-	mu           sync.Mutex
-	retryMu      sync.Mutex
-	baseCtx      context.Context
-	active       map[string]directActiveHandle
-	liveProgress map[string]directLiveProgress
-	onChange     func()
+	mu             sync.Mutex
+	retryMu        sync.Mutex
+	configSyncMu   sync.Mutex
+	baseCtx        context.Context
+	active         map[string]directActiveHandle
+	liveProgress   map[string]directLiveProgress
+	speedLimitKBps int
+	speedNotify    chan struct{}
+	onChange       func()
 }
 
 func newDirectManager() *directManager {
 	return &directManager{
 		active:       make(map[string]directActiveHandle),
 		liveProgress: make(map[string]directLiveProgress),
+		speedNotify:  make(chan struct{}),
 	}
 }
 
+func (m *directManager) currentSpeedLimit() (int, <-chan struct{}) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.speedNotify == nil {
+		m.speedNotify = make(chan struct{})
+	}
+	return m.speedLimitKBps, m.speedNotify
+}
+
+func (m *directManager) setSpeedLimit(kbps int) {
+	if kbps < 0 {
+		kbps = 0
+	}
+	m.mu.Lock()
+	if m.speedLimitKBps != kbps {
+		m.speedLimitKBps = kbps
+		if m.speedNotify != nil {
+			close(m.speedNotify)
+		}
+		m.speedNotify = make(chan struct{})
+	}
+	m.mu.Unlock()
+}
+
+// SetDirectSpeedLimit updates the live direct download speed cap (KB/s, 0 = unlimited)
+// and wakes any active throttled transfers immediately so the new limit takes effect in-flight.
+func (s *Service) SetDirectSpeedLimit(kbps int) {
+	s.direct.setSpeedLimit(kbps)
+}
+
+// WithDirectConfigLock serializes GetComics config updates with direct-downloader config sync
+// so a concurrent queue dispatch or overlapping save cannot overwrite a freshly saved live speed limit.
+func (s *Service) WithDirectConfigLock(fn func() error) error {
+	s.direct.configSyncMu.Lock()
+	defer s.direct.configSyncMu.Unlock()
+	return fn()
+}
+
 type directSourceConfig struct {
-	enabled         bool
-	baseURL         string
-	downloadDir     string
-	removeCompleted bool
-	maxConcurrent   int
+	enabled           bool
+	baseURL           string
+	downloadDir       string
+	removeCompleted   bool
+	pixeldrainEnabled bool
+	speedLimitKBps    int
+	maxConcurrent     int
 }
 
 func (s *Service) loadDirectSourceConfig(ctx context.Context) (*directSourceConfig, error) {
 	var cfg directSourceConfig
-	var enabled, rem int
+	var enabled, rem, pd int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT enabled, base_url, download_dir, remove_completed, max_concurrent
+		SELECT enabled, base_url, download_dir, remove_completed, pixeldrain_enabled, speed_limit_kbps, max_concurrent
 		FROM getcomics_config WHERE id = 1`,
-	).Scan(&enabled, &cfg.baseURL, &cfg.downloadDir, &rem, &cfg.maxConcurrent)
+	).Scan(&enabled, &cfg.baseURL, &cfg.downloadDir, &rem, &pd, &cfg.speedLimitKBps, &cfg.maxConcurrent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &directSourceConfig{
-			enabled:         false,
-			baseURL:         indexer.DefaultGetComicsBaseURL,
-			removeCompleted: true,
-			maxConcurrent:   1,
+			enabled:           false,
+			baseURL:           indexer.DefaultGetComicsBaseURL,
+			removeCompleted:   true,
+			pixeldrainEnabled: true,
+			speedLimitKBps:    0,
+			maxConcurrent:     1,
 		}, nil
 	}
 	if err != nil {
@@ -121,6 +168,10 @@ func (s *Service) loadDirectSourceConfig(ctx context.Context) (*directSourceConf
 	}
 	cfg.enabled = enabled == 1
 	cfg.removeCompleted = rem == 1
+	cfg.pixeldrainEnabled = pd == 1
+	if cfg.speedLimitKBps < 0 {
+		cfg.speedLimitKBps = 0
+	}
 	if strings.TrimSpace(cfg.baseURL) == "" {
 		cfg.baseURL = indexer.DefaultGetComicsBaseURL
 	}
@@ -180,23 +231,60 @@ func (s *Service) effectiveDirectRootDir(cfg *directSourceConfig) string {
 	return s.defaultDirectRootDir()
 }
 
-// StartDirectManager initializes the background direct download manager, marks downloads
-// interrupted by a previous shutdown as errored, and resumes any queued downloads.
+// StartDirectManager initializes the background direct download manager, requeues any
+// downloads interrupted by a previous shutdown/restart (cleaning up stale partial files),
+// and starts queued downloads automatically.
 func (s *Service) StartDirectManager(ctx context.Context) {
 	s.direct.mu.Lock()
 	s.direct.baseCtx = ctx
 	s.direct.mu.Unlock()
 
+	type interruptedRow struct {
+		id, destDir, rootDir string
+	}
+	var interrupted []interruptedRow
+	if rows, err := s.db.QueryContext(ctx, `
+		SELECT id, dest_dir, root_dir FROM direct_downloads WHERE status = 'downloading'`); err == nil {
+		for rows.Next() {
+			var r interruptedRow
+			if scanErr := rows.Scan(&r.id, &r.destDir, &r.rootDir); scanErr == nil {
+				interrupted = append(interrupted, r)
+			}
+		}
+		_ = rows.Close()
+	}
+
 	now := time.Now().UTC()
-	_, _ = s.db.ExecContext(ctx, `
-		UPDATE direct_downloads
-		SET status = 'error',
-		    speed_bytes = 0,
-		    error_message = 'Download interrupted by restart — click Retry to download again',
-		    updated_at = ?
-		WHERE status = 'downloading'`, now)
+	for _, r := range interrupted {
+		if rmErr := s.safeRemoveDirectDir(ctx, r.destDir, r.rootDir); rmErr != nil {
+			slog.Warn("failed to clean interrupted direct download dir on restart", "id", r.id, "error", rmErr)
+			_, _ = s.db.ExecContext(ctx, `
+				UPDATE direct_downloads
+				SET status = 'error',
+				    speed_bytes = 0,
+				    error_message = ?,
+				    updated_at = ?
+				WHERE id = ? AND status = 'downloading'`,
+				fmt.Sprintf("failed to clean interrupted download directory: %v", redact.Error(rmErr)), now, r.id)
+			continue
+		}
+		_, _ = s.db.ExecContext(ctx, `
+			UPDATE direct_downloads
+			SET status = 'queued',
+			    resolved_url = '',
+			    save_path = '',
+			    total_bytes = 0,
+			    downloaded_bytes = 0,
+			    speed_bytes = 0,
+			    error_message = '',
+			    updated_at = ?
+			WHERE id = ? AND status = 'downloading'`, now, r.id)
+	}
 
 	s.dispatchDirectQueue()
+	if len(interrupted) > 0 {
+		s.notifyDirectChange()
+	}
 }
 
 func (s *Service) directBaseContext() context.Context {
@@ -287,7 +375,12 @@ func (s *Service) dispatchDirectQueue() {
 		return
 	}
 
+	s.direct.configSyncMu.Lock()
 	cfg, err := s.loadDirectSourceConfig(baseCtx)
+	if err == nil {
+		s.direct.setSpeedLimit(cfg.speedLimitKBps)
+	}
+	s.direct.configSyncMu.Unlock()
 	if err != nil {
 		return
 	}
@@ -302,7 +395,7 @@ func (s *Service) dispatchDirectQueue() {
 
 	slots := maxConc - activeCount
 	rows, err := s.db.QueryContext(baseCtx, `
-		SELECT id, title, page_url, dest_dir
+		SELECT id, title, page_url, root_dir, dest_dir
 		FROM direct_downloads
 		WHERE status = 'queued'
 		ORDER BY created_at ASC
@@ -311,12 +404,12 @@ func (s *Service) dispatchDirectQueue() {
 		return
 	}
 	type queuedJob struct {
-		id, title, pageURL, destDir string
+		id, title, pageURL, rootDir, destDir string
 	}
 	var toStart []queuedJob
 	for rows.Next() {
 		var j queuedJob
-		if scanErr := rows.Scan(&j.id, &j.title, &j.pageURL, &j.destDir); scanErr == nil {
+		if scanErr := rows.Scan(&j.id, &j.title, &j.pageURL, &j.rootDir, &j.destDir); scanErr == nil {
 			toStart = append(toStart, j)
 		}
 	}
@@ -363,7 +456,7 @@ func (s *Service) dispatchDirectQueue() {
 			continue
 		}
 
-		go s.runDirectDownload(jobCtx, doneCh, job.id, job.title, job.pageURL, job.destDir, cfg.baseURL)
+		go s.runDirectDownload(jobCtx, doneCh, job.id, job.title, job.pageURL, job.rootDir, job.destDir, cfg)
 	}
 	if requeueDispatch {
 		go s.dispatchDirectQueue()
@@ -481,131 +574,263 @@ func (s *Service) newDirectHTTPClient(streaming bool) *http.Client {
 	}
 }
 
-func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, id, title, pageURL, destDir, baseURL string) {
-	defer func() {
-		s.direct.mu.Lock()
-		delete(s.direct.active, id)
-		delete(s.direct.liveProgress, id)
-		s.direct.mu.Unlock()
-		close(doneCh)
-		s.notifyDirectChange()
-		s.dispatchDirectQueue()
-	}()
+type directSpeedLimiter struct {
+	mgr      *directManager
+	lastKBps int
+	rate     float64 // bytes per second
+	burst    float64 // max burst bytes
+	tokens   float64
+	last     time.Time
+}
 
-	fail := func(err error) {
-		if ctx.Err() != nil {
-			// Cancelled or shutting down; CancelDirectDownload handles cleanup.
-			return
+func newDirectSpeedLimiter(mgr *directManager) *directSpeedLimiter {
+	return &directSpeedLimiter{
+		mgr:  mgr,
+		last: time.Now(),
+	}
+}
+
+func directReadChunkSize(kbps int) int {
+	const maxBuf = 64 * 1024
+	if kbps <= 0 || kbps >= 256 {
+		return maxBuf
+	}
+	chunk := (kbps * 1024) / 4
+	if chunk < 4096 {
+		chunk = 4096
+	}
+	if chunk > maxBuf {
+		chunk = maxBuf
+	}
+	return chunk
+}
+
+func (l *directSpeedLimiter) currentReadChunkSize() int {
+	if l == nil || l.mgr == nil {
+		return 64 * 1024
+	}
+	kbps, _ := l.mgr.currentSpeedLimit()
+	return directReadChunkSize(kbps)
+}
+
+func (l *directSpeedLimiter) wait(ctx context.Context, n int) error {
+	if l == nil || l.mgr == nil || n <= 0 {
+		return nil
+	}
+	kbps, notifyCh := l.mgr.currentSpeedLimit()
+	if kbps <= 0 {
+		l.lastKBps = 0
+		l.rate = 0
+		l.tokens = 0
+		l.last = time.Now()
+		return nil
+	}
+	now := time.Now()
+	if kbps != l.lastKBps {
+		l.lastKBps = kbps
+		l.rate = float64(kbps) * 1024
+		l.burst = l.rate / 4
+		if l.burst < 4096 {
+			l.burst = 4096
 		}
-		cleanErr := redact.Error(err)
-		msg := cleanErr.Error()
-		slog.Warn("direct download failed", "id", id, "title", title, "error", msg)
-		_, _ = s.db.ExecContext(context.Background(), `
-			UPDATE direct_downloads
-			SET status = 'error', speed_bytes = 0, error_message = ?, updated_at = ?
-			WHERE id = ? AND status = 'downloading'`,
-			msg, time.Now().UTC(), id,
-		)
+		if l.burst > 64*1024 {
+			l.burst = 64 * 1024
+		}
+		l.tokens = 0
+		l.last = now
+	} else {
+		elapsed := now.Sub(l.last).Seconds()
+		l.last = now
+		if elapsed > 0 {
+			l.tokens += elapsed * l.rate
+			if l.tokens > l.burst {
+				l.tokens = l.burst
+			}
+		}
+	}
+	l.tokens -= float64(n)
+	if l.tokens >= 0 {
+		return nil
+	}
+	waitDur := time.Duration((-l.tokens / l.rate) * float64(time.Second))
+	if waitDur <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(waitDur)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-notifyCh:
+		// Speed limit changed mid-transfer; wake immediately so the new cap applies on the next chunk.
+		l.last = time.Now()
+		l.tokens = 0
+		return nil
+	case <-timer.C:
+		l.last = time.Now()
+		l.tokens = 0
+		return nil
+	}
+}
+
+func (s *Service) resolvePixeldrainDownloadURL(ctx context.Context, rawURL, pageURL string) (string, error) {
+	s.directMu.Lock()
+	allowPrivate := s.allowPrivateDirect
+	s.directMu.Unlock()
+
+	if apiURL, ok := indexer.NormalizePixeldrainURLWithHostPolicy(rawURL, allowPrivate); ok {
+		return apiURL, nil
 	}
 
-	// Step 1: Fetch article HTML and resolve the primary GetComics download link.
-	pageClient := s.newDirectHTTPClient(false)
-	pageReq, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
-	if err != nil {
-		fail(err)
-		return
-	}
-	pageReq.Header.Set("User-Agent", indexer.GetComicsUserAgent)
-	pageReq.Header.Set("Accept", "text/html,application/xhtml+xml")
-
-	pageResp, err := pageClient.Do(pageReq)
-	if err != nil {
-		fail(fmt.Errorf("fetch GetComics page: %w", redact.Error(err)))
-		return
-	}
-	pageBytes, readErr := io.ReadAll(io.LimitReader(pageResp.Body, maxDirectPageBytes))
-	_ = pageResp.Body.Close()
-	if readErr != nil {
-		fail(fmt.Errorf("read GetComics page: %w", readErr))
-		return
-	}
-	pageHTML := string(pageBytes)
-	if indexer.DetectChallengeResponse(pageResp, pageHTML) {
-		fail(indexer.ErrChallengeBlocked)
-		return
-	}
-	if pageResp.StatusCode >= 400 {
-		fail(fmt.Errorf("GetComics page returned HTTP %d", pageResp.StatusCode))
-		return
+	// Follow GetComics /dls/... wrapper redirects step-by-step without fetching the Pixeldrain HTML page.
+	client := s.newDirectHTTPClient(false)
+	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 
-	resolvedURL, err := indexer.ResolveGetComicsDownloadURL(pageHTML, baseURL)
-	if err != nil {
-		fail(err)
-		return
+	curURL := rawURL
+	for hop := 0; hop < directMaxRedirects; hop++ {
+		if _, valErr := netutil.ValidateHTTPURL(curURL); valErr != nil {
+			return "", fmt.Errorf("invalid Pixeldrain redirect URL: %w", valErr)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, curURL, nil)
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("User-Agent", indexer.GetComicsUserAgent)
+		req.Header.Set("Referer", pageURL)
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", fmt.Errorf("resolve Pixeldrain link: %w", redact.Error(err))
+		}
+		loc := strings.TrimSpace(resp.Header.Get("Location"))
+		status := resp.StatusCode
+		var snippet string
+		if status >= 400 || status < 300 {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			snippet = string(b)
+		}
+		_ = resp.Body.Close()
+
+		if indexer.DetectChallengeResponse(resp, snippet) {
+			return "", indexer.ErrChallengeBlocked
+		}
+		if status >= 300 && status < 400 && loc != "" {
+			baseParsed, parseErr := url.Parse(curURL)
+			if parseErr != nil {
+				return "", parseErr
+			}
+			nextParsed, parseErr := baseParsed.Parse(loc)
+			if parseErr != nil {
+				return "", parseErr
+			}
+			nextURL := nextParsed.String()
+			if apiURL, ok := indexer.NormalizePixeldrainURLWithHostPolicy(nextURL, allowPrivate); ok {
+				return apiURL, nil
+			}
+			curURL = nextURL
+			continue
+		}
+		if status >= 400 {
+			return "", fmt.Errorf("Pixeldrain redirect returned HTTP %d", status)
+		}
+		return "", errors.New("Pixeldrain link did not resolve to a supported Pixeldrain file or list URL")
 	}
+	return "", errors.New("too many redirects while resolving Pixeldrain link")
+}
+
+func formatPixeldrainHTTPError(status int, body []byte) error {
+	var payload struct {
+		Value   string `json:"value"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &payload) == nil {
+		msg := strings.TrimSpace(payload.Message)
+		if msg == "" {
+			msg = strings.TrimSpace(payload.Value)
+		}
+		if msg != "" {
+			return fmt.Errorf("Pixeldrain returned HTTP %d: %s", status, msg)
+		}
+	}
+	return fmt.Errorf("Pixeldrain returned HTTP %d", status)
+}
+
+func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL, destDir string, cand indexer.GetComicsDownloadCandidate) (int64, int64, error) {
+	resolvedURL := cand.URL
+	if cand.Host == "pixeldrain" {
+		var err error
+		resolvedURL, err = s.resolvePixeldrainDownloadURL(ctx, cand.URL, pageURL)
+		if err != nil {
+			return 0, 0, err
+		}
+	}
+
 	_, _ = s.db.ExecContext(ctx, `
 		UPDATE direct_downloads SET resolved_url = ?, updated_at = ? WHERE id = ?`,
 		resolvedURL, time.Now().UTC(), id,
 	)
 
-	// Step 2: Stream the resolved file safely to disk.
 	dlClient := s.newDirectHTTPClient(true)
 	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, resolvedURL, nil)
 	if err != nil {
-		fail(err)
-		return
+		return 0, 0, err
 	}
 	dlReq.Header.Set("User-Agent", indexer.GetComicsUserAgent)
-	dlReq.Header.Set("Referer", pageURL)
+	if cand.Host != "pixeldrain" {
+		dlReq.Header.Set("Referer", pageURL)
+	}
 
 	dlResp, err := dlClient.Do(dlReq)
 	if err != nil {
-		fail(fmt.Errorf("download archive: %w", redact.Error(err)))
-		return
+		return 0, 0, fmt.Errorf("download archive: %w", redact.Error(err))
 	}
 	defer func() { _ = dlResp.Body.Close() }()
 
 	ct := strings.ToLower(strings.TrimSpace(dlResp.Header.Get("Content-Type")))
 	if indexer.DetectChallengeResponse(dlResp, "") {
-		fail(indexer.ErrChallengeBlocked)
-		return
+		return 0, 0, indexer.ErrChallengeBlocked
 	}
 	if dlResp.StatusCode >= 400 {
-		fail(fmt.Errorf("download server returned HTTP %d", dlResp.StatusCode))
-		return
+		if cand.Host == "pixeldrain" {
+			snippet, _ := io.ReadAll(io.LimitReader(dlResp.Body, 4096))
+			return 0, 0, formatPixeldrainHTTPError(dlResp.StatusCode, snippet)
+		}
+		return 0, 0, fmt.Errorf("download server returned HTTP %d", dlResp.StatusCode)
 	}
 	if strings.Contains(ct, "text/html") {
 		snippet, _ := io.ReadAll(io.LimitReader(dlResp.Body, 4096))
 		if indexer.DetectChallengeResponse(dlResp, string(snippet)) {
-			fail(indexer.ErrChallengeBlocked)
-			return
+			return 0, 0, indexer.ErrChallengeBlocked
 		}
-		fail(errors.New("remote server returned HTML instead of a comic archive"))
-		return
+		return 0, 0, errors.New("remote server returned HTML instead of a comic archive")
+	}
+	if cand.Host == "pixeldrain" && strings.Contains(ct, "application/json") {
+		snippet, _ := io.ReadAll(io.LimitReader(dlResp.Body, 4096))
+		return 0, 0, formatPixeldrainHTTPError(dlResp.StatusCode, snippet)
 	}
 	if dlResp.ContentLength > maxDirectDownloadBytes {
-		fail(fmt.Errorf("archive size (%d bytes) exceeds maximum allowed limit", dlResp.ContentLength))
-		return
+		return 0, 0, fmt.Errorf("archive size (%d bytes) exceeds maximum allowed limit", dlResp.ContentLength)
 	}
 
+	if st, statErr := os.Lstat(destDir); statErr == nil && st.Mode()&os.ModeSymlink != 0 {
+		return 0, 0, errors.New("refusing to write into symlinked direct download directory")
+	}
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		fail(fmt.Errorf("create download directory: %w", err))
-		return
+		return 0, 0, fmt.Errorf("create download directory: %w", err)
 	}
 
 	filename := deriveDirectFilename(dlResp, title)
 	finalPath := filepath.Join(destDir, filename)
 	if err := files.EnsurePathConfined(destDir, finalPath, false); err != nil {
-		fail(fmt.Errorf("unsafe download filename: %w", err))
-		return
+		return 0, 0, fmt.Errorf("unsafe download filename: %w", err)
 	}
 	partPath := finalPath + ".part"
 
 	outFile, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		fail(fmt.Errorf("create temporary file: %w", err))
-		return
+		return 0, 0, fmt.Errorf("create temporary file: %w", err)
 	}
 
 	totalBytes := dlResp.ContentLength
@@ -613,14 +838,16 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 		totalBytes = 0
 	}
 
+	limiter := newDirectSpeedLimiter(s.direct)
+
 	var (
-		downloaded   int64
-		windowBytes  int64
-		windowStart  = time.Now()
-		lastDBFlush  = time.Now()
-		headerBuf    = make([]byte, 0, 16)
-		buf          = make([]byte, 64*1024)
-		copyErr      error
+		downloaded  int64
+		windowBytes int64
+		windowStart = time.Now()
+		lastDBFlush = time.Now()
+		headerBuf   = make([]byte, 0, 16)
+		buf         = make([]byte, 64*1024)
+		copyErr     error
 	)
 
 	s.direct.mu.Lock()
@@ -635,7 +862,8 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 			copyErr = ctx.Err()
 			break
 		}
-		n, rErr := dlResp.Body.Read(buf)
+		readLen := limiter.currentReadChunkSize()
+		n, rErr := dlResp.Body.Read(buf[:readLen])
 		if n > 0 {
 			if downloaded+int64(n) > maxDirectDownloadBytes {
 				copyErr = errors.New("downloaded archive exceeded maximum allowed size limit")
@@ -650,6 +878,10 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 			}
 			if _, wErr := outFile.Write(buf[:n]); wErr != nil {
 				copyErr = wErr
+				break
+			}
+			if waitErr := limiter.wait(ctx, n); waitErr != nil {
+				copyErr = waitErr
 				break
 			}
 			downloaded += int64(n)
@@ -698,24 +930,20 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 	closeErr := outFile.Close()
 	if copyErr != nil {
 		_ = os.Remove(partPath)
-		fail(fmt.Errorf("stream archive: %w", copyErr))
-		return
+		return 0, 0, fmt.Errorf("stream archive: %w", copyErr)
 	}
 	if closeErr != nil {
 		_ = os.Remove(partPath)
-		fail(fmt.Errorf("close archive: %w", closeErr))
-		return
+		return 0, 0, fmt.Errorf("close archive: %w", closeErr)
 	}
 
-	// Step 3: Validate magic bytes so HTML error pages or corrupt payloads are rejected before import.
+	// Validate magic bytes so HTML error pages or corrupt payloads are rejected before import.
 	magicKind := detectArchiveMagic(headerBuf)
 	if magicKind == "" {
 		_ = os.Remove(partPath)
-		fail(errors.New("downloaded file is not a valid comic archive (expected CBZ/CBR/PDF/ZIP)"))
-		return
+		return 0, 0, errors.New("downloaded file is not a valid comic archive (expected CBZ/CBR/PDF/ZIP)")
 	}
 
-	// Ensure final filename has an extension matching what we downloaded (if unknown/missing).
 	ext := strings.ToLower(filepath.Ext(finalPath))
 	if ext != ".cbz" && ext != ".cbr" && ext != ".pdf" && ext != ".zip" {
 		switch magicKind {
@@ -732,22 +960,126 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 
 	if err := os.Rename(partPath, finalPath); err != nil {
 		_ = os.Remove(partPath)
-		fail(fmt.Errorf("finalize downloaded file: %w", err))
-		return
+		return 0, 0, fmt.Errorf("finalize downloaded file: %w", err)
 	}
 
-	// Step 4: Inspect ZIP archives (both explicit .zip and unnamed ZIP downloads) to extract
+	// Inspect ZIP archives (both explicit .zip and unnamed ZIP downloads) to extract
 	// multi-issue packs or rename image-only ZIPs to .cbz.
 	if magicKind == "zip" && (strings.EqualFold(filepath.Ext(finalPath), ".zip") || !strings.EqualFold(filepath.Ext(finalPath), ".cbz")) {
 		if err := normalizeDownloadedZip(ctx, finalPath, destDir); err != nil {
-			fail(err)
-			return
+			_ = os.Remove(finalPath)
+			return 0, 0, err
 		}
 	}
 
 	if totalBytes == 0 {
 		totalBytes = downloaded
 	}
+	return totalBytes, downloaded, nil
+}
+
+func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, id, title, pageURL, rootDir, destDir string, cfg *directSourceConfig) {
+	defer func() {
+		s.direct.mu.Lock()
+		delete(s.direct.active, id)
+		delete(s.direct.liveProgress, id)
+		s.direct.mu.Unlock()
+		close(doneCh)
+		s.notifyDirectChange()
+		s.dispatchDirectQueue()
+	}()
+
+	fail := func(err error) {
+		if ctx.Err() != nil {
+			// Cancelled or shutting down; CancelDirectDownload handles user cancel and StartDirectManager requeues restarts.
+			return
+		}
+		cleanErr := redact.Error(err)
+		msg := cleanErr.Error()
+		slog.Warn("direct download failed", "id", id, "title", title, "error", msg)
+		_, _ = s.db.ExecContext(context.Background(), `
+			UPDATE direct_downloads
+			SET status = 'error', speed_bytes = 0, error_message = ?, updated_at = ?
+			WHERE id = ? AND status = 'downloading'`,
+			msg, time.Now().UTC(), id,
+		)
+	}
+
+	// Step 1: Fetch article HTML and resolve ordered download candidates (GetComics primary, optional Pixeldrain fallback).
+	pageClient := s.newDirectHTTPClient(false)
+	pageReq, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	if err != nil {
+		fail(err)
+		return
+	}
+	pageReq.Header.Set("User-Agent", indexer.GetComicsUserAgent)
+	pageReq.Header.Set("Accept", "text/html,application/xhtml+xml")
+
+	pageResp, err := pageClient.Do(pageReq)
+	if err != nil {
+		fail(fmt.Errorf("fetch GetComics page: %w", redact.Error(err)))
+		return
+	}
+	pageBytes, readErr := io.ReadAll(io.LimitReader(pageResp.Body, maxDirectPageBytes))
+	_ = pageResp.Body.Close()
+	if readErr != nil {
+		fail(fmt.Errorf("read GetComics page: %w", readErr))
+		return
+	}
+	pageHTML := string(pageBytes)
+	if indexer.DetectChallengeResponse(pageResp, pageHTML) {
+		fail(indexer.ErrChallengeBlocked)
+		return
+	}
+	if pageResp.StatusCode >= 400 {
+		fail(fmt.Errorf("GetComics page returned HTTP %d", pageResp.StatusCode))
+		return
+	}
+
+	candidates, err := indexer.ResolveGetComicsDownloadCandidates(pageHTML, cfg.baseURL, cfg.pixeldrainEnabled)
+	if err != nil {
+		fail(err)
+		return
+	}
+
+	// Step 2: Try candidates in order (primary GetComics link first, falling back to Pixeldrain if primary fails).
+	var (
+		totalBytes int64
+		downloaded int64
+		lastErr    error
+	)
+	for i, cand := range candidates {
+		if ctx.Err() != nil {
+			return
+		}
+		totalBytes, downloaded, lastErr = s.streamDirectCandidate(ctx, id, title, pageURL, destDir, cand)
+		if lastErr == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if i+1 < len(candidates) {
+			slog.Warn("direct download candidate failed, trying fallback",
+				"id", id, "title", title, "failed_host", cand.Host, "next_host", candidates[i+1].Host, "error", redact.Error(lastErr))
+			if rmErr := s.safeRemoveDirectDir(ctx, destDir, rootDir); rmErr != nil {
+				slog.Warn("failed to clean partial dir before fallback candidate", "id", id, "error", rmErr)
+				lastErr = fmt.Errorf("clean partial download directory before fallback: %w", rmErr)
+				break
+			}
+			s.direct.mu.Lock()
+			s.direct.liveProgress[id] = directLiveProgress{}
+			s.direct.mu.Unlock()
+			_, _ = s.db.ExecContext(ctx, `
+				UPDATE direct_downloads SET downloaded_bytes = 0, total_bytes = 0, speed_bytes = 0, updated_at = ?
+				WHERE id = ?`, time.Now().UTC(), id)
+		}
+	}
+	if lastErr != nil {
+		fail(lastErr)
+		return
+	}
+
 	now := time.Now().UTC()
 	_, err = s.db.ExecContext(context.Background(), `
 		UPDATE direct_downloads

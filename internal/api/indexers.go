@@ -22,11 +22,13 @@ type GetComicsConfigOutput struct {
 
 type UpdateGetComicsInput struct {
 	Body struct {
-		Enabled         bool   `json:"enabled"`
-		BaseURL         string `json:"base_url,omitempty"`
-		DownloadDir     string `json:"download_dir,omitempty"`
-		RemoveCompleted *bool  `json:"remove_completed,omitempty"`
-		MaxConcurrent   int    `json:"max_concurrent,omitempty"`
+		Enabled           bool   `json:"enabled"`
+		BaseURL           string `json:"base_url,omitempty"`
+		DownloadDir       string `json:"download_dir,omitempty"`
+		RemoveCompleted   *bool  `json:"remove_completed,omitempty"`
+		PixeldrainEnabled *bool  `json:"pixeldrain_enabled,omitempty"`
+		SpeedLimitKBps    *int   `json:"speed_limit_kbps,omitempty"`
+		MaxConcurrent     int    `json:"max_concurrent,omitempty"`
 	}
 }
 
@@ -270,10 +272,6 @@ func (s *Server) registerIndexerRoutes() {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
-		existing, err := s.indexers.GetGetComicsConfig(ctx)
-		if err != nil {
-			return nil, huma.Error500InternalServerError("failed to load GetComics config", err)
-		}
 
 		dlDir := strings.TrimSpace(in.Body.DownloadDir)
 		if dlDir != "" {
@@ -287,24 +285,55 @@ func (s *Server) registerIndexerRoutes() {
 			dlDir = validatedDir
 		}
 
-		removeCompleted := existing.RemoveCompleted
-		if in.Body.RemoveCompleted != nil {
-			removeCompleted = *in.Body.RemoveCompleted
-		}
-		maxConc := in.Body.MaxConcurrent
-		if maxConc == 0 {
-			maxConc = existing.MaxConcurrent
+		var updated *indexer.GetComicsConfig
+		runUpdate := func() error {
+			existing, err := s.indexers.GetGetComicsConfig(ctx)
+			if err != nil {
+				return huma.Error500InternalServerError("failed to load GetComics config", err)
+			}
+
+			removeCompleted := existing.RemoveCompleted
+			if in.Body.RemoveCompleted != nil {
+				removeCompleted = *in.Body.RemoveCompleted
+			}
+			pixeldrainEnabled := existing.PixeldrainEnabled
+			if in.Body.PixeldrainEnabled != nil {
+				pixeldrainEnabled = *in.Body.PixeldrainEnabled
+			}
+			speedLimitKBps := existing.SpeedLimitKBps
+			if in.Body.SpeedLimitKBps != nil {
+				speedLimitKBps = *in.Body.SpeedLimitKBps
+			}
+			maxConc := in.Body.MaxConcurrent
+			if maxConc == 0 {
+				maxConc = existing.MaxConcurrent
+			}
+
+			saved, err := s.indexers.UpdateGetComicsConfig(ctx, indexer.GetComicsConfig{
+				Enabled:           in.Body.Enabled,
+				BaseURL:           in.Body.BaseURL,
+				DownloadDir:       dlDir,
+				RemoveCompleted:   removeCompleted,
+				PixeldrainEnabled: pixeldrainEnabled,
+				SpeedLimitKBps:    speedLimitKBps,
+				MaxConcurrent:     maxConc,
+			})
+			if err != nil {
+				return huma.Error400BadRequest(err.Error())
+			}
+			if s.downloaders != nil {
+				s.downloaders.SetDirectSpeedLimit(saved.SpeedLimitKBps)
+			}
+			updated = saved
+			return nil
 		}
 
-		updated, err := s.indexers.UpdateGetComicsConfig(ctx, indexer.GetComicsConfig{
-			Enabled:         in.Body.Enabled,
-			BaseURL:         in.Body.BaseURL,
-			DownloadDir:     dlDir,
-			RemoveCompleted: removeCompleted,
-			MaxConcurrent:   maxConc,
-		})
-		if err != nil {
-			return nil, huma.Error400BadRequest(err.Error())
+		if s.downloaders != nil {
+			if err := s.downloaders.WithDirectConfigLock(runUpdate); err != nil {
+				return nil, err
+			}
+		} else if err := runUpdate(); err != nil {
+			return nil, err
 		}
 		return &GetComicsConfigOutput{Body: updated}, nil
 	})
