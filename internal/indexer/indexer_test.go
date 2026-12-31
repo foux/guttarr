@@ -118,6 +118,26 @@ func TestParseReleaseTitleUnicodeAndPrecedence(t *testing.T) {
 	compactHash := indexer.ParseReleaseTitle("Saga#067 Vol.2 (2026) (CBZ)")
 	assert.Equal(t, "volume", compactHash.IssueType)
 	assert.Equal(t, "67", compactHash.IssueNumber)
+
+	// Collected editions (TPB / HC / Trade Paperback / Compendium) must parse as omnibus,
+	// even when "Vol. 1" appears earlier in the title, so they never match single issue #1.
+	tpb1 := indexer.ParseReleaseTitle("Hellboy in Hell Vol. 1 – The Descent (TPB)")
+	assert.Equal(t, "omnibus", tpb1.IssueType)
+	assert.Equal(t, "INT1", tpb1.IssueNumber)
+	assert.False(t, tpb1.IsPack)
+
+	tpb2 := indexer.ParseReleaseTitle("Absolute Batman Vol. 1 – The Zoo (TPB) (2025)")
+	assert.Equal(t, "omnibus", tpb2.IssueType)
+	assert.Equal(t, "INT1", tpb2.IssueNumber)
+	assert.Equal(t, 2025, tpb2.Year)
+
+	hc1 := indexer.ParseReleaseTitle("Batman Vol. 2 (HC) (2024)")
+	assert.Equal(t, "omnibus", hc1.IssueType)
+	assert.Equal(t, "INT2", hc1.IssueNumber)
+
+	comp1 := indexer.ParseReleaseTitle("Invincible Compendium Vol. 1 (2011)")
+	assert.Equal(t, "omnibus", comp1.IssueType)
+	assert.Equal(t, "INT1", comp1.IssueNumber)
 }
 
 func TestFetchRSSFeedQueriesEmptyProwlarrAndTorznab(t *testing.T) {

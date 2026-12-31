@@ -154,6 +154,7 @@ type rssSeriesMeta struct {
 	providerTitle string
 	aliases       []string
 	monitored     bool
+	startYear     int
 	effectiveLang string // uppercase ISO 639-1, e.g. "FR", "EN", ""
 }
 
@@ -170,16 +171,18 @@ func (m rssSeriesMeta) allTitles() []string {
 }
 
 type rssIssueRow struct {
-	id         string
-	seriesID   string
-	number     string
-	normNum    string
-	issueType  string
-	title      string
-	foldedName string
-	status     string
-	monitored  bool
-	hasFile    bool
+	id          string
+	seriesID    string
+	number      string
+	normNum     string
+	issueType   string
+	title       string
+	foldedName  string
+	releaseDate string
+	releaseYear int
+	status      string
+	monitored   bool
+	hasFile     bool
 }
 
 func (s *Service) loadRSSMatchingContext(ctx context.Context) (
@@ -198,7 +201,7 @@ func (s *Service) loadRSSMatchingContext(ctx context.Context) (
 	// 1. Load all series with effective language (explicit series override or metadata provider default),
 	// publisher, and configured custom search aliases.
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT s.id, COALESCE(NULLIF(s.custom_title, ''), s.title), s.title, s.monitored,
+		SELECT s.id, COALESCE(NULLIF(s.custom_title, ''), s.title), s.title, s.monitored, s.start_year,
 		       COALESCE(NULLIF(s.language_iso, ''), mp.default_language_iso, ''),
 		       COALESCE(s.search_aliases, '[]'),
 		       COALESCE(s.publisher, '')
@@ -211,7 +214,7 @@ func (s *Service) loadRSSMatchingContext(ctx context.Context) (
 		var sm rssSeriesMeta
 		var mon int
 		var provTitle, lang, aliasesRaw, publisher string
-		if scanErr := rows.Scan(&sm.id, &sm.title, &provTitle, &mon, &lang, &aliasesRaw, &publisher); scanErr == nil {
+		if scanErr := rows.Scan(&sm.id, &sm.title, &provTitle, &mon, &sm.startYear, &lang, &aliasesRaw, &publisher); scanErr == nil {
 			sm.providerTitle = provTitle
 			sm.monitored = mon == 1
 			sm.effectiveLang = strings.ToUpper(strings.TrimSpace(lang))
@@ -227,9 +230,9 @@ func (s *Service) loadRSSMatchingContext(ctx context.Context) (
 	}
 	_ = rows.Close()
 
-	// 2. Load issues for all series (plus writers/artists and non-generic titles for strict matching).
+	// 2. Load issues for all series (plus writers/artists, release_date, and non-generic titles for strict matching).
 	iRows, err := s.db.QueryContext(ctx, `
-		SELECT i.id, i.series_id, i.number, i.issue_type, i.title, i.status, i.monitored,
+		SELECT i.id, i.series_id, i.number, i.issue_type, i.title, COALESCE(i.release_date, ''), i.status, i.monitored,
 		       EXISTS(SELECT 1 FROM book_files bf WHERE bf.issue_id = i.id) AS has_file,
 		       COALESCE(i.writers, ''), COALESCE(i.artists, '')
 		FROM issues i`)
@@ -242,8 +245,9 @@ func (s *Service) loadRSSMatchingContext(ctx context.Context) (
 		var r rssIssueRow
 		var mon, hf int
 		var writers, artists string
-		if scanErr := iRows.Scan(&r.id, &r.seriesID, &r.number, &r.issueType, &r.title, &r.status, &mon, &hf, &writers, &artists); scanErr == nil {
+		if scanErr := iRows.Scan(&r.id, &r.seriesID, &r.number, &r.issueType, &r.title, &r.releaseDate, &r.status, &mon, &hf, &writers, &artists); scanErr == nil {
 			r.normNum = normalizeIssueKey(r.number)
+			r.releaseYear = indexer.ExtractYearFromDate(r.releaseDate)
 			r.monitored = mon == 1
 			r.hasFile = hf == 1
 			if authorsBySeries[r.seriesID] == nil {
@@ -352,24 +356,20 @@ func matchRSSSingleIssue(rel indexer.Release, seriesTitles []string, issues []rs
 		}
 	}
 
-	// Standalone one-shot fallback: when the release has no volume/special/omnibus number
-	// and no conflicting standalone issue number (e.g. rejecting "Sol 02 (2020) FR CBZ" while
-	// preserving digits in series titles like "District 14"), match a sole oneshot issue directly.
+	// Standalone one-shot / sole single-issue fallback (e.g. Bedetheque oneshot or Comic Vine
+	// single-issue one-shot listed as #1 with issue_type='issue'): when the release has no explicit
+	// volume/special/omnibus number and no conflicting standalone issue number, match directly.
 	if rel.Parsed.IssueType == "volume" && !indexer.HasStandaloneIssueNumber(rel.Title, seriesTitles...) {
-		var oneShot *rssIssueRow
-		oneShotCount := 0
-		hasOtherRegular := false
+		var sole *rssIssueRow
+		regularCount := 0
 		for i := range issues {
-			switch issues[i].issueType {
-			case "oneshot":
-				oneShot = &issues[i]
-				oneShotCount++
-			case "", "volume", "issue":
-				hasOtherRegular = true
+			if isRegularIssueType(issues[i].issueType) {
+				sole = &issues[i]
+				regularCount++
 			}
 		}
-		if oneShotCount == 1 && !hasOtherRegular {
-			return oneShot
+		if regularCount == 1 && sole != nil && (sole.issueType == "oneshot" || sole.normNum == "1") {
+			return sole
 		}
 	}
 	return nil
@@ -482,12 +482,21 @@ func (s *Service) executeRSSSync(ctx context.Context, cfg RSSSyncSettings, dryRu
 			var wantedNums []string
 			downloadingCount := 0
 			ownedCount := 0
+			var packMinYear, packMaxYear int
 			for _, iss := range issues {
 				if !isRegularIssueType(iss.issueType) {
 					continue
 				}
 				if !rel.Parsed.CoversIssue(iss.number) {
 					continue
+				}
+				if iss.releaseYear > 0 {
+					if packMinYear == 0 || iss.releaseYear < packMinYear {
+						packMinYear = iss.releaseYear
+					}
+					if iss.releaseYear > packMaxYear {
+						packMaxYear = iss.releaseYear
+					}
 				}
 				if iss.hasFile {
 					ownedCount++
@@ -534,6 +543,19 @@ func (s *Service) executeRSSSync(ctx context.Context, cfg RSSSyncSettings, dryRu
 			if ok, reason := checkReleaseFilters(); !ok {
 				d.Decision = "skip"
 				d.Reason = reason
+				decisions[i] = d
+				continue
+			}
+
+			if !indexer.ReleaseYearMatchesPack(rel.Parsed.Year, packMinYear, packMaxYear, sm.startYear) {
+				d.Decision = "skip"
+				if packMinYear > 0 && packMaxYear > packMinYear {
+					d.Reason = fmt.Sprintf("Year mismatch (%d ≠ issues %d–%d)", rel.Parsed.Year, packMinYear, packMaxYear)
+				} else if packMinYear > 0 {
+					d.Reason = fmt.Sprintf("Year mismatch (%d ≠ issues %d)", rel.Parsed.Year, packMinYear)
+				} else {
+					d.Reason = fmt.Sprintf("Year mismatch (%d < series %d)", rel.Parsed.Year, sm.startYear)
+				}
 				decisions[i] = d
 				continue
 			}
@@ -605,6 +627,17 @@ func (s *Service) executeRSSSync(ctx context.Context, cfg RSSSyncSettings, dryRu
 		if ok, reason := checkReleaseFilters(); !ok {
 			d.Decision = "skip"
 			d.Reason = reason
+			decisions[i] = d
+			continue
+		}
+
+		if !indexer.ReleaseYearMatchesIssue(rel.Parsed.Year, matched.releaseYear, sm.startYear) {
+			d.Decision = "skip"
+			if matched.releaseYear > 0 {
+				d.Reason = fmt.Sprintf("Year mismatch (%d ≠ issue %d)", rel.Parsed.Year, matched.releaseYear)
+			} else {
+				d.Reason = fmt.Sprintf("Year mismatch (%d < series %d)", rel.Parsed.Year, sm.startYear)
+			}
 			decisions[i] = d
 			continue
 		}

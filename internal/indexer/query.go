@@ -3,6 +3,7 @@ package indexer
 import (
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -235,4 +236,212 @@ func BuildSearchQueries(seriesTitle, issueNumber, issueTitle string, aliases ...
 	}
 
 	return queries
+}
+
+var (
+	reDateYear          = regexp.MustCompile(`^(19\d{2}|20\d{2})\b`)
+	leadingArticlesFold = []string{"les ", "des ", "the ", "une ", "le ", "la ", "un ", "an ", "l ", "a "}
+)
+
+// ExtractYearFromDate parses a leading 4-digit publication year (1900-2099) from an issue release_date.
+func ExtractYearFromDate(dateStr string) int {
+	m := reDateYear.FindStringSubmatch(strings.TrimSpace(dateStr))
+	if len(m) < 2 {
+		return 0
+	}
+	y, _ := strconv.Atoi(m[1])
+	return y
+}
+
+// IsRegularIssueType reports whether a DB issue_type represents a regular single issue/volume/one-shot.
+func IsRegularIssueType(issueType string) bool {
+	return issueType == "" || issueType == "volume" || issueType == "issue" || issueType == "oneshot"
+}
+
+// IssueTypeMatchesRelease reports whether a DB issue_type is compatible with a parsed release type.
+func IssueTypeMatchesRelease(issueType, releaseType string) bool {
+	switch releaseType {
+	case "special":
+		return issueType == "special"
+	case "omnibus":
+		return issueType == "omnibus"
+	case "volume":
+		return IsRegularIssueType(issueType)
+	default:
+		return true
+	}
+}
+
+// ReleaseYearMatchesIssue validates a release's parsed publication year against the target issue's
+// release year with a ±1 year tolerance (for cover-date skew). When the issue has no release_date,
+// releases predating seriesStartYear - 1 are rejected. Releases without a parsed year always pass.
+func ReleaseYearMatchesIssue(releaseYear, issueYear, seriesStartYear int) bool {
+	if releaseYear <= 0 {
+		return true
+	}
+	if issueYear > 0 {
+		diff := releaseYear - issueYear
+		if diff < 0 {
+			diff = -diff
+		}
+		return diff <= 1
+	}
+	if seriesStartYear > 0 && releaseYear < seriesStartYear-1 {
+		return false
+	}
+	return true
+}
+
+// ReleaseYearMatchesPack validates a pack release's parsed year against the span of issue release years
+// covered by the pack (with ±1 year tolerance). Falls back to seriesStartYear when issue years are unknown.
+func ReleaseYearMatchesPack(releaseYear, minIssueYear, maxIssueYear, seriesStartYear int) bool {
+	if releaseYear <= 0 {
+		return true
+	}
+	if minIssueYear > 0 {
+		if maxIssueYear < minIssueYear {
+			maxIssueYear = minIssueYear
+		}
+		return releaseYear >= minIssueYear-1 && releaseYear <= maxIssueYear+1
+	}
+	if seriesStartYear > 0 && releaseYear < seriesStartYear-1 {
+		return false
+	}
+	return true
+}
+
+func stripLeadingArticleFold(s string) string {
+	for _, art := range leadingArticlesFold {
+		if strings.HasPrefix(s, art) {
+			if rest := strings.TrimSpace(strings.TrimPrefix(s, art)); rest != "" {
+				return rest
+			}
+		}
+	}
+	return s
+}
+
+func foldedPrefixVariants(foldedPrefix, foldedPub string) []string {
+	seen := make(map[string]bool, 6)
+	out := make([]string, 0, 6)
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v != "" && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	add(foldedPrefix)
+	add(stripLeadingArticleFold(foldedPrefix))
+	if foldedPub != "" {
+		if strings.HasPrefix(foldedPrefix, foldedPub+" ") {
+			noPub := strings.TrimSpace(strings.TrimPrefix(foldedPrefix, foldedPub+" "))
+			add(noPub)
+			add(stripLeadingArticleFold(noPub))
+		}
+		if strings.HasSuffix(foldedPrefix, " "+foldedPub) {
+			noPub := strings.TrimSpace(strings.TrimSuffix(foldedPrefix, " "+foldedPub))
+			add(noPub)
+			add(stripLeadingArticleFold(noPub))
+		}
+	}
+	return out
+}
+
+func containsWholeFoldedPhrase(haystack, needle string) bool {
+	if haystack == "" || needle == "" {
+		return false
+	}
+	return strings.Contains(" "+haystack+" ", " "+needle+" ")
+}
+
+// MatchesSeriesPrefixStrict verifies that a release title's series prefix (before any issue/pack/year marker)
+// strictly matches one of the series titles/aliases — allowing optional leading articles, publisher prefix/suffix,
+// known album titles, or known author tokens, while rejecting spin-offs, crossovers, and unrelated series
+// (e.g. "Knight Terrors – Zatanna #1", "Zatanna – Bring Down The House #1", "DC W.I.P. – Absolute Batman #1").
+func MatchesSeriesPrefixStrict(releaseTitle string, seriesTitles []string, publisher string, knownIssueTitles []string, authorTokens map[string]bool) bool {
+	prefixes := ExtractSeriesPrefixes(releaseTitle)
+	if len(prefixes) == 0 {
+		return false
+	}
+
+	candSet := make(map[string]bool, len(seriesTitles)*4)
+	var cands []string
+	addCand := func(v string) {
+		v = strings.TrimSpace(v)
+		if v != "" && !candSet[v] {
+			candSet[v] = true
+			cands = append(cands, v)
+		}
+	}
+	for _, st := range seriesTitles {
+		raw := FoldForTitleMatch(st)
+		clean := FoldForTitleMatch(NormalizeSearchTitle(st))
+		addCand(raw)
+		addCand(stripLeadingArticleFold(raw))
+		addCand(clean)
+		addCand(stripLeadingArticleFold(clean))
+	}
+	if len(cands) == 0 {
+		return false
+	}
+
+	foldedPub := FoldForTitleMatch(publisher)
+
+	remainderMatches := func(rem string) bool {
+		rem = strings.TrimSpace(rem)
+		if rem == "" {
+			return false
+		}
+		for _, it := range knownIssueTitles {
+			if it == "" || candSet[it] {
+				continue
+			}
+			if rem == it || containsWholeFoldedPhrase(rem, it) {
+				return true
+			}
+		}
+		if len(authorTokens) > 0 {
+			matched := 0
+			for _, w := range strings.Fields(rem) {
+				if len([]rune(w)) < 3 {
+					continue
+				}
+				if !authorTokens[w] {
+					return false
+				}
+				matched++
+			}
+			if matched > 0 {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, prefixRaw := range prefixes {
+		fPrefix := FoldForTitleMatch(prefixRaw)
+		fCleanPrefix := FoldForTitleMatch(NormalizeSearchTitle(prefixRaw))
+		if fPrefix == "" && fCleanPrefix == "" {
+			continue
+		}
+		pVars := foldedPrefixVariants(fPrefix, foldedPub)
+		if fCleanPrefix != "" && fCleanPrefix != fPrefix {
+			pVars = append(pVars, foldedPrefixVariants(fCleanPrefix, foldedPub)...)
+		}
+		for _, pv := range pVars {
+			for _, cv := range cands {
+				if pv == cv {
+					return true
+				}
+				if strings.HasPrefix(pv, cv+" ") {
+					rem := strings.TrimPrefix(pv, cv+" ")
+					if remainderMatches(rem) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }

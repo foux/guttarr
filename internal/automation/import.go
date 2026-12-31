@@ -79,8 +79,12 @@ type ManualImportResult struct {
 }
 
 var (
-	reStandaloneNum = regexp.MustCompile(`(?i)(?:^|[\s._\-#(])0*(\d{1,3}(?:\.\d{1,2})?)(?:[\s._\-)]|$)`)
-	reTrailingExt   = regexp.MustCompile(`(?i)\.(?:cbz|cbr|pdf|epub)$`)
+	reStandaloneNum       = regexp.MustCompile(`(?i)(?:^|[\s._\-#(])0*(\d{1,3}(?:\.\d{1,2})?)(?:[\s._\-)]|$)`)
+	reTrailingExt         = regexp.MustCompile(`(?i)\.(?:cbz|cbr|pdf|epub)$`)
+	reFourDigitYearWord   = regexp.MustCompile(`\b(?:19|20)\d{2}\b`)
+	reFrenchElisionImport = regexp.MustCompile(`(?i)\b(?:l|d|qu|n|s|c|j|m|t)'`)
+	reTokenWithDecimal    = regexp.MustCompile(`(?:\d{1,3}\.\d{1,2}|[\p{L}\p{N}]+)`)
+	reIsIssueNumToken     = regexp.MustCompile(`^0*(\d{1,3}(?:\.\d{1,2})?)$`)
 )
 
 func formatPreferenceRank(ext string) int {
@@ -475,6 +479,100 @@ func normalizeIssueKey(num string) string {
 	return cleaned
 }
 
+// extractStandaloneNumberCandidates returns candidate standalone issue numbers from a filename.
+// When a known series title appears in the filename, numbers immediately following the series title
+// are returned left-to-right so e.g. "Hellboy in Hell 007 - The Hounds of Pluto 01 (2015)" or
+// "Miniseries 001 (of 04)" picks 007 / 001 instead of trailing arc part / denominator numbers,
+// while still skipping digits inside the series title (e.g. "District 14 03").
+func extractStandaloneNumberCandidates(baseNoExt string, seriesTitles []string) []string {
+	strippedYear := reFourDigitYearWord.ReplaceAllString(baseNoExt, " ")
+
+	// Tokenize preserving decimal numbers (e.g. "007.5") and folded words (handling accents & apostrophes).
+	foldedKeepingDots := strings.ReplaceAll(strippedYear, "’", "'")
+	foldedKeepingDots = reFrenchElisionImport.ReplaceAllString(foldedKeepingDots, " ")
+	foldedKeepingDots = strings.ReplaceAll(foldedKeepingDots, "'", "")
+	rawTokens := reTokenWithDecimal.FindAllString(foldedKeepingDots, -1)
+	tokens := make([]string, 0, len(rawTokens))
+	for _, rt := range rawTokens {
+		if reIsIssueNumToken.MatchString(rt) {
+			tokens = append(tokens, rt)
+		} else if f := indexer.FoldForTitleMatch(rt); f != "" {
+			tokens = append(tokens, strings.Fields(f)...)
+		}
+	}
+
+	// Build candidate series token sequences sorted longest-first.
+	type tokSeq struct{ toks []string }
+	var seqs []tokSeq
+	seenSeq := make(map[string]bool)
+	for _, st := range seriesTitles {
+		for _, cand := range []string{indexer.FoldForTitleMatch(st), indexer.FoldForTitleMatch(indexer.NormalizeSearchTitle(st))} {
+			if cand == "" || seenSeq[cand] {
+				continue
+			}
+			seenSeq[cand] = true
+			if fields := strings.Fields(cand); len(fields) > 0 {
+				seqs = append(seqs, tokSeq{toks: fields})
+			}
+		}
+	}
+	sort.SliceStable(seqs, func(i, j int) bool {
+		return len(seqs[i].toks) > len(seqs[j].toks)
+	})
+
+	// Locate the longest series title matching as a contiguous token slice in the filename.
+	afterSeriesIdx := -1
+	for _, seq := range seqs {
+		n := len(seq.toks)
+		if n == 0 || n > len(tokens) {
+			continue
+		}
+		for start := 0; start <= len(tokens)-n; start++ {
+			match := true
+			for k := 0; k < n; k++ {
+				if tokens[start+k] != seq.toks[k] {
+					match = false
+					break
+				}
+			}
+			if match {
+				afterSeriesIdx = start + n
+				break
+			}
+		}
+		if afterSeriesIdx >= 0 {
+			break
+		}
+	}
+
+	var out []string
+	if afterSeriesIdx >= 0 {
+		// Scan left-to-right immediately after the matched series title.
+		for _, tok := range tokens[afterSeriesIdx:] {
+			if m := reIsIssueNumToken.FindStringSubmatch(tok); len(m) >= 2 {
+				out = append(out, m[1])
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+
+	// Fallback when no series title matched (or no number followed it):
+	// if the filename starts directly with a number (e.g. "007 - The Hounds of Pluto 01.cbr"),
+	// prioritize that leading number first, then fall back right-to-left.
+	if len(tokens) > 0 {
+		if m := reIsIssueNumToken.FindStringSubmatch(tokens[0]); len(m) >= 2 {
+			out = append(out, m[1])
+		}
+	}
+	matches := reStandaloneNum.FindAllStringSubmatch(strippedYear, -1)
+	for i := len(matches) - 1; i >= 0; i-- {
+		out = append(out, matches[i][1])
+	}
+	return out
+}
+
 func matchFileAgainstIssues(fileName string, issues []issueCandidateRow, seriesTitles ...string) (issueID string, alreadyOnDisk bool) {
 	baseNoExt := reTrailingExt.ReplaceAllString(filepath.Base(strings.TrimSpace(fileName)), "")
 	parsed := indexer.ParseReleaseTitle(baseNoExt)
@@ -483,25 +581,20 @@ func matchFileAgainstIssues(fileName string, issues []issueCandidateRow, seriesT
 	if !parsed.IsPack && parsed.IssueNumber != "" {
 		want := normalizeIssueKey(parsed.IssueNumber)
 		for _, iss := range issues {
-			if iss.normNum == want {
+			if iss.normNum == want && indexer.IssueTypeMatchesRelease(iss.issueType, parsed.IssueType) {
 				return iss.id, iss.hasFile
 			}
 		}
 	}
 
-	// 2. Fallback: standalone number token in filename (e.g. "Young Black Jack 03.cbz"), excluding 4-digit years.
-	strippedYear := regexp.MustCompile(`\b(?:19|20)\d{2}\b`).ReplaceAllString(baseNoExt, " ")
-	matches := reStandaloneNum.FindAllStringSubmatch(strippedYear, -1)
-	if len(matches) > 0 {
-		// Take the last numeric token before year/tags (often the volume number after series name).
-		for i := len(matches) - 1; i >= 0; i-- {
-			tok := matches[i][1]
-			if n, err := strconv.Atoi(strings.Split(tok, ".")[0]); err == nil && n >= 0 && n <= 999 {
-				want := normalizeIssueKey(tok)
-				for _, iss := range issues {
-					if iss.normNum == want && (parsed.IssueType == "volume" || iss.issueType == parsed.IssueType) {
-						return iss.id, iss.hasFile
-					}
+	// 2. Fallback: standalone number token in filename (prioritizing the first number immediately
+	//    following the matched series title, e.g. "Hellboy in Hell 007 - The Hounds of Pluto 01").
+	for _, tok := range extractStandaloneNumberCandidates(baseNoExt, seriesTitles) {
+		if n, err := strconv.Atoi(strings.Split(tok, ".")[0]); err == nil && n >= 0 && n <= 999 {
+			want := normalizeIssueKey(tok)
+			for _, iss := range issues {
+				if iss.normNum == want && indexer.IssueTypeMatchesRelease(iss.issueType, parsed.IssueType) {
+					return iss.id, iss.hasFile
 				}
 			}
 		}
@@ -540,23 +633,19 @@ func matchFileAgainstIssues(fileName string, issues []issueCandidateRow, seriesT
 }
 
 // matchOneShotFallback matches a numberless single-album file/download to a series' sole
-// oneshot issue ONLY after explicit filename, torrent-title, and history-target lookups fail,
-// and only when neither the filename nor torrent title carries an explicit special/omnibus/volume
-// marker or a conflicting standalone issue number (preserving digits embedded in series titles).
+// oneshot or single Comic Vine #1 issue ONLY after explicit filename, torrent-title, and history-target
+// lookups fail, and only when neither the filename nor torrent title carries an explicit
+// special/omnibus/volume marker or a conflicting standalone issue number.
 func matchOneShotFallback(fileName, downloadTitle string, singleStem bool, seriesTitles []string, issues []issueCandidateRow) (string, bool) {
-	var oneShot *issueCandidateRow
-	oneShotCount := 0
-	hasOtherRegular := false
+	var sole *issueCandidateRow
+	regularCount := 0
 	for i := range issues {
-		switch issues[i].issueType {
-		case "oneshot":
-			oneShot = &issues[i]
-			oneShotCount++
-		case "", "volume", "issue":
-			hasOtherRegular = true
+		if isRegularIssueType(issues[i].issueType) {
+			sole = &issues[i]
+			regularCount++
 		}
 	}
-	if oneShotCount != 1 || hasOtherRegular || oneShot == nil {
+	if regularCount != 1 || sole == nil || (sole.issueType != "oneshot" && sole.normNum != "1") {
 		return "", false
 	}
 
@@ -578,7 +667,7 @@ func matchOneShotFallback(fileName, downloadTitle string, singleStem bool, serie
 	if singleStem && strings.TrimSpace(downloadTitle) != "" && !isCleanNumberless(downloadTitle) {
 		return "", false
 	}
-	return oneShot.id, oneShot.hasFile
+	return sole.id, sole.hasFile
 }
 
 type inspectContext struct {
@@ -736,26 +825,60 @@ func (s *Service) inspectDownloadWithContext(ctx context.Context, ic *inspectCon
 
 	// Deduplicate multi-format files targeting the exact same (series_id, issue_id):
 	// prefer CBZ > CBR > PDF > EPUB so e.g. [CBZ].[CBR].[PDF] automatically picks CBZ.
-	bestIdxByTarget := make(map[string]int)
+	// IMPORTANT: Two files of the SAME format targeting the same issue are NOT alternate formats —
+	// they signal a matching collision or distinct editions/scans. Never mark same-format collisions
+	// as AltFormatSkipped (which would let remove_completed delete unimported files); clear the
+	// colliding file's IssueID so it surfaces as an unmatched conflict and preserves the folder.
+	indicesByTarget := make(map[string][]int)
+	var targetOrder []string
 	for i := range insp.Files {
 		f := &insp.Files[i]
 		if f.SeriesID == "" || f.IssueID == "" {
 			continue
 		}
 		key := f.SeriesID + "|" + f.IssueID
-		if prevIdx, exists := bestIdxByTarget[key]; !exists {
-			bestIdxByTarget[key] = i
-		} else {
-			prevRank := formatPreferenceRank(insp.Files[prevIdx].Format)
-			curRank := formatPreferenceRank(f.Format)
-			if curRank > prevRank {
-				insp.Files[prevIdx].AltFormatSkipped = true
-				insp.Files[prevIdx].Note = fmt.Sprintf("Alt format (%s preferred)", strings.ToUpper(f.Format))
-				bestIdxByTarget[key] = i
+		if _, exists := indicesByTarget[key]; !exists {
+			targetOrder = append(targetOrder, key)
+		}
+		indicesByTarget[key] = append(indicesByTarget[key], i)
+	}
+	for _, key := range targetOrder {
+		idxs := indicesByTarget[key]
+		if len(idxs) <= 1 {
+			continue
+		}
+		firstByFmt := make(map[string]int, len(idxs))
+		uniqueFmtIdxs := make([]int, 0, len(idxs))
+		for _, idx := range idxs {
+			fmtKey := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(insp.Files[idx].Format), "."))
+			if _, exists := firstByFmt[fmtKey]; !exists {
+				firstByFmt[fmtKey] = idx
+				uniqueFmtIdxs = append(uniqueFmtIdxs, idx)
 			} else {
-				f.AltFormatSkipped = true
-				f.Note = fmt.Sprintf("Alt format (%s preferred)", strings.ToUpper(insp.Files[prevIdx].Format))
+				insp.Files[idx].IssueID = ""
+				insp.Files[idx].AltFormatSkipped = false
+				insp.Files[idx].Note = "Duplicate match conflict — select issue"
 			}
+		}
+		if len(uniqueFmtIdxs) <= 1 {
+			continue
+		}
+		bestIdx := uniqueFmtIdxs[0]
+		bestRank := formatPreferenceRank(insp.Files[bestIdx].Format)
+		for _, idx := range uniqueFmtIdxs[1:] {
+			rank := formatPreferenceRank(insp.Files[idx].Format)
+			if rank > bestRank {
+				bestIdx = idx
+				bestRank = rank
+			}
+		}
+		bestFmtLabel := strings.ToUpper(insp.Files[bestIdx].Format)
+		for _, idx := range uniqueFmtIdxs {
+			if idx == bestIdx {
+				continue
+			}
+			insp.Files[idx].AltFormatSkipped = true
+			insp.Files[idx].Note = fmt.Sprintf("Alt format (%s preferred)", bestFmtLabel)
 		}
 	}
 
@@ -780,7 +903,9 @@ func (s *Service) inspectDownloadWithContext(ctx context.Context, ic *inspectCon
 			f.DefaultSelected = false
 		case f.SeriesID == "" || f.IssueID == "":
 			f.DefaultSelected = readyMatched == 0
-			f.Note = "Select series & issue"
+			if f.Note == "" {
+				f.Note = "Select series & issue"
+			}
 		case f.AlreadyOnDisk:
 			f.DefaultSelected = false
 			f.Note = "Already on disk"
@@ -1125,7 +1250,7 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 			_, _ = s.db.ExecContext(ctx, "DELETE FROM book_files WHERE id = ? AND series_id = ?", existingFileID, item.SeriesID)
 		}
 
-		s.markHistoryImported(ctx, item.SeriesID, item.IssueID, req.ReleaseTitle)
+		s.markHistoryImported(ctx, item.SeriesID, item.IssueID, req.ReleaseTitle, req.ClientID)
 		res.Imported++
 		importedPaths = append(importedPaths, cleanPath)
 
@@ -1282,17 +1407,18 @@ func hasImportedHistoryMatch(importedTitles []string, torrentTitle string) bool 
 	return false
 }
 
-func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, torrentTitle string) {
+func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, torrentTitle, clientID string) {
 	// Update any matching grabbed history entries (by issue_id or token-overlap title),
-	// and always ensure durable per-issue 'imported' evidence exists for issueID.
-	type hRow struct{ id, issueID, title string }
+	// and always ensure durable per-issue 'imported' evidence exists for issueID while
+	// inheriting the original indexer_name and protocol (e.g. GetComics / ddl for pack imports).
+	type hRow struct{ id, issueID, title, indexerName, protocol string }
 	var grabbed []hRow
 	if rows, err := s.db.QueryContext(ctx,
-		"SELECT id, COALESCE(issue_id, ''), release_title FROM download_history WHERE status = 'grabbed' ORDER BY created_at DESC, rowid DESC",
+		"SELECT id, COALESCE(issue_id, ''), release_title, COALESCE(indexer_name, ''), COALESCE(protocol, '') FROM download_history WHERE status = 'grabbed' ORDER BY created_at DESC, rowid DESC",
 	); err == nil {
 		for rows.Next() {
 			var r hRow
-			if err := rows.Scan(&r.id, &r.issueID, &r.title); err == nil {
+			if err := rows.Scan(&r.id, &r.issueID, &r.title, &r.indexerName, &r.protocol); err == nil {
 				grabbed = append(grabbed, r)
 			}
 		}
@@ -1301,8 +1427,16 @@ func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, to
 
 	now := time.Now().UTC()
 	recordedForIssue := false
+	inheritedIndexer := ""
+	inheritedProtocol := ""
 	for _, g := range grabbed {
 		if torrentTitle != "" && titlesOverlap(g.title, torrentTitle) {
+			if inheritedIndexer == "" && g.indexerName != "" && g.indexerName != "manual" {
+				inheritedIndexer = g.indexerName
+			}
+			if inheritedProtocol == "" && g.protocol != "" {
+				inheritedProtocol = g.protocol
+			}
 			_, _ = s.db.ExecContext(ctx, "UPDATE download_history SET status = 'imported' WHERE id = ?", g.id)
 			if issueID == "" || g.issueID == issueID {
 				recordedForIssue = true
@@ -1321,10 +1455,65 @@ func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, to
 		}
 	}
 	if !recordedForIssue && torrentTitle != "" {
+		// For subsequent files in a pack (after file #1 flipped the pack's grabbed row to 'imported'),
+		// inherit indexer_name & protocol from the matching prior history row.
+		if inheritedIndexer == "" || inheritedProtocol == "" {
+			type priorRow struct{ seriesID, title, indexerName, protocol string }
+			var prior []priorRow
+			if pRows, pErr := s.db.QueryContext(ctx, `
+				SELECT COALESCE(series_id, ''), release_title, COALESCE(indexer_name, ''), COALESCE(protocol, '')
+				FROM download_history
+				WHERE status IN ('grabbed', 'imported') AND indexer_name != '' AND indexer_name != 'manual'
+				ORDER BY created_at DESC, rowid DESC
+				LIMIT 200`); pErr == nil {
+				for pRows.Next() {
+					var pr priorRow
+					if scanErr := pRows.Scan(&pr.seriesID, &pr.title, &pr.indexerName, &pr.protocol); scanErr == nil {
+						prior = append(prior, pr)
+					}
+				}
+				_ = pRows.Close()
+			}
+			for _, pr := range prior {
+				if seriesID != "" && pr.seriesID != "" && pr.seriesID != seriesID {
+					continue
+				}
+				if titlesOverlap(pr.title, torrentTitle) {
+					if inheritedIndexer == "" {
+						inheritedIndexer = pr.indexerName
+					}
+					if inheritedProtocol == "" {
+						inheritedProtocol = pr.protocol
+					}
+					break
+				}
+			}
+		}
+		if inheritedIndexer == "" || inheritedProtocol == "" {
+			if clientID == downloader.DirectClientID {
+				if inheritedIndexer == "" {
+					inheritedIndexer = "GetComics"
+				}
+				if inheritedProtocol == "" {
+					inheritedProtocol = "ddl"
+				}
+			} else if clientID != "" && s.downloaders != nil {
+				if cfg, cfgErr := s.downloaders.GetClient(ctx, clientID); cfgErr == nil && cfg != nil &&
+					(cfg.ClientType == "sabnzbd" || cfg.ClientType == "nzbget") && inheritedProtocol == "" {
+					inheritedProtocol = "usenet"
+				}
+			}
+		}
+		if inheritedIndexer == "" {
+			inheritedIndexer = "manual"
+		}
+		if inheritedProtocol == "" {
+			inheritedProtocol = "torrent"
+		}
 		_, _ = s.db.ExecContext(ctx, `
 			INSERT INTO download_history (id, series_id, issue_id, release_title, indexer_name, protocol, status, created_at)
-			VALUES (?, ?, ?, ?, 'manual', 'torrent', 'imported', ?)`,
-			uuid.NewString(), seriesID, issueID, torrentTitle, now,
+			VALUES (?, ?, ?, ?, ?, ?, 'imported', ?)`,
+			uuid.NewString(), seriesID, issueID, torrentTitle, inheritedIndexer, inheritedProtocol, now,
 		)
 	}
 }
@@ -1513,7 +1702,11 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 			}
 			continue
 		}
-		s.markHistoryImported(jobCtx, w.cand.SeriesID, w.cand.IssueID, w.torrentTitle)
+		clientID := ""
+		if w.tracker != nil {
+			clientID = w.tracker.clientID
+		}
+		s.markHistoryImported(jobCtx, w.cand.SeriesID, w.cand.IssueID, w.torrentTitle, clientID)
 		imported++
 		if w.tracker != nil {
 			w.tracker.importedCount++

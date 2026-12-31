@@ -29,6 +29,9 @@ var (
 	reRelPackRange = regexp.MustCompile(`(?i)(?:(?:^|[^\p{L}\p{N}])(?:Tomes?|T|Vol(?:umes?)?|V|Pack|Int[eé]grale)|#)[.\s_]*0*(\d{1,3})[\s._]*(?:[-–]|à|a|to)[\s._]*(?:(?:Tomes?|T|Vol(?:umes?)?|V|#)[.\s_]*)?0*(\d{1,3})(?:[^\p{L}\p{N}]|$)`)
 	reRelSpecial   = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((?:(?-i:THS)|HS|Hors[- .]?S[eé]rie)(?:[\s._]*(?:T(?:ome)?\.?|Vol(?:ume)?\.?|#)?\s*0*(\d{1,3}(?:\.\d{1,2})?))?)(?:[^\p{L}\p{N}]|$)`)
 	reRelOmnibus   = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((?:(?-i:TINT)|INT|Int[eé]grale|Omnibus|Pack|Complet)(?:[\s._]*(?:T(?:ome)?\.?|Vol(?:ume)?\.?|#)?\s*0*(\d{1,3}(?:\.\d{1,2})?))?)(?:[^\p{L}\p{N}]|$)`)
+	// Collected-edition format tags (US comics TPB/HC/Compendium) override Vol.N into omnibus
+	// so e.g. "Hellboy in Hell Vol. 1 – The Descent (TPB)" is never mistaken for single issue #1.
+	reRelCollectedTag = regexp.MustCompile(`(?i:(?:^|[^\p{L}\p{N}])(?:TPB|Trade[- .]?Paperback|Compendium|Hardcover)(?:[^\p{L}\p{N}]|$)|[\[(]\s*(?:HC|TPB)\s*[\])])|(?:^|[^A-Za-z])HC(?:[^A-Za-z]|$)`)
 	reRelNumber    = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((?:T(?:ome)?\.?\s*|Vol(?:ume)?\.?\s*|v|#)\s*0*(\d+(?:\.\d{1,2})?))(?:[^\p{L}\p{N}]|$)`)
 	reRelHashNum   = regexp.MustCompile(`(#\s*0*(\d+(?:\.\d{1,2})?))(?:[^\p{L}\p{N}]|$)`)
 	reRelYear      = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])(19\d{2}|20\d{2})(?:[^\p{L}\p{N}]|$)`)
@@ -217,6 +220,18 @@ func ParseReleaseTitle(title string) ParsedRelease {
 			}
 			p.IssueNumber = num
 			p.Score += 15
+		}
+	}
+
+	// Collected-edition tags (TPB, Trade Paperback, HC, Hardcover, Compendium) reclassify
+	// a volume release (e.g. "Vol. 1 – The Descent (TPB)") as an omnibus so it never matches single issue #1.
+	if p.IssueType == "volume" && reRelCollectedTag.MatchString(title) {
+		p.IssueType = "omnibus"
+		if p.IssueNumber != "" {
+			p.IssueNumber = "INT" + strings.TrimLeft(p.IssueNumber, "0")
+			p.Score -= 15
+		} else {
+			p.IssueNumber = "INT"
 		}
 	}
 
