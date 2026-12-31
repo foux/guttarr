@@ -179,13 +179,18 @@ func TestParseReleaseTitleUnicodeAndPrecedence(t *testing.T) {
 	assert.False(t, okZatZeroStart, "Zatanna (2026) #1 must be rejected even when series start_year is 0")
 	assert.Equal(t, 2026, badYZero)
 
-	// Pre-marker issue year ("Gaston (2023) T23 FR CBZ") passes when it matches the issue's release year.
+	// Pre-marker issue year ("Gaston (2023) T23 FR CBZ") passes when it matches the issue's release year
+	// and also follows the missing-date >= start_year - 1 rule when the issue has no release_date.
 	gastonPre := indexer.ExtractReleaseYears("Gaston (2023) T23 FR CBZ", "Gaston")
 	okGastonPre, _ := indexer.ReleaseYearsMatchIssue(gastonPre, 2023, 1957)
 	assert.True(t, okGastonPre, "Gaston (2023) T23 must pass when 2023 matches issue release year")
+	okGastonUndated, _ := indexer.ReleaseYearsMatchIssue(gastonPre, 0, 1957)
+	assert.True(t, okGastonUndated, "Gaston (2023) T23 must pass for undated issue with start_year 1957")
 
-	// Collected-edition tags before Vol.N ("Batman HC Vol. 1 (2024)") do not leak into series prefix.
+	// Collected-edition tags before Vol.N match both "Batman" ("Batman HC Vol. 1") and
+	// series whose own title contains the collected-edition word ("Invincible Compendium Vol. 1").
 	assert.True(t, indexer.MatchesSeriesPrefixStrict("Batman HC Vol. 1 (2024)", []string{"Batman"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Invincible Compendium Vol. 1 (2011)", []string{"Invincible Compendium"}, "", nil, nil))
 }
 
 func TestFetchRSSFeedQueriesEmptyProwlarrAndTorznab(t *testing.T) {

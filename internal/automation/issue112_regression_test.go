@@ -251,6 +251,19 @@ func TestSameFormatCollisionPreservesDownloadFolder(t *testing.T) {
 
 	_, statErr := os.Stat(file1B)
 	assert.NoError(t, statErr, "unimported colliding file must NEVER be deleted by remove_completed")
+
+	// Re-inspect AFTER #1 is now on disk: the colliding file (B) must have AlreadyOnDisk=false and
+	// AlreadyImported=false cleared so Manual Import counts it as a remaining unmatched file.
+	inspAfter, err := autoSvc.InspectDownload(ctx, downloader.DirectClientID, "Hellboy in Hell #1-2 (2012)", packDir)
+	require.NoError(t, err)
+	byBaseAfter := make(map[string]automation.ImportFileCandidate, len(inspAfter.Files))
+	for _, f := range inspAfter.Files {
+		byBaseAfter[f.RelativeName] = f
+	}
+	assert.True(t, byBaseAfter["Hellboy in Hell #001 (2012) A.cbz"].AlreadyOnDisk)
+	assert.Empty(t, byBaseAfter["Hellboy in Hell #001 (2012) B.cbz"].IssueID)
+	assert.False(t, byBaseAfter["Hellboy in Hell #001 (2012) B.cbz"].AlreadyOnDisk, "conflict must clear AlreadyOnDisk")
+	assert.False(t, byBaseAfter["Hellboy in Hell #001 (2012) B.cbz"].AlreadyImported, "conflict must clear AlreadyImported")
 }
 
 func TestYearGuardAndComicVineSoleOneShotInAutoSearchAndRSS(t *testing.T) {

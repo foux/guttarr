@@ -334,12 +334,32 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 		return strings.TrimRight(strings.TrimSpace(raw), " .-_:[({–—/")
 	}
 
+	addUnique := func(raw string) {
+		p := trimPrefix(raw)
+		if p == "" {
+			return
+		}
+		for _, existing := range prefixes {
+			if existing == p {
+				return
+			}
+		}
+		prefixes = append(prefixes, p)
+	}
+
 	// 1. Prefer explicit comic issue/pack/special/omnibus markers so digits inside series titles
 	//    (e.g. "Terminus 1 - T01") or disambiguation years (e.g. "Gaston (2018) - T23") stay intact.
+	//    When a collected-edition word (e.g. "Compendium", "HC") appears before an explicit volume
+	//    marker ("Invincible Compendium Vol. 1", "Batman HC Vol. 1"), emit both prefixes so both
+	//    "Batman" and "Invincible Compendium" series titles match cleanly.
 	earliest := earliestExplicitMarkerIndex(s)
 	if earliest > 0 {
-		if p := trimPrefix(s[:earliest]); p != "" {
-			return []string{p}, true, false
+		addUnique(s[:earliest])
+		if nonCollected := earliestNonCollectedMarkerIndex(s); nonCollected > earliest {
+			addUnique(s[:nonCollected])
+		}
+		if len(prefixes) > 0 {
+			return prefixes, true, false
 		}
 		return nil, true, false
 	}
@@ -353,19 +373,6 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 	yearIdx := -1
 	if loc := reRelYear.FindStringIndex(s); loc != nil && loc[0] > 0 {
 		yearIdx = loc[0]
-	}
-
-	addUnique := func(raw string) {
-		p := trimPrefix(raw)
-		if p == "" {
-			return
-		}
-		for _, existing := range prefixes {
-			if existing == p {
-				return
-			}
-		}
-		prefixes = append(prefixes, p)
 	}
 
 	if standaloneIdx > 0 && (yearIdx < 0 || standaloneIdx <= yearIdx) {
@@ -397,6 +404,18 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 func earliestExplicitMarkerIndex(s string) int {
 	earliest := -1
 	for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelCollectedTag, reRelNumber, reRelHashNum} {
+		if loc := re.FindStringIndex(s); loc != nil && loc[0] > 0 {
+			if earliest < 0 || loc[0] < earliest {
+				earliest = loc[0]
+			}
+		}
+	}
+	return earliest
+}
+
+func earliestNonCollectedMarkerIndex(s string) int {
+	earliest := -1
+	for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelNumber, reRelHashNum} {
 		if loc := re.FindStringIndex(s); loc != nil && loc[0] > 0 {
 			if earliest < 0 || loc[0] < earliest {
 				earliest = loc[0]

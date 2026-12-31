@@ -347,8 +347,8 @@ func ReleaseYearsMatchIssue(ry ReleaseYears, issueYear, seriesStartYear int) (bo
 			}
 		} else {
 			matchedSeries := seriesStartYear > 0 && yearWithinOne(ry.SeriesYear, seriesStartYear)
-			matchedIssue := issueYear > 0 && yearWithinOne(ry.SeriesYear, issueYear)
-			if (seriesStartYear > 0 || issueYear > 0) && !matchedSeries && !matchedIssue {
+			matchedIssue := ReleaseYearMatchesIssue(ry.SeriesYear, issueYear, seriesStartYear)
+			if !matchedSeries && !matchedIssue {
 				return false, ry.SeriesYear
 			}
 		}
@@ -369,8 +369,8 @@ func ReleaseYearsMatchPack(ry ReleaseYears, minIssueYear, maxIssueYear, seriesSt
 			}
 		} else {
 			matchedSeries := seriesStartYear > 0 && yearWithinOne(ry.SeriesYear, seriesStartYear)
-			matchedSpan := minIssueYear > 0 && ReleaseYearMatchesPack(ry.SeriesYear, minIssueYear, maxIssueYear, 0)
-			if (seriesStartYear > 0 || minIssueYear > 0) && !matchedSeries && !matchedSpan {
+			matchedSpan := ReleaseYearMatchesPack(ry.SeriesYear, minIssueYear, maxIssueYear, seriesStartYear)
+			if !matchedSeries && !matchedSpan {
 				return false, ry.SeriesYear
 			}
 		}

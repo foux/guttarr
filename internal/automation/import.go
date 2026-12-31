@@ -872,6 +872,8 @@ func (s *Service) inspectDownloadWithContext(ctx context.Context, ic *inspectCon
 				uniqueFmtIdxs = append(uniqueFmtIdxs, idx)
 			} else {
 				insp.Files[idx].IssueID = ""
+				insp.Files[idx].AlreadyOnDisk = false
+				insp.Files[idx].AlreadyImported = false
 				insp.Files[idx].AltFormatSkipped = false
 				insp.Files[idx].Note = "Duplicate match conflict — select issue"
 			}
