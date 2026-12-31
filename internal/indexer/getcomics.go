@@ -916,7 +916,7 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 					return
 				}
 			case "li":
-				if nodeDescribesDistinctPart(n) {
+				if liDescribesDistinctPart(n) {
 					flush()
 					prev := inBareProviderList
 					inBareProviderList = false
@@ -927,10 +927,10 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 					flush()
 					return
 				}
-			case "p", "h2", "h3", "h4", "h5", "h6":
-				// A confirmed part heading (e.g. "<p>Part 2</p>", "<p>Hellboy #10</p>") flushes
-				// any preceding section (even Pixeldrain-only or Mega-only) so parts never merge.
-				if (len(curLinks) > 0 || len(curUnsupported) > 0) && nodeDescribesDistinctPart(n) {
+			case "p", "h2", "h3", "h4", "h5", "h6", "strong", "b":
+				// A confirmed part heading (e.g. "<p>Part 2</p>", "<strong>Part 2</strong>", "<p>Hellboy #10</p>")
+				// flushes any preceding section (even Pixeldrain-only or Mega-only) so parts never merge.
+				if (len(curLinks) > 0 || len(curUnsupported) > 0) && headingDescribesDistinctPart(n) {
 					flush()
 				}
 			case "a":
@@ -1029,28 +1029,23 @@ func findGetComicsContentRoot(doc *html.Node) *html.Node {
 	return doc
 }
 
-// listIsBareProviderList reports whether a <ul>/<ol> contains only bare/annotated provider items
-// (no <li> describing a distinct part/issue/range), so alternative direct mirrors like
-// "Main Server" + "Direct Download" + "Pixeldrain" in the same list stay grouped as one part.
-func listIsBareProviderList(list *html.Node) bool {
-	hasLI := false
-	for c := list.FirstChild; c != nil; c = c.NextSibling {
-		if c.Type == html.ElementNode && c.Data == "li" {
-			hasLI = true
-			if nodeDescribesDistinctPart(c) {
-				return false
-			}
-		}
+var (
+	reProviderParenAnnotation = regexp.MustCompile(`(?i)\((?:fast|slow|backup|mirror|recommended|optional|free|direct|new|primary|secondary|alt|alternative)\)`)
+	providerLabelTokens       = map[string]bool{
+		"main": true, "server": true, "direct": true, "download": true, "downloads": true,
+		"now": true, "mirror": true, "mirrors": true, "backup": true, "alt": true,
+		"alternative": true, "fallback": true, "link": true, "links": true,
+		"pixeldrain": true, "mega": true, "mediafire": true, "terabox": true,
+		"1024terabox": true, "vikingfile": true, "datanodes": true, "userscloud": true,
+		"zippyshare": true, "read": true, "online": true, "ufile": true,
+		"gofile": true, "sharemods": true, "torrent": true,
+		"fast": true, "slow": true, "primary": true, "secondary": true,
+		"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true,
 	}
-	return hasLI
-}
+	reNonPartInstruction = regexp.MustCompile(`(?i)\b(?:if\s+the|use\s+a\s+mirror|how[\s-]to|refer\s+to|recommend|extract|comment\s+section|contact\s+form|difficulties)\b`)
+)
 
-// nodeDescribesDistinctPart reports whether an element (such as <li>, <p>, or <h3>) carries
-// positive evidence of a distinct comic part, volume, issue number, or range (e.g. "Part 1",
-// "Batman Beyond #1-16", "Vol. 2", "Series 17-30"), while rejecting mirror instructions
-// ("If the server is slow use a mirror"), size notes ("Size: 50 MB"), and annotated provider
-// labels ("Main Server:", "Mega (fast):").
-func nodeDescribesDistinctPart(n *html.Node) bool {
+func nonLinkText(n *html.Node) string {
 	var b strings.Builder
 	var walk func(*html.Node)
 	walk = func(cur *html.Node) {
@@ -1065,13 +1060,85 @@ func nodeDescribesDistinctPart(n *html.Node) bool {
 		}
 	}
 	walk(n)
-	raw := collapseSpaces(b.String())
-	if raw == "" {
+	return collapseSpaces(b.String())
+}
+
+// isProviderOrMirrorLabel reports whether raw non-link text consists solely of provider/mirror
+// labels, size annotations, or numbered provider variants (e.g. "Main Server #1:", "Pixeldrain:",
+// "Mega (fast):", "Size: 50 MB").
+func isProviderOrMirrorLabel(raw string) bool {
+	cleaned := reGetComicsSize.ReplaceAllString(raw, " ")
+	cleaned = reProviderParenAnnotation.ReplaceAllString(cleaned, " ")
+	folded := FoldForTitleMatch(cleaned)
+	if len([]rune(folded)) < 2 {
+		return true
+	}
+	fields := strings.Fields(folded)
+	if len(fields) == 0 {
+		return true
+	}
+	for _, tok := range fields {
+		if !providerLabelTokens[tok] {
+			return false
+		}
+	}
+	return true
+}
+
+// listIsBareProviderList reports whether a <ul>/<ol> contains only bare/annotated provider items
+// (no <li> describing a distinct comic part or titled download), so alternative direct mirrors like
+// "Main Server" + "Direct Download" + "Pixeldrain" in the same list stay grouped as one part.
+func listIsBareProviderList(list *html.Node) bool {
+	hasLI := false
+	for c := list.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.Data == "li" {
+			hasLI = true
+			if liDescribesDistinctPart(c) {
+				return false
+			}
+		}
+	}
+	return hasLI
+}
+
+// headingDescribesDistinctPart reports whether a heading/bold/paragraph element (<p>, <h2>–<h6>,
+// <strong>, <b>) carries positive evidence of a distinct comic part, volume, issue, or range
+// (e.g. "Part 2", "Hellboy #10", "Vol. 2") while rejecting provider labels ("Main Server #1:")
+// and prose instructions ("If the server is slow use a mirror").
+func headingDescribesDistinctPart(n *html.Node) bool {
+	raw := nonLinkText(n)
+	if raw == "" || isProviderOrMirrorLabel(raw) || reNonPartInstruction.MatchString(raw) {
 		return false
 	}
-	// Strip size annotations ("Size : 50 MB") before testing for numeric ranges/markers.
 	cleaned := reGetComicsSize.ReplaceAllString(raw, " ")
 	return reGetComicsPartMarker.MatchString(cleaned)
+}
+
+// liDescribesDistinctPart reports whether an <li> element introduces a distinct download part —
+// either via a positive part/issue/range marker ("Batman Beyond #1-16", "Part 2") or via a
+// descriptive comic title ("Batman: Year One:", "Batman: The Long Halloween:") — while rejecting
+// provider-only / numbered provider labels ("Main Server #1:", "Mega (fast):") and notes/instructions.
+func liDescribesDistinctPart(li *html.Node) bool {
+	raw := nonLinkText(li)
+	if raw == "" || isProviderOrMirrorLabel(raw) || reNonPartInstruction.MatchString(raw) {
+		return false
+	}
+	cleaned := reGetComicsSize.ReplaceAllString(raw, " ")
+	if reGetComicsPartMarker.MatchString(cleaned) {
+		return true
+	}
+	// Accept titled download entries (e.g. "Batman: Year One: Main Server") when the <li>
+	// also contains at least one link and at least two non-provider words.
+	if findFirstChildTag(li, "a") == nil {
+		return false
+	}
+	nonProviderWords := 0
+	for _, tok := range strings.Fields(FoldForTitleMatch(cleaned)) {
+		if !providerLabelTokens[tok] {
+			nonProviderWords++
+		}
+	}
+	return nonProviderWords >= 2
 }
 
 // NormalizePixeldrainURL converts an official Pixeldrain file or list URL

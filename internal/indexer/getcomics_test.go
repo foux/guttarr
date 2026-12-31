@@ -561,6 +561,42 @@ func TestResolveGetComicsDownloadParts(t *testing.T) {
 	_, err = indexer.ResolveGetComicsDownloadParts(megaPart1HTML, "https://getcomics.org", true)
 	require.ErrorIs(t, err, indexer.ErrIncompleteMultiPart)
 	assert.Contains(t, err.Error(), "MEGA")
+
+	// 13. Bold part labels (<strong> / <b>) outside <p> also act as section boundaries.
+	boldPartHTML := `<html><body><section class="post-contents">
+		<div><strong>Part 1</strong><a href="https://pixeldrain.com/u/BoldPD01">Pixeldrain</a></div>
+		<div><strong>Part 2</strong><a href="https://getcomics.org/dls/boldpart2-main">Main Server</a></div>
+	</section></body></html>`
+	boldParts, err := indexer.ResolveGetComicsDownloadParts(boldPartHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, boldParts, 2, "bold Part 1 / Part 2 labels inside <div> must separate parts")
+	assert.Equal(t, "https://pixeldrain.com/u/BoldPD01", boldParts[0].Candidates[0].URL)
+	assert.Equal(t, "https://getcomics.org/dls/boldpart2-main", boldParts[1].Candidates[0].URL)
+
+	// 14. Titled download list items without numeric markers (e.g. "Batman: Year One" + "Batman: The Long Halloween")
+	//     must resolve as separate parts rather than being merged into a bare provider list.
+	titledListHTML := `<html><body><section class="post-contents"><ul>
+		<li>Batman: Year One: <a href="https://getcomics.org/dls/bat-yo">Main Server</a></li>
+		<li>Batman: The Long Halloween: <a href="https://getcomics.org/dls/bat-tlh">Main Server</a></li>
+	</ul></section></body></html>`
+	titledParts, err := indexer.ResolveGetComicsDownloadParts(titledListHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, titledParts, 2, "distinct titled <li> items must resolve as 2 parts")
+	assert.Equal(t, "https://getcomics.org/dls/bat-yo", titledParts[0].Candidates[0].URL)
+	assert.Equal(t, "https://getcomics.org/dls/bat-tlh", titledParts[1].Candidates[0].URL)
+
+	// 15. Numbered provider labels ("Main Server #1:", "Main Server #2:", "Pixeldrain:") must stay 1 single part.
+	numberedProvidersHTML := `<html><body><section class="post-contents"><ul>
+		<li>Main Server #1: <a href="https://getcomics.org/dls/np-a">Main Server</a></li>
+		<li>Main Server #2: <a href="https://getcomics.org/dls/np-b">Main Server 2</a></li>
+		<li>Pixeldrain: <a href="https://pixeldrain.com/u/File0001">Pixeldrain</a></li>
+	</ul></section></body></html>`
+	npParts, err := indexer.ResolveGetComicsDownloadParts(numberedProvidersHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, npParts, 1, "numbered provider labels Main Server #1/#2 + Pixeldrain must stay 1 part")
+	require.Len(t, npParts[0].Candidates, 2)
+	assert.Equal(t, "https://getcomics.org/dls/np-a", npParts[0].Candidates[0].URL)
+	assert.Equal(t, "https://pixeldrain.com/u/File0001", npParts[0].Candidates[1].URL)
 }
 
 func TestIsAllowedGetComicsURL(t *testing.T) {
