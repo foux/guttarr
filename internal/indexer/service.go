@@ -392,16 +392,24 @@ type manualIndexerRow struct {
 // SearchSmart executes either an explicit manual query or up to 3 parallel normalized queries
 // (by issue number, by album title, and series-wide for packs), deduplicates results, and ranks matches.
 func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchResult, error) {
-	var seriesTitle, providerTitle, aliasesRaw, publisher, issueTitle, issueType, issueReleaseDate string
+	var seriesTitle, providerTitle, aliasesRaw, publisher, seriesEffectiveLang, issueTitle, issueType, issueReleaseDate string
 	var seriesStartYear int
 	targetNum := strings.TrimSpace(opts.IssueNumber)
 	effectiveSeriesID := strings.TrimSpace(opts.SeriesID)
 
-	if effectiveSeriesID != "" {
+	loadSeriesMeta := func(sid string) {
 		_ = s.db.QueryRowContext(ctx, `
-			SELECT COALESCE(NULLIF(custom_title, ''), title), title, COALESCE(search_aliases, '[]'), COALESCE(publisher, ''), start_year
-			FROM series WHERE id = ?`, effectiveSeriesID).
-			Scan(&seriesTitle, &providerTitle, &aliasesRaw, &publisher, &seriesStartYear)
+			SELECT COALESCE(NULLIF(s.custom_title, ''), s.title), s.title, COALESCE(s.search_aliases, '[]'),
+			       COALESCE(s.publisher, ''), s.start_year,
+			       COALESCE(NULLIF(s.language_iso, ''), mp.default_language_iso, '')
+			FROM series s
+			LEFT JOIN metadata_providers mp ON mp.id = s.primary_metadata_provider
+			WHERE s.id = ?`, sid).
+			Scan(&seriesTitle, &providerTitle, &aliasesRaw, &publisher, &seriesStartYear, &seriesEffectiveLang)
+	}
+
+	if effectiveSeriesID != "" {
+		loadSeriesMeta(effectiveSeriesID)
 	}
 	hasTargetType := false
 	if strings.TrimSpace(opts.IssueID) != "" {
@@ -420,13 +428,11 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 				effectiveSeriesID = dbSeriesID
 			}
 			if seriesTitle == "" && dbSeriesID != "" {
-				_ = s.db.QueryRowContext(ctx, `
-					SELECT COALESCE(NULLIF(custom_title, ''), title), title, COALESCE(search_aliases, '[]'), COALESCE(publisher, ''), start_year
-					FROM series WHERE id = ?`, dbSeriesID).
-					Scan(&seriesTitle, &providerTitle, &aliasesRaw, &publisher, &seriesStartYear)
+				loadSeriesMeta(dbSeriesID)
 			}
 		}
 	}
+	seriesEffectiveLang = strings.ToUpper(strings.TrimSpace(seriesEffectiveLang))
 
 	isOneShot := strings.EqualFold(strings.TrimSpace(issueType), "oneshot")
 	isSoleIssue := false
@@ -613,6 +619,7 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 
 	for i := range releases {
 		r := &releases[i]
+		r.Parsed.Score += seriesLanguageScoreAdjustment(r.Parsed.Language, seriesEffectiveLang)
 		if len(knownTitles) > 0 && !MatchesSeriesPrefixStrict(r.Title, knownTitles, publisher, knownIssueTitles, authorTokens) {
 			continue
 		}
@@ -643,13 +650,13 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 			((parsedNum == "" && !HasStandaloneIssueNumber(r.Title, knownTitles...)) || (wantNum != "" && numMatches)):
 			r.MatchesTarget = true
 			r.MatchKind = "exact"
-			r.Parsed.Score += 120
+			r.Parsed.Score += 200
 		case wantNum != "" && !r.Parsed.IsPack && numMatches &&
 			typeCompatible &&
 			issueYearOK:
 			r.MatchesTarget = true
 			r.MatchKind = "exact"
-			r.Parsed.Score += 120
+			r.Parsed.Score += 200
 		case wantTitleFold != "" && !r.Parsed.IsPack &&
 			typeCompatible &&
 			issueYearOK &&
@@ -657,13 +664,13 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 			strings.Contains(FoldForTitleMatch(r.Title), wantTitleFold):
 			r.MatchesTarget = true
 			r.MatchKind = "title"
-			r.Parsed.Score += 105
+			r.Parsed.Score += 180
 		case wantNum != "" && r.Parsed.CoversIssue(targetNum) &&
 			(!hasTargetType || IsRegularIssueType(issueType)) &&
 			packYearOK:
 			r.MatchesTarget = true
 			r.MatchKind = "pack"
-			r.Parsed.Score += 80
+			r.Parsed.Score += 160
 		}
 	}
 
@@ -678,6 +685,24 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 		Releases: releases,
 		Queries:  queries,
 	}, nil
+}
+
+func seriesLanguageScoreAdjustment(relLang, seriesLang string) int {
+	seriesLang = strings.ToUpper(strings.TrimSpace(seriesLang))
+	if seriesLang == "" {
+		return 0
+	}
+	relLang = strings.ToUpper(strings.TrimSpace(relLang))
+	switch {
+	case relLang == "":
+		return 0
+	case relLang == seriesLang:
+		return 50
+	case relLang == "MULTI":
+		return 25
+	default:
+		return -50
+	}
 }
 
 func normalizeIssueNumKey(raw string) string {
