@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.0](https://github.com/guttarr/guttarr/compare/v0.5.0...v0.6.0) (2026-12-31)
+
+
+### Features
+
+* **automation:** support GetComics RSS feed in RSS Sync ([#107](https://github.com/guttarr/guttarr/issues/107)) ([485e1bf](https://github.com/guttarr/guttarr/commit/485e1bfb8bb6ee6dc79f4ebe0b64d847718d3c17))
+* **oneshot:** add dedicated One-Shot detection, naming, ComicInfo.xml, and matching ([#103](https://github.com/guttarr/guttarr/issues/103)) ([88d6296](https://github.com/guttarr/guttarr/commit/88d629657b81dabf8e9b7001519bbba65cef65b4))
+* **search:** GetComics as a direct download source ([#106](https://github.com/guttarr/guttarr/issues/106)) ([7b2eedb](https://github.com/guttarr/guttarr/commit/7b2eedb2dcf89ef188a3371debf32f4dbce1babd))
+
 ## [0.5.0](https://github.com/guttarr/guttarr/compare/v0.4.0...v0.5.0) (2026-12-30)
 
 
