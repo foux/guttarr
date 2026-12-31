@@ -597,6 +597,58 @@ func TestResolveGetComicsDownloadParts(t *testing.T) {
 	require.Len(t, npParts[0].Candidates, 2)
 	assert.Equal(t, "https://getcomics.org/dls/np-a", npParts[0].Candidates[0].URL)
 	assert.Equal(t, "https://pixeldrain.com/u/File0001", npParts[0].Candidates[1].URL)
+
+	// 16. Duplicate primary reappearing with a Pixeldrain fallback merges the fallback into the existing part.
+	dupMergeHTML := `<html><body><section class="post-contents">
+		<a href="https://getcomics.org/dls/dup-a" title="Download Now">Download Now</a>
+		<hr />
+		<a href="https://getcomics.org/dls/dup-a" title="Download Now">Download Now</a>
+		<a href="https://pixeldrain.com/u/DupMerge1" title="Pixeldrain">Pixeldrain</a>
+	</section></body></html>`
+	dupParts, err := indexer.ResolveGetComicsDownloadParts(dupMergeHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, dupParts, 1)
+	require.Len(t, dupParts[0].Candidates, 2)
+	assert.Equal(t, "https://getcomics.org/dls/dup-a", dupParts[0].Candidates[0].URL)
+	assert.Equal(t, "https://pixeldrain.com/u/DupMerge1", dupParts[0].Candidates[1].URL)
+
+	// 17. Bold text nested inside a download anchor must NOT flush and split off Pixeldrain.
+	boldInAnchorHTML := `<html><body><section class="post-contents">
+		<a href="https://getcomics.org/dls/bia-a" title="Download Now"><strong>Download Part 1</strong></a>
+		<a href="https://pixeldrain.com/u/BIAPart1">Pixeldrain</a>
+	</section></body></html>`
+	biaParts, err := indexer.ResolveGetComicsDownloadParts(boldInAnchorHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, biaParts, 1)
+	require.Len(t, biaParts[0].Candidates, 2)
+
+	// 18. Comic titles containing "How to" or "Torrent" with issue numbers must resolve as distinct parts.
+	httydHTML := `<html><body><section class="post-contents"><ul>
+		<li>How to Train Your Dragon #1: <a href="https://getcomics.org/dls/httyd-1">Main Server</a></li>
+		<li>How to Train Your Dragon #2: <a href="https://getcomics.org/dls/httyd-2">Main Server</a></li>
+	</ul></section></body></html>`
+	httydParts, err := indexer.ResolveGetComicsDownloadParts(httydHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, httydParts, 2)
+
+	torrentTitleHTML := `<html><body><section class="post-contents"><ul>
+		<li>Torrent #1: <a href="https://getcomics.org/dls/tor-1">Main Server</a></li>
+		<li>Torrent #2: <a href="https://getcomics.org/dls/tor-2">Main Server</a></li>
+	</ul></section></body></html>`
+	torParts, err := indexer.ResolveGetComicsDownloadParts(torrentTitleHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, torParts, 2)
+
+	// 19. Issue markers inside <li><a> link text ("Batman #1 Download Now") resolve as distinct parts.
+	linkMarkerListHTML := `<html><body><section class="post-contents"><ul>
+		<li><a href="https://getcomics.org/dls/lm-1">Batman #1 Download Now</a></li>
+		<li><a href="https://getcomics.org/dls/lm-2">Batman #2 Download Now</a></li>
+	</ul></section></body></html>`
+	lmParts, err := indexer.ResolveGetComicsDownloadParts(linkMarkerListHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, lmParts, 2)
+	assert.Equal(t, "https://getcomics.org/dls/lm-1", lmParts[0].Candidates[0].URL)
+	assert.Equal(t, "https://getcomics.org/dls/lm-2", lmParts[1].Candidates[0].URL)
 }
 
 func TestIsAllowedGetComicsURL(t *testing.T) {

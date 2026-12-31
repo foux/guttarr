@@ -769,7 +769,7 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 		curUnsupportedSeen = make(map[string]bool)
 		inBareProviderList bool
 		parts              = make([]GetComicsDownloadPart, 0, 2)
-		seenPrimary        = make(map[string]bool)
+		seenPrimaryIdx     = make(map[string]int)
 		omittedUnsupported int
 		omittedHosts       []string
 		seenOmittedHosts   = make(map[string]bool)
@@ -789,14 +789,18 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 		if len(cands) == 0 {
 			return
 		}
-		if seenPrimary[cands[0].URL] {
+		if idx, exists := seenPrimaryIdx[cands[0].URL]; exists {
+			if idx >= 0 && idx < len(parts) && len(cands) > 1 && len(parts[idx].Candidates) == 1 {
+				parts[idx].Candidates = append(parts[idx].Candidates, cands[1])
+			}
 			return
 		}
-		seenPrimary[cands[0].URL] = true
 		if len(parts) >= maxGetComicsParts {
+			seenPrimaryIdx[cands[0].URL] = -1
 			truncatedParts++
 			return
 		}
+		seenPrimaryIdx[cands[0].URL] = len(parts)
 		parts = append(parts, GetComicsDownloadPart{Candidates: cands})
 	}
 
@@ -975,6 +979,9 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 						}
 					}
 				}
+				// Never descend into <a> children so bold text inside a download button
+				// (e.g. "<a><strong>Download Part 1</strong></a>") cannot trigger heading flushes.
+				return
 			}
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
@@ -1038,11 +1045,11 @@ var (
 		"pixeldrain": true, "mega": true, "mediafire": true, "terabox": true,
 		"1024terabox": true, "vikingfile": true, "datanodes": true, "userscloud": true,
 		"zippyshare": true, "read": true, "online": true, "ufile": true,
-		"gofile": true, "sharemods": true, "torrent": true,
+		"gofile": true, "sharemods": true,
 		"fast": true, "slow": true, "primary": true, "secondary": true,
 		"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true,
 	}
-	reNonPartInstruction = regexp.MustCompile(`(?i)\b(?:if\s+the|use\s+a\s+mirror|how[\s-]to|refer\s+to|recommend|extract|comment\s+section|contact\s+form|difficulties)\b`)
+	reNonPartInstruction = regexp.MustCompile(`(?i)\b(?:if\s+the\s+server|use\s+a\s+mirror|how[\s-]to\s+download|refer\s+to\s+this|recommend\s+using|difficulties\s+to\s+download|comment\s+section|contact\s+form)\b`)
 )
 
 func nonLinkText(n *html.Node) string {
@@ -1120,25 +1127,50 @@ func headingDescribesDistinctPart(n *html.Node) bool {
 // provider-only / numbered provider labels ("Main Server #1:", "Mega (fast):") and notes/instructions.
 func liDescribesDistinctPart(li *html.Node) bool {
 	raw := nonLinkText(li)
-	if raw == "" || isProviderOrMirrorLabel(raw) || reNonPartInstruction.MatchString(raw) {
-		return false
-	}
-	cleaned := reGetComicsSize.ReplaceAllString(raw, " ")
-	if reGetComicsPartMarker.MatchString(cleaned) {
-		return true
-	}
-	// Accept titled download entries (e.g. "Batman: Year One: Main Server") when the <li>
-	// also contains at least one link and at least two non-provider words.
-	if findFirstChildTag(li, "a") == nil {
-		return false
-	}
-	nonProviderWords := 0
-	for _, tok := range strings.Fields(FoldForTitleMatch(cleaned)) {
-		if !providerLabelTokens[tok] {
-			nonProviderWords++
+	if raw != "" && !isProviderOrMirrorLabel(raw) && !reNonPartInstruction.MatchString(raw) {
+		cleaned := reGetComicsSize.ReplaceAllString(raw, " ")
+		if reGetComicsPartMarker.MatchString(cleaned) {
+			return true
+		}
+		// Accept titled download entries (e.g. "Batman: Year One: Main Server") when the <li>
+		// also contains at least one link and at least two non-provider words.
+		if findFirstChildTag(li, "a") != nil {
+			nonProviderWords := 0
+			for _, tok := range strings.Fields(FoldForTitleMatch(cleaned)) {
+				if !providerLabelTokens[tok] {
+					nonProviderWords++
+				}
+			}
+			if nonProviderWords >= 2 {
+				return true
+			}
 		}
 	}
-	return nonProviderWords >= 2
+	// When non-link text is empty/provider-only, check whether a contained anchor's own text
+	// carries a non-provider part/issue marker (e.g. "<li><a>Batman #1 Download Now</a></li>"),
+	// while keeping numbered provider labels ("Main Server #1") grouped as mirrors.
+	foundInAnchor := false
+	var walkAnchors func(*html.Node)
+	walkAnchors = func(cur *html.Node) {
+		if foundInAnchor {
+			return
+		}
+		if cur.Type == html.ElementNode && cur.Data == "a" {
+			aText := collapseSpaces(nodeText(cur))
+			if aText != "" && !isProviderOrMirrorLabel(aText) && !reNonPartInstruction.MatchString(aText) {
+				cleaned := reGetComicsSize.ReplaceAllString(aText, " ")
+				if reGetComicsPartMarker.MatchString(cleaned) {
+					foundInAnchor = true
+				}
+			}
+			return
+		}
+		for c := cur.FirstChild; c != nil; c = c.NextSibling {
+			walkAnchors(c)
+		}
+	}
+	walkAnchors(li)
+	return foundInAnchor
 }
 
 // NormalizePixeldrainURL converts an official Pixeldrain file or list URL
