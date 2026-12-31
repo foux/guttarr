@@ -547,6 +547,8 @@ func queueSnapshotSignature(snap QueueSnapshot) string {
 		ProgressPct  float64 `json:"p"`
 		SpeedBytes   int64   `json:"sp"`
 		FileCount    int     `json:"fc"`
+		RetryCount   int     `json:"rc"`
+		ErrorMessage string  `json:"em"`
 	}
 	type fullSig struct {
 		State   QueueWatcherState `json:"st"`
@@ -576,6 +578,8 @@ func queueSnapshotSignature(snap QueueSnapshot) string {
 			ProgressPct:  it.ProgressPct,
 			SpeedBytes:   it.SpeedBytes,
 			FileCount:    it.FileCount,
+			RetryCount:   it.RetryCount,
+			ErrorMessage: it.ErrorMessage,
 		})
 	}
 	raw, _ := json.Marshal(fs)

@@ -125,6 +125,7 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
         pixeldrain_enabled: getcomics.pixeldrain_enabled,
         speed_limit_kbps: getcomics.speed_limit_kbps,
         max_concurrent: getcomics.max_concurrent,
+        max_retries: getcomics.max_retries ?? 3,
       });
       setGetcomics(updated);
       setGcMsg('GetComics settings saved.');
@@ -147,6 +148,7 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
         pixeldrain_enabled: getcomics.pixeldrain_enabled,
         speed_limit_kbps: getcomics.speed_limit_kbps,
         max_concurrent: getcomics.max_concurrent,
+        max_retries: getcomics.max_retries ?? 3,
       });
       setGetcomics(updated);
       const res = await api.testGetComics();
@@ -449,6 +451,59 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
                       }
                       className={`cursor-pointer rounded-md border px-2 py-0.5 text-[10.5px] transition-colors ${
                         getcomics.speed_limit_kbps === preset.value
+                          ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-amber-500/50 hover:text-amber-300'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div>
+              <label className="mb-1 block text-zinc-400">Max Automatic Retries</label>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                step={1}
+                aria-label="Max Automatic Retries"
+                disabled={!isAdmin}
+                value={getcomics.max_retries ?? 3}
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  if (raw === '') {
+                    setGetcomics({ ...getcomics, max_retries: 0 });
+                    return;
+                  }
+                  const parsed = Number(raw);
+                  const clamped =
+                    Number.isFinite(parsed) && parsed >= 0
+                      ? Math.min(10, Math.floor(parsed))
+                      : 0;
+                  setGetcomics({ ...getcomics, max_retries: clamped });
+                }}
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
+              />
+              <p className="mt-1 text-[11px] text-zinc-500">
+                {(getcomics.max_retries ?? 3) === 0
+                  ? 'Automatic retries disabled — failed direct downloads require manual Retry.'
+                  : `Retries transient failures (network, timeout, HTTP 5xx, 429) up to ${getcomics.max_retries ?? 3} time(s) with backoff (30s → 2m → 5m).`}
+              </p>
+              {isAdmin && (
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {[
+                    { label: 'Disabled (0)', value: 0 },
+                    { label: '3 (Default)', value: 3 },
+                    { label: '5', value: 5 },
+                  ].map((preset) => (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      onClick={() => setGetcomics({ ...getcomics, max_retries: preset.value })}
+                      className={`cursor-pointer rounded-md border px-2 py-0.5 text-[10.5px] transition-colors ${
+                        (getcomics.max_retries ?? 3) === preset.value
                           ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
                           : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-amber-500/50 hover:text-amber-300'
                       }`}

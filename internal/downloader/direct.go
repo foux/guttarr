@@ -49,6 +49,7 @@ var (
 	ErrDirectDownloadURLNotAllowed = errors.New("direct download URL does not match configured GetComics host")
 
 	directBodyIdleTimeout = 60 * time.Second
+	directRetryBackoffs   = []time.Duration{30 * time.Second, 2 * time.Minute, 5 * time.Minute}
 	directProxyFunc       = http.ProxyFromEnvironment
 	directBaseDialer      = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, addr)
@@ -87,6 +88,9 @@ type directManager struct {
 	liveProgress   map[string]directLiveProgress
 	speedLimitKBps int
 	speedNotify    chan struct{}
+	retryTimer     *time.Timer
+	retryWakeAt    time.Time
+	retryBackoffs  []time.Duration
 	onChange       func()
 }
 
@@ -144,15 +148,16 @@ type directSourceConfig struct {
 	pixeldrainEnabled bool
 	speedLimitKBps    int
 	maxConcurrent     int
+	maxRetries        int
 }
 
 func (s *Service) loadDirectSourceConfig(ctx context.Context) (*directSourceConfig, error) {
 	var cfg directSourceConfig
 	var enabled, rem, pd int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT enabled, base_url, download_dir, remove_completed, pixeldrain_enabled, speed_limit_kbps, max_concurrent
+		SELECT enabled, base_url, download_dir, remove_completed, pixeldrain_enabled, speed_limit_kbps, max_concurrent, COALESCE(max_retries, 3)
 		FROM getcomics_config WHERE id = 1`,
-	).Scan(&enabled, &cfg.baseURL, &cfg.downloadDir, &rem, &pd, &cfg.speedLimitKBps, &cfg.maxConcurrent)
+	).Scan(&enabled, &cfg.baseURL, &cfg.downloadDir, &rem, &pd, &cfg.speedLimitKBps, &cfg.maxConcurrent, &cfg.maxRetries)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &directSourceConfig{
 			enabled:           false,
@@ -161,6 +166,7 @@ func (s *Service) loadDirectSourceConfig(ctx context.Context) (*directSourceConf
 			pixeldrainEnabled: true,
 			speedLimitKBps:    0,
 			maxConcurrent:     1,
+			maxRetries:        3,
 		}, nil
 	}
 	if err != nil {
@@ -180,7 +186,107 @@ func (s *Service) loadDirectSourceConfig(ctx context.Context) (*directSourceConf
 	} else if cfg.maxConcurrent > 4 {
 		cfg.maxConcurrent = 4
 	}
+	if cfg.maxRetries < 0 {
+		cfg.maxRetries = 0
+	} else if cfg.maxRetries > 10 {
+		cfg.maxRetries = 10
+	}
 	return &cfg, nil
+}
+
+// SetDirectRetryBackoffsForTest overrides the automatic retry backoff schedule for unit tests.
+func (s *Service) SetDirectRetryBackoffsForTest(backoffs []time.Duration) {
+	s.direct.mu.Lock()
+	s.direct.retryBackoffs = append([]time.Duration(nil), backoffs...)
+	s.direct.mu.Unlock()
+}
+
+func (s *Service) directRetryDelay(attempt int) time.Duration {
+	s.direct.mu.Lock()
+	sched := s.direct.retryBackoffs
+	s.direct.mu.Unlock()
+	if len(sched) == 0 {
+		sched = directRetryBackoffs
+	}
+	if attempt < 1 {
+		attempt = 1
+	}
+	idx := attempt - 1
+	if idx >= len(sched) {
+		idx = len(sched) - 1
+	}
+	if sched[idx] <= 0 {
+		return time.Millisecond
+	}
+	return sched[idx]
+}
+
+func (s *Service) armDirectRetryWakeup(wakeAt time.Time) {
+	delay := time.Until(wakeAt)
+	if delay < 10*time.Millisecond {
+		delay = 10 * time.Millisecond
+	}
+	s.direct.mu.Lock()
+	if s.direct.retryTimer != nil && !s.direct.retryWakeAt.IsZero() && !wakeAt.Before(s.direct.retryWakeAt) {
+		s.direct.mu.Unlock()
+		return
+	}
+	if s.direct.retryTimer != nil {
+		s.direct.retryTimer.Stop()
+	}
+	s.direct.retryWakeAt = wakeAt
+	s.direct.retryTimer = time.AfterFunc(delay, func() {
+		s.direct.mu.Lock()
+		s.direct.retryTimer = nil
+		s.direct.retryWakeAt = time.Time{}
+		s.direct.mu.Unlock()
+		if s.directBaseContext().Err() != nil {
+			return
+		}
+		s.dispatchDirectQueue()
+		s.notifyDirectChange()
+	})
+	s.direct.mu.Unlock()
+}
+
+func isRetryableDirectError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) ||
+		errors.Is(err, indexer.ErrNoDirectLink) ||
+		errors.Is(err, indexer.ErrChallengeBlocked) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	permanentMarkers := []string{
+		"not a valid comic archive",
+		"symlink",
+		"exceeds maximum allowed",
+		"exceeded maximum allowed",
+		"escapes destination",
+		"neither comic archives",
+		"did not resolve to a supported pixeldrain",
+		"unsafe download filename",
+		"outside direct download root",
+		"blocked redirect",
+		"blocked connection",
+		"blocked request",
+		"invalid redirect url",
+		"too many redirects",
+		"http 400",
+		"http 401",
+		"http 403",
+		"http 404",
+		"http 410",
+		"http 451",
+	}
+	for _, m := range permanentMarkers {
+		if strings.Contains(msg, m) {
+			return false
+		}
+	}
+	return true
 }
 
 // SetDataDir configures the base data directory used for default direct-download storage.
@@ -393,27 +499,42 @@ func (s *Service) dispatchDirectQueue() {
 		return
 	}
 
+	now := time.Now().UTC()
 	slots := maxConc - activeCount
 	rows, err := s.db.QueryContext(baseCtx, `
-		SELECT id, title, page_url, root_dir, dest_dir
+		SELECT id, guid, title, page_url, root_dir, dest_dir, retry_count, next_retry_at
 		FROM direct_downloads
 		WHERE status = 'queued'
-		ORDER BY created_at ASC
-		LIMIT ?`, slots)
+		ORDER BY created_at ASC`)
 	if err != nil {
 		return
 	}
 	type queuedJob struct {
-		id, title, pageURL, rootDir, destDir string
+		id, guid, title, pageURL, rootDir, destDir string
+		retryCount                                 int
 	}
 	var toStart []queuedJob
+	var earliestFuture time.Time
 	for rows.Next() {
 		var j queuedJob
-		if scanErr := rows.Scan(&j.id, &j.title, &j.pageURL, &j.rootDir, &j.destDir); scanErr == nil {
-			toStart = append(toStart, j)
+		var nextRetry sql.NullTime
+		if scanErr := rows.Scan(&j.id, &j.guid, &j.title, &j.pageURL, &j.rootDir, &j.destDir, &j.retryCount, &nextRetry); scanErr == nil {
+			if nextRetry.Valid && nextRetry.Time.After(now) {
+				if earliestFuture.IsZero() || nextRetry.Time.Before(earliestFuture) {
+					earliestFuture = nextRetry.Time
+				}
+				continue
+			}
+			if len(toStart) < slots {
+				toStart = append(toStart, j)
+			}
 		}
 	}
 	_ = rows.Close()
+
+	if !earliestFuture.IsZero() {
+		s.armDirectRetryWakeup(earliestFuture)
+	}
 
 	requeueDispatch := false
 	for _, job := range toStart {
@@ -432,10 +553,10 @@ func (s *Service) dispatchDirectQueue() {
 		s.direct.liveProgress[job.id] = directLiveProgress{}
 		s.direct.mu.Unlock()
 
-		now := time.Now().UTC()
+		claimNow := time.Now().UTC()
 		res, execErr := s.db.ExecContext(baseCtx, `
-			UPDATE direct_downloads SET status = 'downloading', error_message = '', updated_at = ?
-			WHERE id = ? AND status = 'queued'`, now, job.id)
+			UPDATE direct_downloads SET status = 'downloading', next_retry_at = NULL, error_message = '', updated_at = ?
+			WHERE id = ? AND status = 'queued'`, claimNow, job.id)
 		claimed := false
 		if execErr == nil {
 			if n, raErr := res.RowsAffected(); raErr == nil && n == 1 {
@@ -456,7 +577,7 @@ func (s *Service) dispatchDirectQueue() {
 			continue
 		}
 
-		go s.runDirectDownload(jobCtx, doneCh, job.id, job.title, job.pageURL, job.rootDir, job.destDir, cfg)
+		go s.runDirectDownload(jobCtx, doneCh, job.id, job.guid, job.title, job.pageURL, job.rootDir, job.destDir, job.retryCount, cfg)
 	}
 	if requeueDispatch {
 		go s.dispatchDirectQueue()
@@ -978,7 +1099,7 @@ func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL,
 	return totalBytes, downloaded, nil
 }
 
-func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, id, title, pageURL, rootDir, destDir string, cfg *directSourceConfig) {
+func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, id, guid, title, pageURL, rootDir, destDir string, retryCount int, cfg *directSourceConfig) {
 	defer func() {
 		s.direct.mu.Lock()
 		delete(s.direct.active, id)
@@ -996,12 +1117,66 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 		}
 		cleanErr := redact.Error(err)
 		msg := cleanErr.Error()
-		slog.Warn("direct download failed", "id", id, "title", title, "error", msg)
+		now := time.Now().UTC()
+
+		maxRetries := cfg.maxRetries
+		if freshCfg, cfgErr := s.loadDirectSourceConfig(context.Background()); cfgErr == nil && freshCfg != nil {
+			maxRetries = freshCfg.maxRetries
+		}
+
+		if isRetryableDirectError(err) && retryCount < maxRetries {
+			if rmErr := s.safeRemoveDirectDir(context.Background(), destDir, rootDir); rmErr == nil {
+				nextAttempt := retryCount + 1
+				delay := s.directRetryDelay(nextAttempt)
+				nextAt := now.Add(delay)
+				slog.Warn("direct download transient failure, scheduling automatic retry",
+					"id", id, "title", title, "attempt", nextAttempt, "max_retries", maxRetries, "delay", delay, "error", msg)
+				_, _ = s.db.ExecContext(context.Background(), `
+					UPDATE direct_downloads
+					SET status = 'queued',
+					    retry_count = ?,
+					    next_retry_at = ?,
+					    resolved_url = '',
+					    save_path = '',
+					    total_bytes = 0,
+					    downloaded_bytes = 0,
+					    speed_bytes = 0,
+					    error_message = ?,
+					    updated_at = ?
+					WHERE id = ? AND status = 'downloading'`,
+					nextAttempt, nextAt, msg, now, id,
+				)
+				return
+			} else {
+				msg = fmt.Sprintf("%s (cleanup before retry failed: %v)", msg, redact.Error(rmErr))
+			}
+		}
+
+		if retryCount > 0 {
+			msg = fmt.Sprintf("%s (failed after %d automatic retries)", msg, retryCount)
+		}
+		slog.Warn("direct download failed", "id", id, "title", title, "retries", retryCount, "error", msg)
 		_, _ = s.db.ExecContext(context.Background(), `
 			UPDATE direct_downloads
-			SET status = 'error', speed_bytes = 0, error_message = ?, updated_at = ?
+			SET status = 'error', next_retry_at = NULL, speed_bytes = 0, error_message = ?, updated_at = ?
 			WHERE id = ? AND status = 'downloading'`,
-			msg, time.Now().UTC(), id,
+			msg, now, id,
+		)
+
+		// Record the failure on the matching download_history entry so failed grabs are tracked accurately
+		// instead of looking permanently grabbed, while storing total attempts to prevent infinite re-grab loops.
+		attempts := 1 + retryCount
+		_, _ = s.db.ExecContext(context.Background(), `
+			UPDATE download_history
+			SET status = 'failed', failed_attempts = ?
+			WHERE id = (
+				SELECT id FROM download_history
+				WHERE status = 'grabbed' AND protocol = 'ddl'
+				  AND ((? != '' AND guid = ?) OR release_title = ?)
+				ORDER BY created_at DESC, rowid DESC
+				LIMIT 1
+			)`,
+			attempts, strings.TrimSpace(guid), strings.TrimSpace(guid), strings.TrimSpace(title),
 		)
 	}
 
@@ -1296,9 +1471,13 @@ func normalizeDownloadedZip(ctx context.Context, zipPath, destDir string) error 
 func (s *Service) listDirectQueueItems(ctx context.Context) ([]QueueItem, bool, error) {
 	cfg, cfgErr := s.loadDirectSourceConfig(ctx)
 	enabled := cfgErr == nil && cfg != nil && cfg.enabled
+	maxRetries := 3
+	if cfgErr == nil && cfg != nil {
+		maxRetries = cfg.maxRetries
+	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, title, status, total_bytes, downloaded_bytes, speed_bytes, save_path, error_message, created_at
+		SELECT id, title, status, total_bytes, downloaded_bytes, speed_bytes, save_path, error_message, retry_count, next_retry_at, created_at
 		FROM direct_downloads
 		WHERE status IN ('queued', 'downloading', 'completed', 'error')
 		ORDER BY created_at DESC`)
@@ -1309,12 +1488,14 @@ func (s *Service) listDirectQueueItems(ctx context.Context) ([]QueueItem, bool, 
 	type dlRow struct {
 		id, title, status, savePath, errMsg string
 		total, downloaded, speed            int64
+		retryCount                          int
+		nextRetryAt                         sql.NullTime
 		createdAt                           time.Time
 	}
 	var list []dlRow
 	for rows.Next() {
 		var r dlRow
-		if scanErr := rows.Scan(&r.id, &r.title, &r.status, &r.total, &r.downloaded, &r.speed, &r.savePath, &r.errMsg, &r.createdAt); scanErr == nil {
+		if scanErr := rows.Scan(&r.id, &r.title, &r.status, &r.total, &r.downloaded, &r.speed, &r.savePath, &r.errMsg, &r.retryCount, &r.nextRetryAt, &r.createdAt); scanErr == nil {
 			list = append(list, r)
 		}
 	}
@@ -1331,6 +1512,7 @@ func (s *Service) listDirectQueueItems(ctx context.Context) ([]QueueItem, bool, 
 	}
 	s.direct.mu.Unlock()
 
+	now := time.Now().UTC()
 	items := make([]QueueItem, 0, len(list))
 	for _, r := range list {
 		total := r.total
@@ -1346,8 +1528,16 @@ func (s *Service) listDirectQueueItems(ctx context.Context) ([]QueueItem, bool, 
 			speed = lp.speed
 		}
 
+		status := r.status
+		var nextRetry *time.Time
+		if status == "queued" && r.nextRetryAt.Valid && r.nextRetryAt.Time.After(now) {
+			status = "retrying"
+			t := r.nextRetryAt.Time
+			nextRetry = &t
+		}
+
 		var pct float64
-		switch r.status {
+		switch status {
 		case "completed":
 			pct = 100
 		case "downloading":
@@ -1364,8 +1554,13 @@ func (s *Service) listDirectQueueItems(ctx context.Context) ([]QueueItem, bool, 
 			size = dl
 		}
 		var eta int64
-		if r.status == "downloading" && speed > 0 && total > dl {
+		if status == "downloading" && speed > 0 && total > dl {
 			eta = (total - dl) / speed
+		}
+
+		var reportedMaxRetries int
+		if status == "retrying" || r.retryCount > 0 {
+			reportedMaxRetries = maxRetries
 		}
 
 		added := r.createdAt
@@ -1375,7 +1570,7 @@ func (s *Service) listDirectQueueItems(ctx context.Context) ([]QueueItem, bool, 
 			ClientName:   DirectClientName,
 			ClientType:   "direct",
 			Title:        r.title,
-			Status:       r.status,
+			Status:       status,
 			ProgressPct:  pct,
 			SizeBytes:    size,
 			SpeedBytes:   speed,
@@ -1383,6 +1578,9 @@ func (s *Service) listDirectQueueItems(ctx context.Context) ([]QueueItem, bool, 
 			SavePath:     r.savePath,
 			Category:     "direct",
 			ErrorMessage: r.errMsg,
+			RetryCount:   r.retryCount,
+			MaxRetries:   reportedMaxRetries,
+			NextRetryAt:  nextRetry,
 			AddedAt:      &added,
 		})
 	}
@@ -1427,13 +1625,15 @@ func (s *Service) CancelDirectDownload(ctx context.Context, id string) error {
 	return nil
 }
 
-// RetryDirectDownload re-queues a failed direct download atomically.
+// RetryDirectDownload re-queues a failed or backoff-waiting direct download immediately,
+// resetting its automatic retry counter.
 func (s *Service) RetryDirectDownload(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
 
 	s.direct.retryMu.Lock()
 	var status, rootDir, destDir string
-	err := s.db.QueryRowContext(ctx, "SELECT status, root_dir, dest_dir FROM direct_downloads WHERE id = ?", id).Scan(&status, &rootDir, &destDir)
+	var nextRetryAt sql.NullTime
+	err := s.db.QueryRowContext(ctx, "SELECT status, root_dir, dest_dir, next_retry_at FROM direct_downloads WHERE id = ?", id).Scan(&status, &rootDir, &destDir, &nextRetryAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.direct.retryMu.Unlock()
 		return ErrDirectDownloadNotFound
@@ -1442,7 +1642,8 @@ func (s *Service) RetryDirectDownload(ctx context.Context, id string) error {
 		s.direct.retryMu.Unlock()
 		return err
 	}
-	if status != "error" && status != "cancelled" {
+	canRetry := status == "error" || status == "cancelled" || (status == "queued" && nextRetryAt.Valid)
+	if !canRetry {
 		s.direct.retryMu.Unlock()
 		return fmt.Errorf("cannot retry direct download in status %q", status)
 	}
@@ -1455,6 +1656,8 @@ func (s *Service) RetryDirectDownload(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE direct_downloads
 		SET status = 'queued',
+		    retry_count = 0,
+		    next_retry_at = NULL,
 		    resolved_url = '',
 		    save_path = '',
 		    total_bytes = 0,
@@ -1463,7 +1666,7 @@ func (s *Service) RetryDirectDownload(ctx context.Context, id string) error {
 		    error_message = '',
 		    completed_at = NULL,
 		    updated_at = ?
-		WHERE id = ? AND status IN ('error', 'cancelled')`, time.Now().UTC(), id)
+		WHERE id = ? AND (status IN ('error', 'cancelled') OR (status = 'queued' AND next_retry_at IS NOT NULL))`, time.Now().UTC(), id)
 	s.direct.retryMu.Unlock()
 	if err != nil {
 		return err

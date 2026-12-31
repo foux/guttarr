@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, type FileManagementSettings } from '../lib/api';
+import { api, formatBytes, type FileManagementSettings, type RecycleBinStats } from '../lib/api';
+import { FolderBrowserModal } from './FolderBrowserModal';
 
 interface FileManagementSettingsViewProps {
   isAdmin: boolean;
@@ -35,6 +36,9 @@ const DEFAULT_ONESHOT_TEMPLATE = '{Series Title} ({Year}).{Ext}';
 
 export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsViewProps) {
   const [cfg, setCfg] = useState<FileManagementSettings | null>(null);
+  const [rbStats, setRbStats] = useState<RecycleBinStats | null>(null);
+  const [rbBrowseOpen, setRbBrowseOpen] = useState(false);
+  const [emptyingBin, setEmptyingBin] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -66,14 +70,32 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
     });
   }
 
+  const loadRecycleStats = useCallback(async () => {
+    try {
+      const stats = await api.getRecycleBinStats();
+      setRbStats(stats);
+    } catch {
+      // Optional stats call; keep settings form functional even if unavailable.
+    }
+  }, []);
+
   const load = useCallback(async () => {
     try {
       const res = await api.getFileSettings();
-      setCfg(res);
+      setCfg({
+        ...res,
+        recycle_bin_path: res.recycle_bin_path ?? '',
+        recycle_bin_cleanup_days: res.recycle_bin_cleanup_days ?? 7,
+      });
+      if ((res.recycle_bin_path ?? '').trim() !== '') {
+        void loadRecycleStats();
+      } else {
+        setRbStats(null);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load settings');
     }
-  }, []);
+  }, [loadRecycleStats]);
 
   useEffect(() => {
     void load();
@@ -95,13 +117,41 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
         embed_comicinfo: cfg.embed_comicinfo,
         auto_sync_comicinfo: cfg.auto_sync_comicinfo,
         embed_comicinfo_pages: Boolean(cfg.embed_comicinfo_pages),
+        recycle_bin_path: cfg.recycle_bin_path ?? '',
+        recycle_bin_cleanup_days: cfg.recycle_bin_cleanup_days ?? 7,
       });
-      setCfg(updated);
+      setCfg({
+        ...updated,
+        recycle_bin_path: updated.recycle_bin_path ?? '',
+        recycle_bin_cleanup_days: updated.recycle_bin_cleanup_days ?? 7,
+      });
+      if ((updated.recycle_bin_path ?? '').trim() !== '') {
+        void loadRecycleStats();
+      } else {
+        setRbStats(null);
+      }
       setMessage('File management settings saved.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save settings');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleEmptyRecycleBin() {
+    setEmptyingBin(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const res = await api.emptyRecycleBin();
+      setMessage(
+        `Emptied Recycle Bin (${res.removed_files} file(s) freed, ${formatBytes(res.freed_bytes)}).`,
+      );
+      await loadRecycleStats();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to empty Recycle Bin');
+    } finally {
+      setEmptyingBin(false);
     }
   }
 
@@ -354,6 +404,137 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
           </label>
         </div>
       </div>
+
+      {/* Recycle Bin */}
+      <div className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 text-xs">
+        <div>
+          <h2 className="text-sm font-semibold text-white">Recycle Bin</h2>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Optional safety folder where replaced files (Manual Import) and deleted library files or
+            series are moved instead of being permanently erased.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-zinc-400">Recycle Bin Folder (optional)</label>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                aria-label="Recycle Bin Folder"
+                disabled={!isAdmin}
+                value={cfg.recycle_bin_path ?? ''}
+                onChange={(e) => setCfg({ ...cfg, recycle_bin_path: e.target.value })}
+                placeholder="(disabled — files deleted permanently)"
+                className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
+              />
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setRbBrowseOpen(true)}
+                  className="shrink-0 cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                >
+                  Browse…
+                </button>
+              )}
+            </div>
+            <p className="mt-1 text-[11px] text-zinc-500">
+              Leave empty to delete files permanently. Pick a folder on the same volume as your
+              media for instant atomic moves.
+            </p>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-zinc-400">Cleanup After (days)</label>
+            <input
+              type="number"
+              min={0}
+              step={1}
+              aria-label="Recycle Bin Cleanup Days"
+              disabled={!isAdmin}
+              value={cfg.recycle_bin_cleanup_days ?? 7}
+              onChange={(e) => {
+                const raw = e.target.value.trim();
+                if (raw === '') {
+                  setCfg({ ...cfg, recycle_bin_cleanup_days: 0 });
+                  return;
+                }
+                const parsed = Number(raw);
+                setCfg({
+                  ...cfg,
+                  recycle_bin_cleanup_days:
+                    Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0,
+                });
+              }}
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
+            />
+            <p className="mt-1 text-[11px] text-zinc-500">
+              {(cfg.recycle_bin_cleanup_days ?? 7) === 0
+                ? 'Automatic cleanup disabled — files stay in the Recycle Bin until emptied manually.'
+                : `Silently purges recycled files older than ${cfg.recycle_bin_cleanup_days ?? 7} day(s) (runs daily in background).`}
+            </p>
+            {isAdmin && (
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {[
+                  { label: 'Never (0)', value: 0 },
+                  { label: '7 days', value: 7 },
+                  { label: '14 days', value: 14 },
+                  { label: '30 days', value: 30 },
+                ].map((preset) => (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    onClick={() => setCfg({ ...cfg, recycle_bin_cleanup_days: preset.value })}
+                    className={`cursor-pointer rounded-md border px-2 py-0.5 text-[10.5px] transition-colors ${
+                      (cfg.recycle_bin_cleanup_days ?? 7) === preset.value
+                        ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-amber-500/50 hover:text-amber-300'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {rbStats?.enabled && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5">
+            <div>
+              <div className="font-semibold text-zinc-100">
+                {rbStats.file_count} file(s) · {formatBytes(rbStats.total_bytes)}
+              </div>
+              <div className="mt-0.5 text-[11px] text-zinc-400">
+                Preserves <code className="font-mono text-zinc-300">&lt;Series Folder&gt;/&lt;Filename&gt;</code> structure. Retention counts from the time each file was recycled.
+              </div>
+            </div>
+            {isAdmin && (
+              <button
+                type="button"
+                disabled={emptyingBin || rbStats.file_count === 0}
+                onClick={() => void handleEmptyRecycleBin()}
+                className="cursor-pointer rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-1.5 text-xs font-medium text-red-200 hover:bg-red-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {emptyingBin ? 'Emptying…' : 'Empty Recycle Bin Now'}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {rbBrowseOpen && (
+        <FolderBrowserModal
+          initialPath={cfg.recycle_bin_path ?? ''}
+          title="Select Recycle Bin Folder"
+          confirmLabel="Use This Folder"
+          onSelect={(selected) => {
+            setCfg({ ...cfg, recycle_bin_path: selected });
+            setRbBrowseOpen(false);
+          }}
+          onClose={() => setRbBrowseOpen(false)}
+        />
+      )}
 
       {message && <p className="text-xs font-medium text-emerald-400">{message}</p>}
       {error && (

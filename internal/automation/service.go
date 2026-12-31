@@ -122,6 +122,7 @@ func (s *Service) Start(ctx context.Context) {
 		s.downloaders.StartDirectManager(ctx)
 	}
 	go s.StartQueueWatcher(ctx)
+	go s.runRecycleBinCleanupLoop(ctx)
 
 	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
@@ -132,6 +133,34 @@ func (s *Service) Start(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.tickDueTasks(ctx)
+		}
+	}
+}
+
+func (s *Service) runRecycleBinCleanupLoop(ctx context.Context) {
+	if s.files == nil {
+		return
+	}
+	runOnce := func() {
+		res, err := s.files.CleanupExpiredRecycleBin(ctx, time.Now().UTC())
+		if err != nil {
+			slog.Warn("silent recycle bin cleanup failed", "error", err)
+			return
+		}
+		if res != nil && res.RemovedFiles > 0 {
+			slog.Info("cleaned expired files from recycle bin", "removed_files", res.RemovedFiles, "freed_bytes", res.FreedBytes)
+		}
+	}
+	runOnce()
+
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runOnce()
 		}
 	}
 }
@@ -769,7 +798,11 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 	_ = rows.Close()
 
 	grabbed := 0
+	coveredIssueIDs := make(map[string]bool)
 	for _, w := range items {
+		if coveredIssueIDs[w.issueID] {
+			continue
+		}
 		searchRes, err := s.indexers.SearchSmart(ctx, indexer.SearchOptions{
 			SeriesID:    w.seriesID,
 			IssueID:     w.issueID,
@@ -839,42 +872,173 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 				bestScore = effScore
 			}
 		}
-		if best == nil {
+		if best != nil {
+			clientName, err := s.downloaders.GrabRelease(ctx, downloader.GrabInput{
+				SeriesID:    w.seriesID,
+				IssueID:     w.issueID,
+				GUID:        best.GUID,
+				Title:       best.Title,
+				Indexer:     best.Indexer,
+				Protocol:    best.Protocol,
+				DownloadURL: best.DownloadURL,
+			})
+			if err != nil {
+				continue
+			}
+			coveredIssueIDs[w.issueID] = true
+			if g := strings.TrimSpace(best.GUID); g != "" {
+				grabbedGUIDs[g] = true
+			}
+			if nt := normalizeForMatch(best.Title); nt != "" {
+				grabbedTitles[nt] = true
+			}
+			grabbed++
+			s.NotifyGrab()
+			if s.notifier != nil {
+				_ = s.notifier.DispatchEvent(ctx, notify.Event{
+					Type:           notify.EventGrab,
+					SeriesID:       w.seriesID,
+					IssueID:        w.issueID,
+					SeriesTitle:    w.seriesTitle,
+					IssueNumber:    w.number,
+					ReleaseTitle:   best.Title,
+					DownloadClient: clientName,
+					Indexer:        best.Indexer,
+					Protocol:       best.Protocol,
+					GrabSource:     "Auto-Search",
+					SizeBytes:      best.SizeBytes,
+				})
+			}
 			continue
 		}
+
+		// Pack fallback: only when no single-issue release matched and the shared pack policy allows packs.
+		if rssCfg.PackPolicy == RSSPackPolicySkip || !isRegularIssueType(w.issueType) {
+			continue
+		}
+
+		type packMatch struct {
+			rel       *indexer.Release
+			wantedIDs []string
+			effScore  int
+		}
+		var bestPack *packMatch
+		seriesIssues := issuesBySeries[w.seriesID]
+		for i := range searchRes.Releases {
+			rel := &searchRes.Releases[i]
+			if !rel.Parsed.IsPack || strings.TrimSpace(rel.DownloadURL) == "" {
+				continue
+			}
+			if !rel.Parsed.CoversIssue(w.number) {
+				continue
+			}
+			if !matchesSeriesStrictForID(seriesCandidates, w.seriesID, rel.Title) {
+				continue
+			}
+			if g := strings.TrimSpace(rel.GUID); g != "" && grabbedGUIDs[g] {
+				continue
+			}
+			if nt := normalizeForMatch(rel.Title); nt != "" && grabbedTitles[nt] {
+				continue
+			}
+			relLang := strings.ToUpper(strings.TrimSpace(rel.Parsed.Language))
+			if relLang != "" && relLang != "MULTI" && sm.effectiveLang != "" && relLang != sm.effectiveLang {
+				continue
+			}
+			if rel.Protocol == "torrent" && rel.Seeders < rssCfg.MinSeeders {
+				continue
+			}
+
+			packTotal := rel.Parsed.PackEnd - rel.Parsed.PackStart + 1
+			if packTotal < 2 {
+				packTotal = 2
+			}
+			var wantedIDs []string
+			var packMinYear, packMaxYear int
+			for _, iss := range seriesIssues {
+				if !isRegularIssueType(iss.issueType) || !rel.Parsed.CoversIssue(iss.number) {
+					continue
+				}
+				if iss.releaseYear > 0 {
+					if packMinYear == 0 || iss.releaseYear < packMinYear {
+						packMinYear = iss.releaseYear
+					}
+					if iss.releaseYear > packMaxYear {
+						packMaxYear = iss.releaseYear
+					}
+				}
+				if iss.hasFile || !iss.monitored || iss.status != "wanted" || coveredIssueIDs[iss.id] {
+					continue
+				}
+				wantedIDs = append(wantedIDs, iss.id)
+			}
+			if len(wantedIDs) == 0 {
+				continue
+			}
+			if rssCfg.PackPolicy == RSSPackPolicyMajority && len(wantedIDs)*2 < packTotal {
+				continue
+			}
+
+			relYears := indexer.ExtractReleaseYears(rel.Title, sm.allTitles()...)
+			if ok, _ := indexer.ReleaseYearsMatchPack(relYears, packMinYear, packMaxYear, sm.startYear); !ok {
+				continue
+			}
+
+			effScore := rel.Parsed.Score
+			if sm.effectiveLang != "" && strings.EqualFold(rel.Parsed.Language, sm.effectiveLang) {
+				effScore += 5
+			}
+			if bestPack == nil ||
+				len(wantedIDs) > len(bestPack.wantedIDs) ||
+				(len(wantedIDs) == len(bestPack.wantedIDs) && effScore > bestPack.effScore) ||
+				(len(wantedIDs) == len(bestPack.wantedIDs) && effScore == bestPack.effScore && rel.Seeders > bestPack.rel.Seeders) {
+				bestPack = &packMatch{rel: rel, wantedIDs: wantedIDs, effScore: effScore}
+			}
+		}
+		if bestPack == nil {
+			continue
+		}
+
 		clientName, err := s.downloaders.GrabRelease(ctx, downloader.GrabInput{
 			SeriesID:    w.seriesID,
-			IssueID:     w.issueID,
-			GUID:        best.GUID,
-			Title:       best.Title,
-			Indexer:     best.Indexer,
-			Protocol:    best.Protocol,
-			DownloadURL: best.DownloadURL,
+			IssueIDs:    bestPack.wantedIDs,
+			GUID:        bestPack.rel.GUID,
+			Title:       bestPack.rel.Title,
+			Indexer:     bestPack.rel.Indexer,
+			Protocol:    bestPack.rel.Protocol,
+			DownloadURL: bestPack.rel.DownloadURL,
 		})
 		if err != nil {
 			continue
 		}
-		if g := strings.TrimSpace(best.GUID); g != "" {
+		for _, iid := range bestPack.wantedIDs {
+			coveredIssueIDs[iid] = true
+		}
+		if g := strings.TrimSpace(bestPack.rel.GUID); g != "" {
 			grabbedGUIDs[g] = true
 		}
-		if nt := normalizeForMatch(best.Title); nt != "" {
+		if nt := normalizeForMatch(bestPack.rel.Title); nt != "" {
 			grabbedTitles[nt] = true
 		}
 		grabbed++
 		s.NotifyGrab()
 		if s.notifier != nil {
+			packLabel := bestPack.rel.Parsed.PackLabel
+			if packLabel == "" {
+				packLabel = fmt.Sprintf("#%d-%d", bestPack.rel.Parsed.PackStart, bestPack.rel.Parsed.PackEnd)
+			}
 			_ = s.notifier.DispatchEvent(ctx, notify.Event{
 				Type:           notify.EventGrab,
 				SeriesID:       w.seriesID,
-				IssueID:        w.issueID,
+				IssueIDs:       bestPack.wantedIDs,
 				SeriesTitle:    w.seriesTitle,
-				IssueNumber:    w.number,
-				ReleaseTitle:   best.Title,
+				IssueLabel:     fmt.Sprintf("%s (%d wanted)", packLabel, len(bestPack.wantedIDs)),
+				ReleaseTitle:   bestPack.rel.Title,
 				DownloadClient: clientName,
-				Indexer:        best.Indexer,
-				Protocol:       best.Protocol,
+				Indexer:        bestPack.rel.Indexer,
+				Protocol:       bestPack.rel.Protocol,
 				GrabSource:     "Auto-Search",
-				SizeBytes:      best.SizeBytes,
+				SizeBytes:      bestPack.rel.SizeBytes,
 			})
 		}
 	}

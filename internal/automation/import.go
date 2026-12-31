@@ -1012,6 +1012,13 @@ func (s *Service) listEnrichedQueueWithHealth(ctx context.Context) ([]EnrichedQu
 			case "queued":
 				eq.ImportState = "downloading"
 				eq.ImportDetail = "Queued"
+			case "retrying":
+				eq.ImportState = "downloading"
+				if item.MaxRetries > 0 {
+					eq.ImportDetail = fmt.Sprintf("Retrying (%d/%d)", item.RetryCount, item.MaxRetries)
+				} else {
+					eq.ImportDetail = "Retrying"
+				}
 			default:
 				eq.ImportState = "downloading"
 				if item.Status != "" {
@@ -1241,27 +1248,63 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 		attemptedLease = true
 		s.broadcastActiveImportOverlay()
 
-		importedRel, err := func() (string, error) {
-			defer releaseLease()
-			return s.importSingleFile(ctx, settings, item.SeriesID, item.IssueID, cleanPath)
-		}()
-		if err != nil {
-			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", filepath.Base(cleanPath), err))
-			continue
-		}
-
-		// Clean up the replaced file and old DB row ONLY after the new import succeeded.
-		if existingFileID != "" && filepath.ToSlash(existingRelPath) != importedRel {
+		// When replacing an existing file and Recycle Bin is configured, stage the old file first
+		// so same-filename replacements (e.g. .cbz -> .cbz) preserve the old file cleanly and roll back on failure.
+		var existingSeriesDir, existingFolderName, existingAbs, stagedBackupPath string
+		if existingFileID != "" && existingRelPath != "" {
 			var rfPath, folderName string
 			_ = s.db.QueryRowContext(ctx, `
 				SELECT rf.path, s.folder_name
 				FROM series s JOIN root_folders rf ON rf.id = s.root_folder_id
 				WHERE s.id = ?`, item.SeriesID,
 			).Scan(&rfPath, &folderName)
-			if rfPath != "" && existingRelPath != "" {
-				seriesDir := filepath.Join(rfPath, folderName)
-				existingAbs := filepath.Join(seriesDir, filepath.FromSlash(existingRelPath))
-				if files.EnsurePathConfined(seriesDir, existingAbs, false) == nil {
+			if rfPath != "" {
+				existingSeriesDir = filepath.Join(rfPath, folderName)
+				existingFolderName = folderName
+				candAbs := filepath.Join(existingSeriesDir, filepath.FromSlash(existingRelPath))
+				if files.EnsurePathConfined(existingSeriesDir, candAbs, false) == nil {
+					existingAbs = candAbs
+				}
+			}
+		}
+		recycleEnabled := strings.TrimSpace(settings.RecycleBinPath) != ""
+		if existingAbs != "" && recycleEnabled && filepath.Clean(cleanPath) != filepath.Clean(existingAbs) {
+			if fi, stErr := os.Lstat(existingAbs); stErr == nil && fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
+				bak := existingAbs + ".guttarr-replace-bak-" + uuid.NewString()[:8]
+				if renErr := os.Rename(existingAbs, bak); renErr == nil {
+					stagedBackupPath = bak
+				}
+			}
+		}
+
+		importedRel, err := func() (string, error) {
+			defer releaseLease()
+			return s.importSingleFile(ctx, settings, item.SeriesID, item.IssueID, cleanPath)
+		}()
+		if err != nil {
+			if stagedBackupPath != "" {
+				_ = os.Rename(stagedBackupPath, existingAbs)
+			}
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", filepath.Base(cleanPath), err))
+			continue
+		}
+
+		// Clean up or recycle the replaced file and old DB row ONLY after the new import succeeded.
+		if stagedBackupPath != "" {
+			recycled, _, rbErr := files.MoveFileToRecycleBin(ctx, s.db, stagedBackupPath, existingFolderName, filepath.Base(existingRelPath))
+			if rbErr != nil {
+				slog.Warn("failed to move replaced file to recycle bin", "file", existingRelPath, "error", rbErr)
+			}
+			if !recycled && rbErr == nil {
+				_ = os.Remove(stagedBackupPath)
+			}
+		}
+		if existingFileID != "" && filepath.ToSlash(existingRelPath) != importedRel {
+			if stagedBackupPath == "" && existingAbs != "" {
+				recycled, _, rbErr := files.MoveFileToRecycleBin(ctx, s.db, existingAbs, existingFolderName, filepath.Base(existingRelPath))
+				if rbErr != nil {
+					slog.Warn("failed to move replaced file to recycle bin", "file", existingRelPath, "error", rbErr)
+				} else if !recycled {
 					_ = os.Remove(existingAbs)
 				}
 			}

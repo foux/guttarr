@@ -238,7 +238,22 @@ export interface FileManagementSettings {
   embed_comicinfo: boolean;
   auto_sync_comicinfo: boolean;
   embed_comicinfo_pages?: boolean;
+  recycle_bin_path?: string;
+  recycle_bin_cleanup_days?: number;
   updated_at: string;
+}
+
+export interface RecycleBinStats {
+  enabled: boolean;
+  path: string;
+  cleanup_days: number;
+  file_count: number;
+  total_bytes: number;
+}
+
+export interface EmptyRecycleBinResult {
+  removed_files: number;
+  freed_bytes: number;
 }
 
 export interface ComicPageInfo {
@@ -359,6 +374,7 @@ export interface GetComicsConfig {
   pixeldrain_enabled: boolean;
   speed_limit_kbps: number;
   max_concurrent: number;
+  max_retries?: number;
   updated_at: string;
 }
 
@@ -438,6 +454,9 @@ export interface QueueItem {
   save_path?: string;
   category: string;
   error_message?: string;
+  retry_count?: number;
+  max_retries?: number;
+  next_retry_at?: string;
   added_at?: string;
   local_path?: string;
   import_state?:
@@ -776,6 +795,12 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(cfg),
     }),
+  getRecycleBinStats: () =>
+    request<RecycleBinStats>('/api/v1/settings/file-management/recycle-bin'),
+  emptyRecycleBin: () =>
+    request<EmptyRecycleBinResult>('/api/v1/settings/file-management/recycle-bin/empty', {
+      method: 'POST',
+    }),
   previewSeriesRename: (seriesId: string) =>
     request<{ items: RenamePreviewItem[] }>(
       `/api/v1/series/${encodeURIComponent(seriesId)}/rename-preview`,
@@ -838,6 +863,7 @@ export const api = {
     pixeldrain_enabled?: boolean;
     speed_limit_kbps?: number;
     max_concurrent?: number;
+    max_retries?: number;
   }) =>
     request<GetComicsConfig>('/api/v1/settings/getcomics', {
       method: 'PUT',

@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from '../lib/api';
 import { FileManagementSettingsView } from './FileManagementSettingsView';
 
 describe('FileManagementSettingsView', () => {
@@ -17,6 +18,8 @@ describe('FileManagementSettingsView', () => {
           auto_convert_mode: 'cbr_to_cbz',
           embed_comicinfo: true,
           auto_sync_comicinfo: true,
+          recycle_bin_path: '',
+          recycle_bin_cleanup_days: 7,
           updated_at: '2026-12-27T00:00:00Z',
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -36,5 +39,84 @@ describe('FileManagementSettingsView', () => {
     await waitFor(() => {
       expect(folderInput.value).toBe('{Series Title} ({Year})');
     });
+  });
+
+  it('configures Recycle Bin folder and retention days, displays stats, and empties on click', async () => {
+    vi.spyOn(api, 'getFileSettings').mockResolvedValue({
+      series_folder_template: '{Series Title}',
+      file_naming_template: '{Series Title} #{Issue:000}.{Ext}',
+      oneshot_naming_template: '{Series Title} ({Year}).{Ext}',
+      use_hardlinks: true,
+      auto_convert_mode: 'cbr_to_cbz',
+      embed_comicinfo: true,
+      auto_sync_comicinfo: true,
+      embed_comicinfo_pages: false,
+      recycle_bin_path: '/datas/medias/.guttarr-recycle',
+      recycle_bin_cleanup_days: 7,
+      updated_at: '2026-12-31T00:00:00Z',
+    });
+    const statsSpy = vi
+      .spyOn(api, 'getRecycleBinStats')
+      .mockResolvedValueOnce({
+        enabled: true,
+        path: '/datas/medias/.guttarr-recycle',
+        cleanup_days: 7,
+        file_count: 2,
+        total_bytes: 2 * 1024 * 1024,
+      })
+      .mockResolvedValueOnce({
+        enabled: true,
+        path: '/datas/medias/.guttarr-recycle',
+        cleanup_days: 14,
+        file_count: 2,
+        total_bytes: 2 * 1024 * 1024,
+      })
+      .mockResolvedValue({
+        enabled: true,
+        path: '/datas/medias/.guttarr-recycle',
+        cleanup_days: 14,
+        file_count: 0,
+        total_bytes: 0,
+      });
+    const updateSpy = vi.spyOn(api, 'updateFileSettings').mockResolvedValue({
+      series_folder_template: '{Series Title}',
+      file_naming_template: '{Series Title} #{Issue:000}.{Ext}',
+      oneshot_naming_template: '{Series Title} ({Year}).{Ext}',
+      use_hardlinks: true,
+      auto_convert_mode: 'cbr_to_cbz',
+      embed_comicinfo: true,
+      auto_sync_comicinfo: true,
+      embed_comicinfo_pages: false,
+      recycle_bin_path: '/datas/medias/.guttarr-recycle',
+      recycle_bin_cleanup_days: 14,
+      updated_at: '2026-12-31T00:01:00Z',
+    });
+    const emptySpy = vi.spyOn(api, 'emptyRecycleBin').mockResolvedValue({
+      removed_files: 2,
+      freed_bytes: 2 * 1024 * 1024,
+    });
+
+    render(<FileManagementSettingsView isAdmin={true} />);
+
+    expect(await screen.findByText(/2 file\(s\)/)).toBeInTheDocument();
+    expect(statsSpy).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '14 days' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save File Management Settings' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recycle_bin_path: '/datas/medias/.guttarr-recycle',
+          recycle_bin_cleanup_days: 14,
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Empty Recycle Bin Now' }));
+    await waitFor(() => {
+      expect(emptySpy).toHaveBeenCalled();
+    });
+    expect(await screen.findByText(/Emptied Recycle Bin \(2 file\(s\) freed/)).toBeInTheDocument();
   });
 });

@@ -1311,8 +1311,14 @@ func (s *Service) DeleteSeries(ctx context.Context, id string, deleteFiles bool)
 			if !fi.IsDir() {
 				return fmt.Errorf("%w: series path is not a directory", ErrValidation)
 			}
-			if err := os.RemoveAll(seriesDir); err != nil {
-				return fmt.Errorf("remove series directory: %w", err)
+			recycled, _, rbErr := files.MoveDirToRecycleBin(ctx, s.db, seriesDir, trimmedFolder)
+			if rbErr != nil {
+				return fmt.Errorf("move series directory to recycle bin: %w", rbErr)
+			}
+			if !recycled {
+				if err := os.RemoveAll(seriesDir); err != nil {
+					return fmt.Errorf("remove series directory: %w", err)
+				}
 			}
 		}
 	}
@@ -1413,8 +1419,14 @@ func (s *Service) DeleteIssueFiles(ctx context.Context, issueID string) (*Issue,
 
 	for _, fr := range fileRows {
 		if fr.existsOnDisk {
-			if err := os.Remove(fr.absPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return nil, 0, fmt.Errorf("remove issue file %s: %w", fr.relativePath, err)
+			recycled, _, rbErr := files.MoveFileToRecycleBin(ctx, s.db, fr.absPath, folderName, filepath.Base(fr.absPath))
+			if rbErr != nil {
+				return nil, 0, fmt.Errorf("move issue file %s to recycle bin: %w", fr.relativePath, rbErr)
+			}
+			if !recycled {
+				if err := os.Remove(fr.absPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return nil, 0, fmt.Errorf("remove issue file %s: %w", fr.relativePath, err)
+				}
 			}
 		}
 	}
