@@ -122,6 +122,7 @@ jobs:
             org.opencontainers.image.title=Guttarr
             org.opencontainers.image.description=A modern *Arr manager for Franco-Belgian BDs, Comics, and Mangas
             org.opencontainers.image.version=${{ steps.version.outputs.value }}
+            org.opencontainers.image.licenses=GPL-3.0-only
 
       - name: Build and push Docker image
         id: build
