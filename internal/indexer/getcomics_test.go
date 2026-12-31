@@ -490,12 +490,77 @@ func TestResolveGetComicsDownloadParts(t *testing.T) {
 	var over30 strings.Builder
 	over30.WriteString(`<html><body><section class="post-contents"><ul>`)
 	for i := 1; i <= 31; i++ {
-		over30.WriteString(`<li>Part ` + string(rune('A'+(i%26))) + ` ` + strings.Repeat("x", 1) + ` ` + strings.ReplaceAll(strings.TrimSpace(strings.Repeat(" ", 0)), "", "") + `: <a href="https://getcomics.org/dls/part-` + strings.Join([]string{string(rune('0' + (i / 10))), string(rune('0' + (i % 10)))}, "") + `">Main Server</a></li>`)
+		numStr := strings.Join([]string{string(rune('0' + (i / 10))), string(rune('0' + (i % 10)))}, "")
+		over30.WriteString(`<li>Part ` + numStr + `: <a href="https://getcomics.org/dls/part-` + numStr + `">Main Server</a></li>`)
 	}
 	over30.WriteString(`</ul></section></body></html>`)
 	_, err = indexer.ResolveGetComicsDownloadParts(over30.String(), "https://getcomics.org", true)
 	require.ErrorIs(t, err, indexer.ErrIncompleteMultiPart)
 	assert.Contains(t, err.Error(), "31")
+
+	// 10. Bare provider list containing multiple priority-1 direct labels (Main Server + Direct Download + Pixeldrain)
+	//     must stay 1 single part, NOT split into 2 required parts.
+	bareMultiDirectHTML := `<html><body><section class="post-contents"><ul>
+		<li><a href="https://getcomics.org/dls/bmd-main">Main Server</a></li>
+		<li><a href="https://getcomics.org/dls/bmd-direct">Direct Download</a></li>
+		<li><a href="https://pixeldrain.com/u/BMDPart1">Pixeldrain</a></li>
+	</ul></section></body></html>`
+	bmdParts, err := indexer.ResolveGetComicsDownloadParts(bareMultiDirectHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, bmdParts, 1, "bare provider list with Main Server + Direct Download must stay 1 part")
+	require.Len(t, bmdParts[0].Candidates, 2)
+	assert.Equal(t, "https://getcomics.org/dls/bmd-main", bmdParts[0].Candidates[0].URL)
+	assert.Equal(t, "https://pixeldrain.com/u/BMDPart1", bmdParts[0].Candidates[1].URL)
+
+	// 11. Mirror instructions, annotated provider labels, and size notes must NOT create a separate part or trigger ErrIncompleteMultiPart.
+	mirrorInstructionHTML := `<html><body><section class="post-contents">
+		<a href="https://getcomics.org/dls/mi-main">Main Server</a>
+		<p>If the server is slow use a mirror</p>
+		<a href="https://mega.nz/file/mi1">Mega</a>
+	</section></body></html>`
+	miParts, err := indexer.ResolveGetComicsDownloadParts(mirrorInstructionHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, miParts, 1)
+	assert.Equal(t, "https://getcomics.org/dls/mi-main", miParts[0].Candidates[0].URL)
+
+	annotatedListHTML := `<html><body><section class="post-contents"><ul>
+		<li><a href="https://getcomics.org/dls/al-main">Main Server</a></li>
+		<li>Mega (fast): <a href="https://mega.nz/file/al1">Mega</a></li>
+	</ul></section></body></html>`
+	alParts, err := indexer.ResolveGetComicsDownloadParts(annotatedListHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, alParts, 1)
+
+	sizeNoteHTML := `<html><body><section class="post-contents">
+		<a href="https://getcomics.org/dls/sn-main">Main Server</a>
+		<p>Size: 50 MB <a href="https://mega.nz/file/sn1">Mega</a></p>
+	</section></body></html>`
+	snParts, err := indexer.ResolveGetComicsDownloadParts(sizeNoteHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, snParts, 1)
+
+	// 12. Confirmed part headings separate parts even when Part 1 has only Pixeldrain or only Mega.
+	pdPart1HTML := `<html><body><section class="post-contents">
+		<p>Part 1</p>
+		<a href="https://pixeldrain.com/u/OnlyPD01">Pixeldrain</a>
+		<p>Part 2</p>
+		<a href="https://getcomics.org/dls/pdpart2-main">Main Server</a>
+	</section></body></html>`
+	pdPart1Parts, err := indexer.ResolveGetComicsDownloadParts(pdPart1HTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, pdPart1Parts, 2, "Pixeldrain-only Part 1 + Main Server Part 2 must resolve as 2 parts")
+	assert.Equal(t, "https://pixeldrain.com/u/OnlyPD01", pdPart1Parts[0].Candidates[0].URL)
+	assert.Equal(t, "https://getcomics.org/dls/pdpart2-main", pdPart1Parts[1].Candidates[0].URL)
+
+	megaPart1HTML := `<html><body><section class="post-contents">
+		<p>Part 1</p>
+		<a href="https://mega.nz/file/onlymega">Mega</a>
+		<p>Part 2</p>
+		<a href="https://getcomics.org/dls/mgpart2-main">Main Server</a>
+	</section></body></html>`
+	_, err = indexer.ResolveGetComicsDownloadParts(megaPart1HTML, "https://getcomics.org", true)
+	require.ErrorIs(t, err, indexer.ErrIncompleteMultiPart)
+	assert.Contains(t, err.Error(), "MEGA")
 }
 
 func TestIsAllowedGetComicsURL(t *testing.T) {

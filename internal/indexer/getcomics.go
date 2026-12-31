@@ -72,6 +72,11 @@ var (
 	reGetComicsGUIDID   = regexp.MustCompile(`[?&]p=(\d+)(?:&|$)`)
 	reGetComicsSize     = regexp.MustCompile(`(?i)\bsize\s*:\s*(\d+(?:\.\d+)?)\s*(kb|mb|gb|tb|b)\b`)
 	rePixeldrainID      = regexp.MustCompile(`^[A-Za-z0-9_-]{4,64}$`)
+	// Positive evidence that a heading or <li> introduces a distinct comic part/range
+	// (e.g. "Part 1", "Part A", "Vol. 2", "Hellboy #1-9", "Series 1-16", "Book 2", "TPB 1"),
+	// rather than mirror instructions ("If the server is slow use a mirror"), size notes ("Size: 50 MB"),
+	// or annotated provider labels ("Mega (fast):").
+	reGetComicsPartMarker = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:part|pt\.?|vol(?:ume)?\.?|book|tome|issues?|chapter|ch\.?|annual|special|tpb|hc|omnibus|compendium|bonus|prelude|epilogue|rebirth|pack)\s*#?\d+|#\s*\d+(?:\s*[-–]\s*\d+)?|(?:^|[^\p{L}\p{N}])(?:part|pt\.?)\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|[ivx]+|[a-z])(?:[^\p{L}\p{N}]|$)|(?:^|[^\p{L}\p{N}])\d{1,3}\s*[-–]\s*\d{1,3}(?:[^\p{L}\p{N}]|$)`)
 	getComicsLookupIP   = func(ctx context.Context, host string) ([]net.IPAddr, error) { return net.DefaultResolver.LookupIPAddr(ctx, host) }
 	getComicsBaseDialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, addr)
@@ -752,16 +757,17 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 	root := findGetComicsContentRoot(doc)
 
 	type flatLink struct {
-		kind string // "primary" | "secondary" | "pixeldrain"
-		prio int
-		url  string
+		kind         string // "primary" | "secondary" | "pixeldrain"
+		prio         int
+		url          string
+		fromBareList bool
 	}
 
 	var (
 		curLinks           []flatLink
-		curHasPrimary      bool
 		curUnsupported     []string
 		curUnsupportedSeen = make(map[string]bool)
+		inBareProviderList bool
 		parts              = make([]GetComicsDownloadPart, 0, 2)
 		seenPrimary        = make(map[string]bool)
 		omittedUnsupported int
@@ -798,7 +804,6 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 		links := curLinks
 		unsupported := curUnsupported
 		curLinks = nil
-		curHasPrimary = false
 		curUnsupported = nil
 		curUnsupportedSeen = make(map[string]bool)
 
@@ -815,11 +820,16 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 			return
 		}
 
-		// Count distinct priority-1 primary links in this flat block.
+		// Count distinct priority-1 primary links in this flat block and check whether all
+		// links originated inside a bare provider list (e.g. <ul><li>Main Server</li><li>Direct Download</li><li>Pixeldrain</li></ul>).
 		distinctPrimaries := make(map[string]bool)
 		firstPrimaryIdx := -1
 		firstPDIdx := -1
+		allFromBareList := true
 		for idx, l := range links {
+			if !l.fromBareList {
+				allFromBareList = false
+			}
 			if l.kind == "primary" {
 				distinctPrimaries[l.url] = true
 				if firstPrimaryIdx < 0 {
@@ -830,7 +840,7 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 			}
 		}
 
-		if len(distinctPrimaries) <= 1 {
+		if len(distinctPrimaries) <= 1 || allFromBareList {
 			bestPrio := 99
 			bestURL := ""
 			pdURL := ""
@@ -895,20 +905,32 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 			case "hr":
 				flush()
 				return
-			case "li":
-				if nodeDescribesDistinctPart(n) {
-					flush()
+			case "ul", "ol":
+				if listIsBareProviderList(n) {
+					prev := inBareProviderList
+					inBareProviderList = true
 					for c := n.FirstChild; c != nil; c = c.NextSibling {
 						walk(c)
 					}
+					inBareProviderList = prev
+					return
+				}
+			case "li":
+				if nodeDescribesDistinctPart(n) {
+					flush()
+					prev := inBareProviderList
+					inBareProviderList = false
+					for c := n.FirstChild; c != nil; c = c.NextSibling {
+						walk(c)
+					}
+					inBareProviderList = prev
 					flush()
 					return
 				}
 			case "p", "h2", "h3", "h4", "h5", "h6":
-				// A descriptive part heading (e.g. "<p>Part 2</p>") appearing after a primary
-				// button in a flat block cleanly separates parts so preceding Pixeldrain links
-				// for Part 2 stay attached to Part 2 rather than Part 1.
-				if curHasPrimary && nodeDescribesDistinctPart(n) {
+				// A confirmed part heading (e.g. "<p>Part 2</p>", "<p>Hellboy #10</p>") flushes
+				// any preceding section (even Pixeldrain-only or Mega-only) so parts never merge.
+				if (len(curLinks) > 0 || len(curUnsupported) > 0) && nodeDescribesDistinctPart(n) {
 					flush()
 				}
 			case "a":
@@ -931,7 +953,7 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 					if hostLabel := detectThirdPartyHost(label, text, resolvedHref); hostLabel != "" {
 						if hostLabel == "PIXELDRAIN" && allowPixeldrain {
 							if _, valErr := netutil.ValidateHTTPURL(resolvedHref); valErr == nil {
-								curLinks = append(curLinks, flatLink{kind: "pixeldrain", url: resolvedHref})
+								curLinks = append(curLinks, flatLink{kind: "pixeldrain", url: resolvedHref, fromBareList: inBareProviderList})
 							}
 						} else {
 							if !seenSkipped[hostLabel] {
@@ -948,9 +970,8 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 							kind := "secondary"
 							if prio == 1 {
 								kind = "primary"
-								curHasPrimary = true
 							}
-							curLinks = append(curLinks, flatLink{kind: kind, prio: prio, url: resolvedHref})
+							curLinks = append(curLinks, flatLink{kind: kind, prio: prio, url: resolvedHref, fromBareList: inBareProviderList})
 						}
 					}
 				}
@@ -1008,21 +1029,27 @@ func findGetComicsContentRoot(doc *html.Node) *html.Node {
 	return doc
 }
 
-var nonPartLabelTokens = map[string]bool{
-	"main": true, "server": true, "direct": true, "download": true, "downloads": true,
-	"now": true, "mirror": true, "mirrors": true, "backup": true, "alt": true,
-	"alternative": true, "fallback": true, "link": true, "links": true,
-	"pixeldrain": true, "mega": true, "mediafire": true, "terabox": true,
-	"1024terabox": true, "vikingfile": true, "datanodes": true, "userscloud": true,
-	"zippyshare": true, "read": true, "online": true, "ufile": true,
-	"gofile": true, "sharemods": true, "torrent": true,
-	"1": true, "2": true, "3": true, "4": true,
+// listIsBareProviderList reports whether a <ul>/<ol> contains only bare/annotated provider items
+// (no <li> describing a distinct part/issue/range), so alternative direct mirrors like
+// "Main Server" + "Direct Download" + "Pixeldrain" in the same list stay grouped as one part.
+func listIsBareProviderList(list *html.Node) bool {
+	hasLI := false
+	for c := list.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.Data == "li" {
+			hasLI = true
+			if nodeDescribesDistinctPart(c) {
+				return false
+			}
+		}
+	}
+	return hasLI
 }
 
-// nodeDescribesDistinctPart reports whether an element (such as <li> or <p>) carries descriptive
-// non-link text identifying a distinct part (e.g. "Batman Beyond #1-16 (477 MB) : Main Server | Mega"
-// or "Part 2"), as opposed to bare links or provider-only labels (e.g. "<li>Main Server: <a>...</a></li>"
-// or "<li>Pixeldrain: <a>...</a></li>").
+// nodeDescribesDistinctPart reports whether an element (such as <li>, <p>, or <h3>) carries
+// positive evidence of a distinct comic part, volume, issue number, or range (e.g. "Part 1",
+// "Batman Beyond #1-16", "Vol. 2", "Series 17-30"), while rejecting mirror instructions
+// ("If the server is slow use a mirror"), size notes ("Size: 50 MB"), and annotated provider
+// labels ("Main Server:", "Mega (fast):").
 func nodeDescribesDistinctPart(n *html.Node) bool {
 	var b strings.Builder
 	var walk func(*html.Node)
@@ -1038,22 +1065,13 @@ func nodeDescribesDistinctPart(n *html.Node) bool {
 		}
 	}
 	walk(n)
-	folded := FoldForTitleMatch(b.String())
-	if len([]rune(folded)) < 2 {
+	raw := collapseSpaces(b.String())
+	if raw == "" {
 		return false
 	}
-	fields := strings.Fields(folded)
-	if len(fields) == 0 {
-		return false
-	}
-	allProviderTokens := true
-	for _, tok := range fields {
-		if !nonPartLabelTokens[tok] {
-			allProviderTokens = false
-			break
-		}
-	}
-	return !allProviderTokens
+	// Strip size annotations ("Size : 50 MB") before testing for numeric ranges/markers.
+	cleaned := reGetComicsSize.ReplaceAllString(raw, " ")
+	return reGetComicsPartMarker.MatchString(cleaned)
 }
 
 // NormalizePixeldrainURL converts an official Pixeldrain file or list URL
