@@ -327,17 +327,30 @@ func ReleaseYearMatchesPack(releaseYear, minIssueYear, maxIssueYear, seriesStart
 	return true
 }
 
-// ReleaseYearsMatchIssue validates both a pre-marker series/run year (against seriesStartYear ± 1)
-// and a post-marker issue publication year (against issueYear ± 1) independently.
-// Returns (true, 0) when compatible, or (false, offendingYear) on mismatch.
+func yearWithinOne(a, b int) bool {
+	diff := a - b
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff <= 1
+}
+
+// ReleaseYearsMatchIssue validates both a pre-marker series/run year and a post-marker issue
+// publication year. When only a pre-marker year is present (e.g. "Batman (2016) #100" dated 2020
+// or "Gaston (2023) T23" for 1957 Gaston), it is accepted if it matches either seriesStartYear ± 1
+// or issueYear ± 1, and rejected if neither matches (including when start_year == 0).
 func ReleaseYearsMatchIssue(ry ReleaseYears, issueYear, seriesStartYear int) (bool, int) {
-	if ry.SeriesYear > 0 && seriesStartYear > 0 {
-		diff := ry.SeriesYear - seriesStartYear
-		if diff < 0 {
-			diff = -diff
-		}
-		if diff > 1 {
-			return false, ry.SeriesYear
+	if ry.SeriesYear > 0 {
+		if ry.IssueYear > 0 {
+			if seriesStartYear > 0 && !yearWithinOne(ry.SeriesYear, seriesStartYear) {
+				return false, ry.SeriesYear
+			}
+		} else {
+			matchedSeries := seriesStartYear > 0 && yearWithinOne(ry.SeriesYear, seriesStartYear)
+			matchedIssue := issueYear > 0 && yearWithinOne(ry.SeriesYear, issueYear)
+			if (seriesStartYear > 0 || issueYear > 0) && !matchedSeries && !matchedIssue {
+				return false, ry.SeriesYear
+			}
 		}
 	}
 	if !ReleaseYearMatchesIssue(ry.IssueYear, issueYear, seriesStartYear) {
@@ -346,16 +359,20 @@ func ReleaseYearsMatchIssue(ry ReleaseYears, issueYear, seriesStartYear int) (bo
 	return true, 0
 }
 
-// ReleaseYearsMatchPack validates both a pre-marker series/run year (against seriesStartYear ± 1)
-// and a post-marker pack publication year (against covered issues [minIssueYear-1, maxIssueYear+1]).
+// ReleaseYearsMatchPack validates both a pre-marker series/run year and a post-marker pack
+// publication year (against covered issues [minIssueYear-1, maxIssueYear+1]).
 func ReleaseYearsMatchPack(ry ReleaseYears, minIssueYear, maxIssueYear, seriesStartYear int) (bool, int) {
-	if ry.SeriesYear > 0 && seriesStartYear > 0 {
-		diff := ry.SeriesYear - seriesStartYear
-		if diff < 0 {
-			diff = -diff
-		}
-		if diff > 1 {
-			return false, ry.SeriesYear
+	if ry.SeriesYear > 0 {
+		if ry.IssueYear > 0 {
+			if seriesStartYear > 0 && !yearWithinOne(ry.SeriesYear, seriesStartYear) {
+				return false, ry.SeriesYear
+			}
+		} else {
+			matchedSeries := seriesStartYear > 0 && yearWithinOne(ry.SeriesYear, seriesStartYear)
+			matchedSpan := minIssueYear > 0 && ReleaseYearMatchesPack(ry.SeriesYear, minIssueYear, maxIssueYear, 0)
+			if (seriesStartYear > 0 || minIssueYear > 0) && !matchedSeries && !matchedSpan {
+				return false, ry.SeriesYear
+			}
 		}
 	}
 	if !ReleaseYearMatchesPack(ry.IssueYear, minIssueYear, maxIssueYear, seriesStartYear) {

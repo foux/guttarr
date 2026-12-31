@@ -83,7 +83,7 @@ var (
 	reTrailingExt         = regexp.MustCompile(`(?i)\.(?:cbz|cbr|pdf|epub)$`)
 	reFourDigitYearWord   = regexp.MustCompile(`\b(?:19|20)\d{2}\b`)
 	reFrenchElisionImport = regexp.MustCompile(`(?i)\b(?:l|d|qu|n|s|c|j|m|t)'`)
-	reTokenWithDecimal    = regexp.MustCompile(`(?:0*\d{1,3}\.\d{1,2}|[\p{L}\p{N}]+)`)
+	reTokenWithDecimal    = regexp.MustCompile(`(?:\d+\.\d+|[\p{L}\p{N}]+)`)
 	reIsIssueNumToken     = regexp.MustCompile(`^0*(\d{1,3}(?:\.\d{1,2})?)$`)
 )
 
@@ -495,6 +495,15 @@ func extractStandaloneNumberCandidates(baseNoExt string, seriesTitles []string) 
 		rawTokens := reTokenWithDecimal.FindAllString(folded, -1)
 		toks := make([]string, 0, len(rawTokens))
 		for _, rt := range rawTokens {
+			if dotIdx := strings.IndexByte(rt, '.'); dotIdx > 0 {
+				frac := rt[dotIdx+1:]
+				// Split dot-separated years like "007.2015" into ["007", "2015"] while keeping
+				// genuine decimal issue numbers like "0007.5" or "12.50" intact.
+				if len(frac) > 2 {
+					toks = append(toks, rt[:dotIdx], frac)
+					continue
+				}
+			}
 			if reIsIssueNumToken.MatchString(rt) {
 				toks = append(toks, rt)
 			} else if f := indexer.FoldForTitleMatch(rt); f != "" {

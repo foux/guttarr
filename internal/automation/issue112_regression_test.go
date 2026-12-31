@@ -546,4 +546,19 @@ func TestFourDigitDecimalIssueAndCrossSeriesHistoryScoping(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, smInsp.Files, 1)
 	assert.Equal(t, "iss-sm-7", smInsp.Files[0].IssueID, "Spider-Man 2099 007 - Part 01 must match #7, not #1")
+
+	// Dot-separated publication year ("Batman.007.2015.cbz") must NOT split into "007.20" and "15".
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, title, issue_type, release_date, monitored, status)
+		VALUES ('iss-b11-7', 'ser-bat-11', '7', 7, 'Issue 7', 'issue', '2015-01-01', 1, 'wanted'),
+		       ('iss-b11-15', 'ser-bat-11', '15', 15, 'Issue 15', 'issue', '2015-06-01', 1, 'wanted')`)
+	require.NoError(t, err)
+
+	dotDir := filepath.Join(dlRoot, "dot-year")
+	require.NoError(t, os.MkdirAll(dotDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dotDir, "Batman.007.2015.cbz"), makeValidCBZ(t), 0o644))
+	dotInsp, err := autoSvc.InspectDownload(ctx, "", "Batman", dotDir)
+	require.NoError(t, err)
+	require.Len(t, dotInsp.Files, 1)
+	assert.Equal(t, "iss-b11-7", dotInsp.Files[0].IssueID, "Batman.007.2015.cbz must match #7, not #15")
 }

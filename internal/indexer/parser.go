@@ -294,7 +294,7 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 	}
 
 	startsWithMarker := func(v string) bool {
-		for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelNumber, reRelHashNum, reRelYear} {
+		for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelCollectedTag, reRelNumber, reRelHashNum, reRelYear} {
 			if loc := re.FindStringIndex(v); loc != nil && loc[0] == 0 {
 				return true
 			}
@@ -311,7 +311,7 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 			break
 		}
 		tag := s[:loc[1]]
-		if reRelPackRange.MatchString(tag) || reRelSpecial.MatchString(tag) || reRelOmnibus.MatchString(tag) || reRelNumber.MatchString(tag) || reRelHashNum.MatchString(tag) {
+		if reRelPackRange.MatchString(tag) || reRelSpecial.MatchString(tag) || reRelOmnibus.MatchString(tag) || reRelCollectedTag.MatchString(tag) || reRelNumber.MatchString(tag) || reRelHashNum.MatchString(tag) {
 			break
 		}
 		rest := strings.TrimLeft(s[loc[1]:], " .-_:")
@@ -396,7 +396,7 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 
 func earliestExplicitMarkerIndex(s string) int {
 	earliest := -1
-	for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelNumber, reRelHashNum} {
+	for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelCollectedTag, reRelNumber, reRelHashNum} {
 		if loc := re.FindStringIndex(s); loc != nil && loc[0] > 0 {
 			if earliest < 0 || loc[0] < earliest {
 				earliest = loc[0]
