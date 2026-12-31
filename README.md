@@ -21,6 +21,9 @@
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0" />
   </a>
+  <a href="#supporting-guttarr">
+    <img src="https://img.shields.io/badge/Sponsor-Guttarr-EA4AAA?logo=githubsponsors&amp;logoColor=white" alt="Sponsor Guttarr" />
+  </a>
 </p>
 
 <p align="center">
@@ -217,6 +220,12 @@ pnpm --dir web exec playwright install chromium
 # Build web/dist and regenerate all screenshots in docs/screenshots/
 pnpm --dir web screenshots
 ```
+
+## Supporting Guttarr
+
+Guttarr is free and open source, with no ads and no tracking. If you find it useful and would like to help cover its
+running costs (development tools and test infrastructure), you can support the project through
+[GitHub Sponsors](https://github.com/sponsors/foux) or [Liberapay](https://liberapay.com/foux).
 
 ## License
 
