@@ -617,7 +617,8 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 			continue
 		}
 		parsedNum := normalizeIssueNumKey(r.Parsed.IssueNumber)
-		pubYear := ExtractPublicationYear(r.Title, knownTitles...)
+		relYears := ExtractReleaseYears(r.Title, knownTitles...)
+		issueYearOK, _ := ReleaseYearsMatchIssue(relYears, targetIssueYear, seriesStartYear)
 		typeCompatible := !hasTargetType || IssueTypeMatchesRelease(issueType, r.Parsed.IssueType)
 		numMatches := IssueNumbersMatch(issueType, wantNum, parsedNum)
 
@@ -634,23 +635,24 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 				}
 			}
 		}
+		packYearOK, _ := ReleaseYearsMatchPack(relYears, packMinYear, packMaxYear, seriesStartYear)
 
 		switch {
 		case isSoleIssue && !r.Parsed.IsPack && r.Parsed.IssueType == "volume" &&
-			ReleaseYearMatchesIssue(pubYear, targetIssueYear, seriesStartYear) &&
+			issueYearOK &&
 			((parsedNum == "" && !HasStandaloneIssueNumber(r.Title, knownTitles...)) || (wantNum != "" && numMatches)):
 			r.MatchesTarget = true
 			r.MatchKind = "exact"
 			r.Parsed.Score += 120
 		case wantNum != "" && !r.Parsed.IsPack && numMatches &&
 			typeCompatible &&
-			ReleaseYearMatchesIssue(pubYear, targetIssueYear, seriesStartYear):
+			issueYearOK:
 			r.MatchesTarget = true
 			r.MatchKind = "exact"
 			r.Parsed.Score += 120
 		case wantTitleFold != "" && !r.Parsed.IsPack &&
 			typeCompatible &&
-			ReleaseYearMatchesIssue(pubYear, targetIssueYear, seriesStartYear) &&
+			issueYearOK &&
 			(parsedNum == "" || wantNum == "" || numMatches) &&
 			strings.Contains(FoldForTitleMatch(r.Title), wantTitleFold):
 			r.MatchesTarget = true
@@ -658,7 +660,7 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 			r.Parsed.Score += 105
 		case wantNum != "" && r.Parsed.CoversIssue(targetNum) &&
 			(!hasTargetType || IsRegularIssueType(issueType)) &&
-			ReleaseYearMatchesPack(pubYear, packMinYear, packMaxYear, seriesStartYear):
+			packYearOK:
 			r.MatchesTarget = true
 			r.MatchKind = "pack"
 			r.Parsed.Score += 80

@@ -795,9 +795,9 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 				continue
 			}
 			// Reject releases from a different publication run (e.g. 2026 reboot vs 1993 issue),
-			// extracting publication year outside the series title (e.g. "Spider-Man 2099 #1 (2015)").
-			pubYear := indexer.ExtractPublicationYear(rel.Title, sm.allTitles()...)
-			if !indexer.ReleaseYearMatchesIssue(pubYear, wantIssueYear, sm.startYear) {
+			// validating pre-marker series years and post-marker issue years independently.
+			relYears := indexer.ExtractReleaseYears(rel.Title, sm.allTitles()...)
+			if ok, _ := indexer.ReleaseYearsMatchIssue(relYears, wantIssueYear, sm.startYear); !ok {
 				continue
 			}
 			// Exact issue number and issue type match (volume vs special vs omnibus).

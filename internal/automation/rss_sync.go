@@ -547,15 +547,17 @@ func (s *Service) executeRSSSync(ctx context.Context, cfg RSSSyncSettings, dryRu
 				continue
 			}
 
-			pubYear := indexer.ExtractPublicationYear(rel.Title, sm.allTitles()...)
-			if !indexer.ReleaseYearMatchesPack(pubYear, packMinYear, packMaxYear, sm.startYear) {
+			relYears := indexer.ExtractReleaseYears(rel.Title, sm.allTitles()...)
+			if ok, badYear := indexer.ReleaseYearsMatchPack(relYears, packMinYear, packMaxYear, sm.startYear); !ok {
 				d.Decision = "skip"
-				if packMinYear > 0 && packMaxYear > packMinYear {
-					d.Reason = fmt.Sprintf("Year mismatch (%d ≠ issues %d–%d)", pubYear, packMinYear, packMaxYear)
+				if relYears.SeriesYear == badYear && sm.startYear > 0 {
+					d.Reason = fmt.Sprintf("Year mismatch (%d ≠ series %d)", badYear, sm.startYear)
+				} else if packMinYear > 0 && packMaxYear > packMinYear {
+					d.Reason = fmt.Sprintf("Year mismatch (%d ≠ issues %d–%d)", badYear, packMinYear, packMaxYear)
 				} else if packMinYear > 0 {
-					d.Reason = fmt.Sprintf("Year mismatch (%d ≠ issues %d)", pubYear, packMinYear)
+					d.Reason = fmt.Sprintf("Year mismatch (%d ≠ issues %d)", badYear, packMinYear)
 				} else {
-					d.Reason = fmt.Sprintf("Year mismatch (%d < series %d)", pubYear, sm.startYear)
+					d.Reason = fmt.Sprintf("Year mismatch (%d < series %d)", badYear, sm.startYear)
 				}
 				decisions[i] = d
 				continue
@@ -632,13 +634,15 @@ func (s *Service) executeRSSSync(ctx context.Context, cfg RSSSyncSettings, dryRu
 			continue
 		}
 
-		pubYear := indexer.ExtractPublicationYear(rel.Title, sm.allTitles()...)
-		if !indexer.ReleaseYearMatchesIssue(pubYear, matched.releaseYear, sm.startYear) {
+		relYears := indexer.ExtractReleaseYears(rel.Title, sm.allTitles()...)
+		if ok, badYear := indexer.ReleaseYearsMatchIssue(relYears, matched.releaseYear, sm.startYear); !ok {
 			d.Decision = "skip"
-			if matched.releaseYear > 0 {
-				d.Reason = fmt.Sprintf("Year mismatch (%d ≠ issue %d)", pubYear, matched.releaseYear)
+			if relYears.SeriesYear == badYear && sm.startYear > 0 {
+				d.Reason = fmt.Sprintf("Year mismatch (%d ≠ series %d)", badYear, sm.startYear)
+			} else if matched.releaseYear > 0 {
+				d.Reason = fmt.Sprintf("Year mismatch (%d ≠ issue %d)", badYear, matched.releaseYear)
 			} else {
-				d.Reason = fmt.Sprintf("Year mismatch (%d < series %d)", pubYear, sm.startYear)
+				d.Reason = fmt.Sprintf("Year mismatch (%d < series %d)", badYear, sm.startYear)
 			}
 			decisions[i] = d
 			continue

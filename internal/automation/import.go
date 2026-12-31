@@ -488,18 +488,25 @@ func extractStandaloneNumberCandidates(baseNoExt string, seriesTitles []string) 
 	strippedYear := reFourDigitYearWord.ReplaceAllString(baseNoExt, " ")
 
 	// Tokenize preserving decimal numbers (e.g. "007.5") and folded words (handling accents & apostrophes).
-	foldedKeepingDots := strings.ReplaceAll(strippedYear, "’", "'")
-	foldedKeepingDots = reFrenchElisionImport.ReplaceAllString(foldedKeepingDots, " ")
-	foldedKeepingDots = strings.ReplaceAll(foldedKeepingDots, "'", "")
-	rawTokens := reTokenWithDecimal.FindAllString(foldedKeepingDots, -1)
-	tokens := make([]string, 0, len(rawTokens))
-	for _, rt := range rawTokens {
-		if reIsIssueNumToken.MatchString(rt) {
-			tokens = append(tokens, rt)
-		} else if f := indexer.FoldForTitleMatch(rt); f != "" {
-			tokens = append(tokens, strings.Fields(f)...)
+	tokenize := func(s string) []string {
+		folded := strings.ReplaceAll(s, "’", "'")
+		folded = reFrenchElisionImport.ReplaceAllString(folded, " ")
+		folded = strings.ReplaceAll(folded, "'", "")
+		rawTokens := reTokenWithDecimal.FindAllString(folded, -1)
+		toks := make([]string, 0, len(rawTokens))
+		for _, rt := range rawTokens {
+			if reIsIssueNumToken.MatchString(rt) {
+				toks = append(toks, rt)
+			} else if f := indexer.FoldForTitleMatch(rt); f != "" {
+				toks = append(toks, strings.Fields(f)...)
+			}
 		}
+		return toks
 	}
+	// Keep years when anchoring the series title so titles like "Spider-Man 2099 007 - Part 01" match;
+	// keep year-stripped tokens for the leading-number fallback so "2015 007 - Part 01" still picks 007.
+	anchorTokens := tokenize(baseNoExt)
+	tokens := tokenize(strippedYear)
 
 	// Build candidate series token sequences sorted longest-first.
 	type tokSeq struct{ toks []string }
@@ -524,13 +531,13 @@ func extractStandaloneNumberCandidates(baseNoExt string, seriesTitles []string) 
 	afterSeriesIdx := -1
 	for _, seq := range seqs {
 		n := len(seq.toks)
-		if n == 0 || n > len(tokens) {
+		if n == 0 || n > len(anchorTokens) {
 			continue
 		}
-		for start := 0; start <= len(tokens)-n; start++ {
+		for start := 0; start <= len(anchorTokens)-n; start++ {
 			match := true
 			for k := 0; k < n; k++ {
-				if tokens[start+k] != seq.toks[k] {
+				if anchorTokens[start+k] != seq.toks[k] {
 					match = false
 					break
 				}
@@ -548,7 +555,7 @@ func extractStandaloneNumberCandidates(baseNoExt string, seriesTitles []string) 
 	var out []string
 	if afterSeriesIdx >= 0 {
 		// Scan left-to-right immediately after the matched series title.
-		for _, tok := range tokens[afterSeriesIdx:] {
+		for _, tok := range anchorTokens[afterSeriesIdx:] {
 			if m := reIsIssueNumToken.FindStringSubmatch(tok); len(m) >= 2 {
 				out = append(out, m[1])
 			}
@@ -1427,17 +1434,31 @@ func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, to
 
 	now := time.Now().UTC()
 	recordedForIssue := false
+	normTorrent := normalizeForMatch(reTrailingExt.ReplaceAllString(strings.TrimSpace(torrentTitle), ""))
 	inheritedIndexer := ""
 	inheritedProtocol := ""
+	fuzzyIndexer := ""
+	fuzzyProtocol := ""
 	for _, g := range grabbed {
 		if torrentTitle != "" && titlesOverlap(g.title, torrentTitle) {
 			sameSeries := seriesID == "" || g.seriesID == "" || g.seriesID == seriesID
 			if sameSeries {
-				if inheritedIndexer == "" && g.indexerName != "" && g.indexerName != "manual" {
-					inheritedIndexer = g.indexerName
-				}
-				if inheritedProtocol == "" && g.protocol != "" {
-					inheritedProtocol = g.protocol
+				normG := normalizeForMatch(reTrailingExt.ReplaceAllString(strings.TrimSpace(g.title), ""))
+				exactMatch := (normTorrent != "" && normG == normTorrent) || (issueID != "" && g.issueID == issueID)
+				if exactMatch {
+					if inheritedIndexer == "" && g.indexerName != "" && g.indexerName != "manual" {
+						inheritedIndexer = g.indexerName
+					}
+					if inheritedProtocol == "" && g.protocol != "" {
+						inheritedProtocol = g.protocol
+					}
+				} else {
+					if fuzzyIndexer == "" && g.indexerName != "" && g.indexerName != "manual" {
+						fuzzyIndexer = g.indexerName
+					}
+					if fuzzyProtocol == "" && g.protocol != "" {
+						fuzzyProtocol = g.protocol
+					}
 				}
 			}
 			_, _ = s.db.ExecContext(ctx, "UPDATE download_history SET status = 'imported' WHERE id = ?", g.id)
@@ -1459,7 +1480,7 @@ func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, to
 	}
 	if !recordedForIssue && torrentTitle != "" {
 		// For subsequent files in a pack (after file #1 flipped the pack's grabbed row to 'imported'),
-		// inherit indexer_name & protocol from the matching prior history row.
+		// prefer an exact title match from prior history over any fuzzy overlap from grabbed rows.
 		if inheritedIndexer == "" || inheritedProtocol == "" {
 			type priorRow struct{ seriesID, title, indexerName, protocol string }
 			var prior []priorRow
@@ -1477,11 +1498,13 @@ func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, to
 				}
 				_ = pRows.Close()
 			}
+			priorFuzzyIdx, priorFuzzyProto := "", ""
 			for _, pr := range prior {
 				if seriesID != "" && pr.seriesID != "" && pr.seriesID != seriesID {
 					continue
 				}
-				if titlesOverlap(pr.title, torrentTitle) {
+				normP := normalizeForMatch(reTrailingExt.ReplaceAllString(strings.TrimSpace(pr.title), ""))
+				if normTorrent != "" && normP == normTorrent {
 					if inheritedIndexer == "" {
 						inheritedIndexer = pr.indexerName
 					}
@@ -1489,6 +1512,28 @@ func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, to
 						inheritedProtocol = pr.protocol
 					}
 					break
+				}
+				if titlesOverlap(pr.title, torrentTitle) {
+					if priorFuzzyIdx == "" {
+						priorFuzzyIdx = pr.indexerName
+					}
+					if priorFuzzyProto == "" {
+						priorFuzzyProto = pr.protocol
+					}
+				}
+			}
+			if inheritedIndexer == "" {
+				if fuzzyIndexer != "" {
+					inheritedIndexer = fuzzyIndexer
+				} else {
+					inheritedIndexer = priorFuzzyIdx
+				}
+			}
+			if inheritedProtocol == "" {
+				if fuzzyProtocol != "" {
+					inheritedProtocol = fuzzyProtocol
+				} else {
+					inheritedProtocol = priorFuzzyProto
 				}
 			}
 		}

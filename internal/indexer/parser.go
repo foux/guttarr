@@ -239,7 +239,7 @@ func ParseReleaseTitle(title string) ParsedRelease {
 	if p.IssueType == "volume" && reRelCollectedTag.MatchString(title) {
 		p.IssueType = "omnibus"
 		if p.IssueNumber != "" {
-			p.IssueNumber = "INT" + strings.TrimLeft(p.IssueNumber, "0")
+			p.IssueNumber = "INT" + p.IssueNumber
 			p.Score -= 15
 		} else {
 			p.IssueNumber = "INT"
@@ -420,26 +420,18 @@ func stripTrailingMetadataTags(s string) string {
 	return cur
 }
 
-// ExtractPublicationYear extracts a release's publication year outside the matched series title.
-// When an explicit issue/pack marker exists, years after that marker take priority (preserving
-// pack ranges like "(2012-2016)" -> 2012 and avoiding "Spider-Man 2099 #1 (2015)" -> 2099).
-// Otherwise (or when no year follows the marker), known series titles are stripped first so a
-// year inside a series title ("Spider-Man 2099 #1", "Gaston (2018) - T23", "1984 FR CBZ") is
-// never mistaken for the issue's publication year.
-func ExtractPublicationYear(title string, seriesTitles ...string) int {
-	cleaned := strings.TrimSpace(reRelExt.ReplaceAllString(strings.TrimSpace(title), ""))
-	if cleaned == "" {
-		return 0
-	}
-	if earliest := earliestExplicitMarkerIndex(cleaned); earliest > 0 {
-		if m := reRelYear.FindStringSubmatch(cleaned[earliest:]); len(m) >= 2 {
-			y, _ := strconv.Atoi(m[1])
-			return y
-		}
-	}
-	folded := FoldForTitleMatch(cleaned)
+// ReleaseYears separates an issue/pack publication year (appearing after an explicit issue/pack
+// marker, or outside the series title on numberless releases) from a pre-marker series/run
+// disambiguation year (e.g. "Batman (2016) #100" -> SeriesYear=2016, IssueYear=0).
+type ReleaseYears struct {
+	IssueYear  int
+	SeriesYear int
+}
+
+func stripFoldedSeriesTitles(text string, seriesTitles []string) string {
+	folded := FoldForTitleMatch(text)
 	if folded == "" {
-		return 0
+		return ""
 	}
 	seen := make(map[string]bool, len(seriesTitles)*2)
 	cands := make([]string, 0, len(seriesTitles)*2)
@@ -459,9 +451,41 @@ func ExtractPublicationYear(title string, seriesTitles ...string) int {
 	for _, cand := range cands {
 		padded = strings.ReplaceAll(padded, " "+cand+" ", " ")
 	}
-	if m := reRelYear.FindStringSubmatch(padded); len(m) >= 2 {
-		y, _ := strconv.Atoi(m[1])
-		return y
+	return padded
+}
+
+// ExtractReleaseYears extracts both the issue/pack publication year and any pre-marker series/run
+// disambiguation year outside the matched series title.
+//   - "Batman (2016) #100 [CBZ]" (series "Batman") -> SeriesYear=2016, IssueYear=0
+//   - "Batman (2016) #100 (2020)" (series "Batman") -> SeriesYear=2016, IssueYear=2020
+//   - "Spider-Man 2099 #1 (2015)" (series "Spider-Man 2099") -> SeriesYear=0, IssueYear=2015
+//   - "Spider-Man 2099 #1" (series "Spider-Man 2099") -> SeriesYear=0, IssueYear=0
+//   - "Zatanna (2026) #1" (series "Zatanna") -> SeriesYear=2026, IssueYear=0
+//   - "1984 (2020) FR CBZ" (series "1984") -> SeriesYear=0, IssueYear=2020
+func ExtractReleaseYears(title string, seriesTitles ...string) ReleaseYears {
+	cleaned := strings.TrimSpace(reRelExt.ReplaceAllString(strings.TrimSpace(title), ""))
+	if cleaned == "" {
+		return ReleaseYears{}
 	}
-	return 0
+	var ry ReleaseYears
+	if earliest := earliestExplicitMarkerIndex(cleaned); earliest > 0 {
+		if m := reRelYear.FindStringSubmatch(cleaned[earliest:]); len(m) >= 2 {
+			ry.IssueYear, _ = strconv.Atoi(m[1])
+		}
+		beforeStripped := stripFoldedSeriesTitles(cleaned[:earliest], seriesTitles)
+		if m := reRelYear.FindStringSubmatch(beforeStripped); len(m) >= 2 {
+			ry.SeriesYear, _ = strconv.Atoi(m[1])
+		}
+		return ry
+	}
+	stripped := stripFoldedSeriesTitles(cleaned, seriesTitles)
+	if m := reRelYear.FindStringSubmatch(stripped); len(m) >= 2 {
+		ry.IssueYear, _ = strconv.Atoi(m[1])
+	}
+	return ry
+}
+
+// ExtractPublicationYear returns the issue/pack publication year extracted outside the series title.
+func ExtractPublicationYear(title string, seriesTitles ...string) int {
+	return ExtractReleaseYears(title, seriesTitles...).IssueYear
 }

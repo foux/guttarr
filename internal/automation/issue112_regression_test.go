@@ -498,4 +498,52 @@ func TestFourDigitDecimalIssueAndCrossSeriesHistoryScoping(t *testing.T) {
 	).Scan(&idxName, &proto))
 	assert.Equal(t, "GetComics", idxName, "must inherit metadata from ser-bat-11, not overlapping ser-bat-16")
 	assert.Equal(t, "ddl", proto)
+
+	// Same-series overlapping packs: exact title match ("Batman #1-10 (2011)" GetComics/ddl) must beat
+	// a newer overlapping title in the same series ("Batman #1-5 (2011)" YGG/torrent).
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, title, issue_type, release_date, monitored, status)
+		VALUES ('iss-b11-2', 'ser-bat-11', '2', 2, 'Issue 2', 'issue', '2011-10-01', 1, 'wanted')`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO download_history (id, series_id, issue_id, guid, release_title, indexer_name, protocol, status, created_at)
+		VALUES ('dh-b11-overlap', 'ser-bat-11', NULL, 'ygg:b11-1-5', 'Batman #1-5 (2011)', 'YGG', 'torrent', 'grabbed', ?)`,
+		now.Add(time.Minute))
+	require.NoError(t, err)
+
+	b11File2 := filepath.Join(dlRoot, "Batman 002 (2011).cbz")
+	require.NoError(t, os.WriteFile(b11File2, makeValidCBZ(t), 0o644))
+	res2, err := autoSvc.ExecuteManualImport(ctx, automation.ManualImportRequest{
+		ReleaseTitle: "Batman #1-10 (2011)",
+		Items:        []automation.ManualImportItem{{Path: b11File2, SeriesID: "ser-bat-11", IssueID: "iss-b11-2"}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res2.Imported)
+
+	var idxName2, proto2 string
+	require.NoError(t, db.QueryRowContext(ctx,
+		"SELECT indexer_name, protocol FROM download_history WHERE series_id = 'ser-bat-11' AND issue_id = 'iss-b11-2'",
+	).Scan(&idxName2, &proto2))
+	assert.Equal(t, "GetComics", idxName2, "exact pack title must beat newer overlapping same-series pack")
+	assert.Equal(t, "ddl", proto2)
+
+	// Year-containing series title ("Spider-Man 2099 007 - Part 01.cbz") must still anchor on
+	// "Spider-Man 2099" and pick 007 instead of Part 01.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, title, sort_title, folder_name, media_type, primary_metadata_provider, monitored, start_year, language_iso)
+		VALUES ('ser-sm2099', 'rf-us', 'Spider-Man 2099', 'spider-man 2099', 'Spider-Man 2099', 'comic', 'comicvine', 1, 2015, 'EN')`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, title, issue_type, release_date, monitored, status)
+		VALUES ('iss-sm-1', 'ser-sm2099', '1', 1, 'Issue 1', 'issue', '2015-10-01', 1, 'wanted'),
+		       ('iss-sm-7', 'ser-sm2099', '7', 7, 'Issue 7', 'issue', '2016-02-01', 1, 'wanted')`)
+	require.NoError(t, err)
+
+	smDir := filepath.Join(dlRoot, "sm2099")
+	require.NoError(t, os.MkdirAll(smDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(smDir, "Spider-Man 2099 007 - Part 01.cbz"), makeValidCBZ(t), 0o644))
+	smInsp, err := autoSvc.InspectDownload(ctx, "", "Spider-Man 2099", smDir)
+	require.NoError(t, err)
+	require.Len(t, smInsp.Files, 1)
+	assert.Equal(t, "iss-sm-7", smInsp.Files[0].IssueID, "Spider-Man 2099 007 - Part 01 must match #7, not #1")
 }

@@ -155,6 +155,24 @@ func TestParseReleaseTitleUnicodeAndPrecedence(t *testing.T) {
 	// Trailing language/format tags on numberless releases must not break strict series matching.
 	assert.True(t, indexer.MatchesSeriesPrefixStrict("Sol [FR] [CBZ]", []string{"Sol"}, "", nil, nil))
 	assert.True(t, indexer.MatchesSeriesPrefixStrict("Sol.FR.CBZ", []string{"Sol"}, "", nil, nil))
+
+	// Vol. 0 TPB preserves zero as INT0.
+	tpb0 := indexer.ParseReleaseTitle("Batman Vol. 0 (TPB)")
+	assert.Equal(t, "omnibus", tpb0.IssueType)
+	assert.Equal(t, "INT0", tpb0.IssueNumber)
+
+	// Pre-marker series disambiguation years validate against series start year separately from issue year.
+	bat100 := indexer.ExtractReleaseYears("Batman (2016) #100 [CBZ]", "Batman")
+	assert.Equal(t, 2016, bat100.SeriesYear)
+	assert.Equal(t, 0, bat100.IssueYear)
+	okBat, _ := indexer.ReleaseYearsMatchIssue(bat100, 2020, 2016)
+	assert.True(t, okBat, "Batman (2016) #100 dated 2020 must pass for 2016 Batman series")
+
+	zat2026 := indexer.ExtractReleaseYears("Zatanna (2026) #1", "Zatanna")
+	assert.Equal(t, 2026, zat2026.SeriesYear)
+	okZat, badY := indexer.ReleaseYearsMatchIssue(zat2026, 1993, 1993)
+	assert.False(t, okZat, "Zatanna (2026) #1 must be rejected for 1993 Zatanna series")
+	assert.Equal(t, 2026, badY)
 }
 
 func TestFetchRSSFeedQueriesEmptyProwlarrAndTorznab(t *testing.T) {
