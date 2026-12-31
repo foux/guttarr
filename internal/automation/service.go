@@ -650,7 +650,13 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 	if metaHash != "" {
 		syncedAt = now
 	}
-	_, err = s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO book_files (id, series_id, issue_id, relative_path, format, size_bytes, page_count, is_hardlinked, metadata_hash, comicinfo_synced_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(series_id, relative_path) DO UPDATE SET
@@ -667,8 +673,13 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 		return "", err
 	}
 
-	_, err = s.db.ExecContext(ctx, "UPDATE issues SET status = 'downloaded', updated_at = ? WHERE id = ?", now, issueID)
-	return relFilename, err
+	if _, err = tx.ExecContext(ctx, "UPDATE issues SET status = 'downloaded', updated_at = ? WHERE id = ?", now, issueID); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return relFilename, nil
 }
 
 func (s *Service) runRefreshMetadata(ctx context.Context) (string, error) {

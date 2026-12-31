@@ -121,4 +121,38 @@ func TestRecycleBinMoveStatsCleanupAndEmpty(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, statsAfter.FileCount)
 	assert.Equal(t, int64(0), statsAfter.TotalBytes)
+
+	// Reject retention days above MaxRecycleBinCleanupDays (prevents time.Duration overflow).
+	cfg.RecycleBinCleanupDays = 106752
+	_, err = svc.UpdateSettings(ctx, *cfg)
+	require.ErrorIs(t, err, files.ErrValidation)
+	cfg.RecycleBinCleanupDays = 7
+
+	// Reject recycle bin overlapping an existing series directory.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, created_at, updated_at)
+		VALUES ('ser-1', 'rf-1', 'Batman (2016)', 'Batman', 'batman', 'comic', 'comicvine', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	require.NoError(t, err)
+	cfg.RecycleBinPath = seriesDir
+	_, err = svc.UpdateSettings(ctx, *cfg)
+	require.ErrorIs(t, err, files.ErrValidation)
+	cfg.RecycleBinPath = binDir
+
+	// Colliding 240-byte filenames must be safely truncated and reserved without ENAMETOOLONG.
+	longBuf := make([]byte, 236)
+	for i := range longBuf {
+		longBuf[i] = 'a'
+	}
+	longName := string(longBuf) + ".cbz"
+	longSrc1 := filepath.Join(seriesDir, longName)
+	require.NoError(t, os.WriteFile(longSrc1, []byte("long-1"), 0o644))
+	_, longDst1, err := files.MoveFileToRecycleBin(ctx, db, longSrc1, "Batman (2016)", longName)
+	require.NoError(t, err)
+	require.NotEmpty(t, longDst1)
+
+	longSrc2 := filepath.Join(seriesDir, longName)
+	require.NoError(t, os.WriteFile(longSrc2, []byte("long-2"), 0o644))
+	_, longDst2, err := files.MoveFileToRecycleBin(ctx, db, longSrc2, "Batman (2016)", longName)
+	require.NoError(t, err)
+	assert.NotEqual(t, longDst1, longDst2)
 }

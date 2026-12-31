@@ -249,6 +249,15 @@ func (s *Service) armDirectRetryWakeup(wakeAt time.Time) {
 	s.direct.mu.Unlock()
 }
 
+type directHTTPStatusError struct {
+	status int
+	msg    string
+}
+
+func (e *directHTTPStatusError) Error() string {
+	return e.msg
+}
+
 func isRetryableDirectError(err error) bool {
 	if err == nil {
 		return false
@@ -257,6 +266,12 @@ func isRetryableDirectError(err error) bool {
 		errors.Is(err, indexer.ErrNoDirectLink) ||
 		errors.Is(err, indexer.ErrChallengeBlocked) {
 		return false
+	}
+	var httpErr *directHTTPStatusError
+	if errors.As(err, &httpErr) {
+		return httpErr.status == http.StatusRequestTimeout ||
+			httpErr.status == http.StatusTooManyRequests ||
+			httpErr.status >= 500
 	}
 	msg := strings.ToLower(err.Error())
 	permanentMarkers := []string{
@@ -274,12 +289,6 @@ func isRetryableDirectError(err error) bool {
 		"blocked request",
 		"invalid redirect url",
 		"too many redirects",
-		"http 400",
-		"http 401",
-		"http 403",
-		"http 404",
-		"http 410",
-		"http 451",
 	}
 	for _, m := range permanentMarkers {
 		if strings.Contains(msg, m) {
@@ -553,16 +562,28 @@ func (s *Service) dispatchDirectQueue() {
 		s.direct.liveProgress[job.id] = directLiveProgress{}
 		s.direct.mu.Unlock()
 
+		s.direct.retryMu.Lock()
+		var curStatus string
+		var curRetry int
+		var curNext sql.NullTime
+		qErr := s.db.QueryRowContext(baseCtx,
+			"SELECT status, retry_count, next_retry_at FROM direct_downloads WHERE id = ?", job.id,
+		).Scan(&curStatus, &curRetry, &curNext)
 		claimNow := time.Now().UTC()
-		res, execErr := s.db.ExecContext(baseCtx, `
-			UPDATE direct_downloads SET status = 'downloading', next_retry_at = NULL, error_message = '', updated_at = ?
-			WHERE id = ? AND status = 'queued'`, claimNow, job.id)
 		claimed := false
-		if execErr == nil {
-			if n, raErr := res.RowsAffected(); raErr == nil && n == 1 {
-				claimed = true
+		var execErr error
+		if qErr == nil && curStatus == "queued" && curRetry == job.retryCount && (!curNext.Valid || !curNext.Time.After(claimNow)) {
+			var res sql.Result
+			res, execErr = s.db.ExecContext(baseCtx, `
+				UPDATE direct_downloads SET status = 'downloading', next_retry_at = NULL, error_message = '', updated_at = ?
+				WHERE id = ? AND status = 'queued' AND retry_count = ?`, claimNow, job.id, job.retryCount)
+			if execErr == nil {
+				if n, raErr := res.RowsAffected(); raErr == nil && n == 1 {
+					claimed = true
+				}
 			}
 		}
+		s.direct.retryMu.Unlock()
 		if !claimed {
 			cancel()
 			close(doneCh)
@@ -570,7 +591,7 @@ func (s *Service) dispatchDirectQueue() {
 			delete(s.direct.active, job.id)
 			delete(s.direct.liveProgress, job.id)
 			s.direct.mu.Unlock()
-			if execErr == nil {
+			if qErr == nil && execErr == nil {
 				// Row was cancelled/modified concurrently; re-dispatch once to pick up the next queued job.
 				requeueDispatch = true
 			}
@@ -854,7 +875,7 @@ func (s *Service) resolvePixeldrainDownloadURL(ctx context.Context, rawURL, page
 			continue
 		}
 		if status >= 400 {
-			return "", fmt.Errorf("Pixeldrain redirect returned HTTP %d", status)
+			return "", &directHTTPStatusError{status: status, msg: fmt.Sprintf("Pixeldrain redirect returned HTTP %d", status)}
 		}
 		return "", errors.New("Pixeldrain link did not resolve to a supported Pixeldrain file or list URL")
 	}
@@ -872,10 +893,10 @@ func formatPixeldrainHTTPError(status int, body []byte) error {
 			msg = strings.TrimSpace(payload.Value)
 		}
 		if msg != "" {
-			return fmt.Errorf("Pixeldrain returned HTTP %d: %s", status, msg)
+			return &directHTTPStatusError{status: status, msg: fmt.Sprintf("Pixeldrain returned HTTP %d: %s", status, msg)}
 		}
 	}
-	return fmt.Errorf("Pixeldrain returned HTTP %d", status)
+	return &directHTTPStatusError{status: status, msg: fmt.Sprintf("Pixeldrain returned HTTP %d", status)}
 }
 
 func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL, destDir string, cand indexer.GetComicsDownloadCandidate) (int64, int64, error) {
@@ -918,7 +939,10 @@ func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL,
 			snippet, _ := io.ReadAll(io.LimitReader(dlResp.Body, 4096))
 			return 0, 0, formatPixeldrainHTTPError(dlResp.StatusCode, snippet)
 		}
-		return 0, 0, fmt.Errorf("download server returned HTTP %d", dlResp.StatusCode)
+		return 0, 0, &directHTTPStatusError{
+			status: dlResp.StatusCode,
+			msg:    fmt.Sprintf("download server returned HTTP %d", dlResp.StatusCode),
+		}
 	}
 	if strings.Contains(ct, "text/html") {
 		snippet, _ := io.ReadAll(io.LimitReader(dlResp.Body, 4096))
@@ -1110,7 +1134,7 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 		s.dispatchDirectQueue()
 	}()
 
-	fail := func(err error) {
+	fail := func(err error, forceRetryable bool) {
 		if ctx.Err() != nil {
 			// Cancelled or shutting down; CancelDirectDownload handles user cancel and StartDirectManager requeues restarts.
 			return
@@ -1124,7 +1148,7 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 			maxRetries = freshCfg.maxRetries
 		}
 
-		if isRetryableDirectError(err) && retryCount < maxRetries {
+		if (forceRetryable || isRetryableDirectError(err)) && retryCount < maxRetries {
 			if rmErr := s.safeRemoveDirectDir(context.Background(), destDir, rootDir); rmErr == nil {
 				nextAttempt := retryCount + 1
 				delay := s.directRetryDelay(nextAttempt)
@@ -1163,28 +1187,43 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 			msg, now, id,
 		)
 
-		// Record the failure on the matching download_history entry so failed grabs are tracked accurately
-		// instead of looking permanently grabbed, while storing total attempts to prevent infinite re-grab loops.
+		// Record the failure on the matching download_history entry (matching strictly by GUID when present,
+		// falling back to release_title only when GUID is empty) so failed grabs are tracked accurately
+		// while storing total attempts to prevent infinite re-grab loops.
 		attempts := 1 + retryCount
-		_, _ = s.db.ExecContext(context.Background(), `
-			UPDATE download_history
-			SET status = 'failed', failed_attempts = ?
-			WHERE id = (
-				SELECT id FROM download_history
-				WHERE status = 'grabbed' AND protocol = 'ddl'
-				  AND ((? != '' AND guid = ?) OR release_title = ?)
-				ORDER BY created_at DESC, rowid DESC
-				LIMIT 1
-			)`,
-			attempts, strings.TrimSpace(guid), strings.TrimSpace(guid), strings.TrimSpace(title),
-		)
+		trimmedGUID := strings.TrimSpace(guid)
+		if trimmedGUID != "" {
+			_, _ = s.db.ExecContext(context.Background(), `
+				UPDATE download_history
+				SET status = 'failed', failed_attempts = ?
+				WHERE id = (
+					SELECT id FROM download_history
+					WHERE status = 'grabbed' AND protocol = 'ddl' AND guid = ?
+					ORDER BY created_at DESC, rowid DESC
+					LIMIT 1
+				)`,
+				attempts, trimmedGUID,
+			)
+		} else {
+			_, _ = s.db.ExecContext(context.Background(), `
+				UPDATE download_history
+				SET status = 'failed', failed_attempts = ?
+				WHERE id = (
+					SELECT id FROM download_history
+					WHERE status = 'grabbed' AND protocol = 'ddl' AND release_title = ?
+					ORDER BY created_at DESC, rowid DESC
+					LIMIT 1
+				)`,
+				attempts, strings.TrimSpace(title),
+			)
+		}
 	}
 
 	// Step 1: Fetch article HTML and resolve ordered download candidates (GetComics primary, optional Pixeldrain fallback).
 	pageClient := s.newDirectHTTPClient(false)
 	pageReq, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
-		fail(err)
+		fail(err, false)
 		return
 	}
 	pageReq.Header.Set("User-Agent", indexer.GetComicsUserAgent)
@@ -1192,36 +1231,40 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 
 	pageResp, err := pageClient.Do(pageReq)
 	if err != nil {
-		fail(fmt.Errorf("fetch GetComics page: %w", redact.Error(err)))
+		fail(fmt.Errorf("fetch GetComics page: %w", redact.Error(err)), false)
 		return
 	}
 	pageBytes, readErr := io.ReadAll(io.LimitReader(pageResp.Body, maxDirectPageBytes))
 	_ = pageResp.Body.Close()
 	if readErr != nil {
-		fail(fmt.Errorf("read GetComics page: %w", readErr))
+		fail(fmt.Errorf("read GetComics page: %w", readErr), false)
 		return
 	}
 	pageHTML := string(pageBytes)
 	if indexer.DetectChallengeResponse(pageResp, pageHTML) {
-		fail(indexer.ErrChallengeBlocked)
+		fail(indexer.ErrChallengeBlocked, false)
 		return
 	}
 	if pageResp.StatusCode >= 400 {
-		fail(fmt.Errorf("GetComics page returned HTTP %d", pageResp.StatusCode))
+		fail(&directHTTPStatusError{
+			status: pageResp.StatusCode,
+			msg:    fmt.Sprintf("GetComics page returned HTTP %d", pageResp.StatusCode),
+		}, false)
 		return
 	}
 
 	candidates, err := indexer.ResolveGetComicsDownloadCandidates(pageHTML, cfg.baseURL, cfg.pixeldrainEnabled)
 	if err != nil {
-		fail(err)
+		fail(err, false)
 		return
 	}
 
 	// Step 2: Try candidates in order (primary GetComics link first, falling back to Pixeldrain if primary fails).
 	var (
-		totalBytes int64
-		downloaded int64
-		lastErr    error
+		totalBytes   int64
+		downloaded   int64
+		lastErr      error
+		anyRetryable bool
 	)
 	for i, cand := range candidates {
 		if ctx.Err() != nil {
@@ -1234,12 +1277,16 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 		if ctx.Err() != nil {
 			return
 		}
+		if isRetryableDirectError(lastErr) {
+			anyRetryable = true
+		}
 		if i+1 < len(candidates) {
 			slog.Warn("direct download candidate failed, trying fallback",
 				"id", id, "title", title, "failed_host", cand.Host, "next_host", candidates[i+1].Host, "error", redact.Error(lastErr))
 			if rmErr := s.safeRemoveDirectDir(ctx, destDir, rootDir); rmErr != nil {
 				slog.Warn("failed to clean partial dir before fallback candidate", "id", id, "error", rmErr)
 				lastErr = fmt.Errorf("clean partial download directory before fallback: %w", rmErr)
+				anyRetryable = false
 				break
 			}
 			s.direct.mu.Lock()
@@ -1251,7 +1298,7 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 		}
 	}
 	if lastErr != nil {
-		fail(lastErr)
+		fail(lastErr, anyRetryable)
 		return
 	}
 
@@ -1631,9 +1678,9 @@ func (s *Service) RetryDirectDownload(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
 
 	s.direct.retryMu.Lock()
-	var status, rootDir, destDir string
+	var status, rootDir, destDir, guid, title string
 	var nextRetryAt sql.NullTime
-	err := s.db.QueryRowContext(ctx, "SELECT status, root_dir, dest_dir, next_retry_at FROM direct_downloads WHERE id = ?", id).Scan(&status, &rootDir, &destDir, &nextRetryAt)
+	err := s.db.QueryRowContext(ctx, "SELECT status, root_dir, dest_dir, guid, title, next_retry_at FROM direct_downloads WHERE id = ?", id).Scan(&status, &rootDir, &destDir, &guid, &title, &nextRetryAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.direct.retryMu.Unlock()
 		return ErrDirectDownloadNotFound
@@ -1667,6 +1714,31 @@ func (s *Service) RetryDirectDownload(ctx context.Context, id string) error {
 		    completed_at = NULL,
 		    updated_at = ?
 		WHERE id = ? AND (status IN ('error', 'cancelled') OR (status = 'queued' AND next_retry_at IS NOT NULL))`, time.Now().UTC(), id)
+	if err == nil && status == "error" {
+		// Restore the failed download_history row back to 'grabbed' so auto-import keeps explicit series/issue mapping.
+		trimmedGUID := strings.TrimSpace(guid)
+		if trimmedGUID != "" {
+			_, _ = s.db.ExecContext(ctx, `
+				UPDATE download_history
+				SET status = 'grabbed', failed_attempts = 0
+				WHERE id = (
+					SELECT id FROM download_history
+					WHERE status = 'failed' AND protocol = 'ddl' AND guid = ?
+					ORDER BY created_at DESC, rowid DESC
+					LIMIT 1
+				)`, trimmedGUID)
+		} else {
+			_, _ = s.db.ExecContext(ctx, `
+				UPDATE download_history
+				SET status = 'grabbed', failed_attempts = 0
+				WHERE id = (
+					SELECT id FROM download_history
+					WHERE status = 'failed' AND protocol = 'ddl' AND release_title = ?
+					ORDER BY created_at DESC, rowid DESC
+					LIMIT 1
+				)`, strings.TrimSpace(title))
+		}
+	}
 	s.direct.retryMu.Unlock()
 	if err != nil {
 		return err

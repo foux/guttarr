@@ -1270,10 +1270,14 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 		recycleEnabled := strings.TrimSpace(settings.RecycleBinPath) != ""
 		if existingAbs != "" && recycleEnabled && filepath.Clean(cleanPath) != filepath.Clean(existingAbs) {
 			if fi, stErr := os.Lstat(existingAbs); stErr == nil && fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
-				bak := existingAbs + ".guttarr-replace-bak-" + uuid.NewString()[:8]
-				if renErr := os.Rename(existingAbs, bak); renErr == nil {
-					stagedBackupPath = bak
+				bak := filepath.Join(filepath.Dir(existingAbs), ".guttarr-bak-"+uuid.NewString()[:8])
+				if renErr := os.Rename(existingAbs, bak); renErr != nil {
+					releaseLease()
+					s.broadcastActiveImportOverlay()
+					res.Errors = append(res.Errors, fmt.Sprintf("%s: failed to stage existing file for recycle bin: %v", filepath.Base(cleanPath), renErr))
+					continue
 				}
+				stagedBackupPath = bak
 			}
 		}
 

@@ -158,6 +158,7 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
   if (!cfg) return <p className="text-sm text-zinc-500">Loading file management settings…</p>;
 
   return (
+    <>
     <form onSubmit={handleSave} className="max-w-4xl space-y-6">
       <div>
         <h1 className="text-xl font-bold tracking-tight text-white">
@@ -523,19 +524,6 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
         )}
       </div>
 
-      {rbBrowseOpen && (
-        <FolderBrowserModal
-          initialPath={cfg.recycle_bin_path ?? ''}
-          title="Select Recycle Bin Folder"
-          confirmLabel="Use This Folder"
-          onSelect={(selected) => {
-            setCfg({ ...cfg, recycle_bin_path: selected });
-            setRbBrowseOpen(false);
-          }}
-          onClose={() => setRbBrowseOpen(false)}
-        />
-      )}
-
       {message && <p className="text-xs font-medium text-emerald-400">{message}</p>}
       {error && (
         <p role="alert" className="text-xs font-medium text-red-400">
@@ -555,5 +543,19 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
         </div>
       )}
     </form>
+
+    {rbBrowseOpen && (
+      <FolderBrowserModal
+        initialPath={cfg.recycle_bin_path ?? ''}
+        title="Select Recycle Bin Folder"
+        confirmLabel="Use This Folder"
+        onSelect={(selected) => {
+          setCfg({ ...cfg, recycle_bin_path: selected });
+          setRbBrowseOpen(false);
+        }}
+        onClose={() => setRbBrowseOpen(false)}
+      />
+    )}
+    </>
   );
 }

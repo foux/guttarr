@@ -132,8 +132,8 @@ func (s *Service) UpdateSettings(ctx context.Context, cfg FileManagementSettings
 	if err != nil {
 		return nil, err
 	}
-	if cfg.RecycleBinCleanupDays < 0 {
-		return nil, fmt.Errorf("%w: recycle_bin_cleanup_days must be 0 or greater", ErrValidation)
+	if cfg.RecycleBinCleanupDays < 0 || cfg.RecycleBinCleanupDays > MaxRecycleBinCleanupDays {
+		return nil, fmt.Errorf("%w: recycle_bin_cleanup_days must be between 0 and %d", ErrValidation, MaxRecycleBinCleanupDays)
 	}
 
 	now := time.Now().UTC()

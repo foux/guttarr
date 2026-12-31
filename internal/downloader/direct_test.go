@@ -755,12 +755,15 @@ func TestDirectDownloadAutoRetryTransientAndExhaustion(t *testing.T) {
 	deadItem := waitForDirectStatus(t, svc, "error", 5*time.Second)
 	assert.Equal(t, int32(3), deadHits.Load())
 	assert.Contains(t, deadItem.ErrorMessage, "failed after 2 automatic retries")
-	var histStatus string
-	var histAttempts int
-	require.NoError(t, db.QueryRowContext(ctx,
-		"SELECT status, failed_attempts FROM download_history WHERE guid = 'getcomics:dead-1'").Scan(&histStatus, &histAttempts))
-	assert.Equal(t, "failed", histStatus)
-	assert.Equal(t, 3, histAttempts)
+	require.Eventually(t, func() bool {
+		var histStatus string
+		var histAttempts int
+		if qErr := db.QueryRowContext(ctx,
+			"SELECT status, failed_attempts FROM download_history WHERE guid = 'getcomics:dead-1'").Scan(&histStatus, &histAttempts); qErr != nil {
+			return false
+		}
+		return histStatus == "failed" && histAttempts == 3
+	}, 2*time.Second, 20*time.Millisecond)
 	require.NoError(t, svc.RemoveDirectDownload(ctx, deadItem.ID, true))
 
 	// 3. Permanent HTTP 404 -> fails immediately without burning retries (1 hit total).
@@ -775,10 +778,15 @@ func TestDirectDownloadAutoRetryTransientAndExhaustion(t *testing.T) {
 
 	permItem := waitForDirectStatus(t, svc, "error", 5*time.Second)
 	assert.Equal(t, int32(1), permHits.Load())
-	require.NoError(t, db.QueryRowContext(ctx,
-		"SELECT status, failed_attempts FROM download_history WHERE guid = 'getcomics:perm-1'").Scan(&histStatus, &histAttempts))
-	assert.Equal(t, "failed", histStatus)
-	assert.Equal(t, 1, histAttempts)
+	require.Eventually(t, func() bool {
+		var histStatus string
+		var histAttempts int
+		if qErr := db.QueryRowContext(ctx,
+			"SELECT status, failed_attempts FROM download_history WHERE guid = 'getcomics:perm-1'").Scan(&histStatus, &histAttempts); qErr != nil {
+			return false
+		}
+		return histStatus == "failed" && histAttempts == 1
+	}, 2*time.Second, 20*time.Millisecond)
 	require.NoError(t, svc.RemoveDirectDownload(ctx, permItem.ID, true))
 
 	// 4. "Retry Now" on a job waiting in backoff ('retrying' status) executes immediately.

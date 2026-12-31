@@ -10,8 +10,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 )
+
+// MaxRecycleBinCleanupDays is the maximum supported retention period (10 years),
+// safely avoiding time.Duration overflow (int64 nanoseconds maxes out near 106,751 days).
+const MaxRecycleBinCleanupDays = 3650
+
+const maxRecycleStemBytes = 160
+
+// recycleBinMu serializes recycle moves with EmptyRecycleBin and CleanupExpiredRecycleBin
+// so cleanup never observes a newly published file before its retention mtime is refreshed.
+var recycleBinMu sync.Mutex
 
 // RecycleBinStats summarizes the current contents and settings of the Recycle Bin.
 type RecycleBinStats struct {
@@ -45,12 +57,15 @@ func LoadRecycleBinConfig(ctx context.Context, db *sql.DB) (string, int, error) 
 	binPath = strings.TrimSpace(binPath)
 	if days < 0 {
 		days = 0
+	} else if days > MaxRecycleBinCleanupDays {
+		days = MaxRecycleBinCleanupDays
 	}
 	return binPath, days, nil
 }
 
 // ValidateRecycleBinPath checks that a configured recycle bin path is absolute, traversal-free,
-// not a root directory, and does not equal or enclose any configured root folder.
+// not a filesystem root, does not equal or enclose any configured root folder,
+// and does not overlap any existing series directory.
 func ValidateRecycleBinPath(ctx context.Context, db *sql.DB, rawPath string) (string, error) {
 	p := strings.TrimSpace(rawPath)
 	if p == "" {
@@ -100,6 +115,33 @@ func ValidateRecycleBinPath(ctx context.Context, db *sql.DB, rawPath string) (st
 				return "", fmt.Errorf("%w: recycle_bin_path cannot be a parent directory of a root folder", ErrValidation)
 			}
 		}
+
+		// Also reject overlap with any configured series directory in either direction.
+		sRows, sErr := db.QueryContext(ctx, `
+			SELECT rf.path, s.folder_name
+			FROM series s
+			JOIN root_folders rf ON rf.id = s.root_folder_id`)
+		if sErr != nil {
+			return "", sErr
+		}
+		var seriesDirs []string
+		for sRows.Next() {
+			var rfPath, folderName string
+			if scanErr := sRows.Scan(&rfPath, &folderName); scanErr == nil {
+				rfPath = strings.TrimSpace(rfPath)
+				folderName = strings.TrimSpace(folderName)
+				if rfPath != "" && folderName != "" && folderName != "." && folderName != ".." {
+					seriesDirs = append(seriesDirs, filepath.Clean(filepath.Join(rfPath, folderName)))
+				}
+			}
+		}
+		_ = sRows.Close()
+
+		for _, sd := range seriesDirs {
+			if clean == sd || EnsurePathConfined(clean, sd, false) == nil || EnsurePathConfined(sd, clean, false) == nil {
+				return "", fmt.Errorf("%w: recycle_bin_path cannot overlap an existing series directory", ErrValidation)
+			}
+		}
 	}
 	return clean, nil
 }
@@ -121,23 +163,97 @@ func sanitizeRecycleSegment(name string) string {
 	return name
 }
 
-func uniqueRecycleTarget(basePath string) string {
-	if _, err := os.Lstat(basePath); errors.Is(err, os.ErrNotExist) {
-		return basePath
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
 	}
-	ext := filepath.Ext(basePath)
-	stem := strings.TrimSuffix(basePath, ext)
+	if maxBytes <= 0 {
+		return ""
+	}
+	b := []byte(s)
+	n := maxBytes
+	for n > 0 && !utf8.Valid(b[:n]) {
+		n--
+	}
+	return string(b[:n])
+}
+
+func clampRecycleFilename(name string, maxStem int) (stem, ext string) {
+	ext = filepath.Ext(name)
+	if len(ext) > 20 {
+		ext = ""
+	}
+	stem = strings.TrimSuffix(name, ext)
+	stem = strings.TrimSpace(truncateUTF8Bytes(stem, maxStem))
+	if stem == "" || stem == "." || stem == ".." {
+		stem = "recycled"
+	}
+	return stem, ext
+}
+
+// reserveUniqueRecycleFile atomically reserves an unused file path inside dir using O_CREATE|O_EXCL,
+// truncating long stems so collision suffixes never hit ENAMETOOLONG.
+func reserveUniqueRecycleFile(dir, baseName string) (string, error) {
+	stem, ext := clampRecycleFilename(baseName, maxRecycleStemBytes)
 	ts := time.Now().UTC().Format("20060102-150405.000")
-	cand := fmt.Sprintf("%s__%s%s", stem, ts, ext)
-	if _, err := os.Lstat(cand); errors.Is(err, os.ErrNotExist) {
-		return cand
+
+	candidates := []string{
+		filepath.Join(dir, stem+ext),
+		filepath.Join(dir, fmt.Sprintf("%s__%s%s", stem, ts, ext)),
 	}
-	for i := 2; ; i++ {
-		cand = fmt.Sprintf("%s__%s_%d%s", stem, ts, i, ext)
-		if _, err := os.Lstat(cand); errors.Is(err, os.ErrNotExist) {
-			return cand
+	for _, cand := range candidates {
+		f, err := os.OpenFile(cand, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			_ = f.Close()
+			return cand, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", err
 		}
 	}
+	for i := 2; i <= 1000; i++ {
+		cand := filepath.Join(dir, fmt.Sprintf("%s__%s_%d%s", stem, ts, i, ext))
+		f, err := os.OpenFile(cand, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			_ = f.Close()
+			return cand, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	return "", errors.New("could not reserve unique filename in recycle bin")
+}
+
+// reserveUniqueRecycleDir atomically reserves an unused empty directory inside binRoot using os.Mkdir.
+func reserveUniqueRecycleDir(binRoot, folderSeg string) (string, error) {
+	stem, _ := clampRecycleFilename(folderSeg, maxRecycleStemBytes)
+	ts := time.Now().UTC().Format("20060102-150405.000")
+
+	candidates := []string{
+		filepath.Join(binRoot, stem),
+		filepath.Join(binRoot, fmt.Sprintf("%s__%s", stem, ts)),
+	}
+	for _, cand := range candidates {
+		err := os.Mkdir(cand, 0o755)
+		if err == nil {
+			return cand, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	for i := 2; i <= 1000; i++ {
+		cand := filepath.Join(binRoot, fmt.Sprintf("%s__%s_%d", stem, ts, i))
+		err := os.Mkdir(cand, 0o755)
+		if err == nil {
+			return cand, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	return "", errors.New("could not reserve unique directory in recycle bin")
 }
 
 func copyRegularFileAtomic(srcPath, dstPath string) error {
@@ -170,6 +286,20 @@ func copyRegularFileAtomic(srcPath, dstPath string) error {
 		return err
 	}
 	cleanupTmp = false
+	return nil
+}
+
+// refreshRecycledFileMtime updates a recycled file's mtime to now.
+// If os.Chtimes fails (e.g. EPERM on a file owned by another UID), it atomically rewrites
+// the file so Guttarr owns it with a fresh mtime and retention is never cut short.
+func refreshRecycledFileMtime(path string, now time.Time) error {
+	if err := os.Chtimes(path, now, now); err == nil {
+		return nil
+	}
+	if err := copyRegularFileAtomic(path, path); err != nil {
+		return fmt.Errorf("refresh recycled file timestamp: %w", err)
+	}
+	_ = os.Chtimes(path, now, now)
 	return nil
 }
 
@@ -206,6 +336,10 @@ func MoveFileToRecycleBin(ctx context.Context, db *sql.DB, srcPath, subFolder, o
 	if binPath == "" {
 		return false, "", nil
 	}
+
+	recycleBinMu.Lock()
+	defer recycleBinMu.Unlock()
+
 	cleanBin, err := ensureSafeRecycleRoot(binPath)
 	if err != nil {
 		return false, "", err
@@ -232,6 +366,7 @@ func MoveFileToRecycleBin(ctx context.Context, db *sql.DB, srcPath, subFolder, o
 
 	targetDir := cleanBin
 	if sub := sanitizeRecycleSegment(subFolder); sub != "" {
+		sub = truncateUTF8Bytes(sub, maxRecycleStemBytes)
 		targetDir = filepath.Join(cleanBin, sub)
 		if err := EnsurePathConfined(cleanBin, targetDir, false); err != nil {
 			return false, "", err
@@ -244,14 +379,19 @@ func MoveFileToRecycleBin(ctx context.Context, db *sql.DB, srcPath, subFolder, o
 		}
 	}
 
-	dstPath := uniqueRecycleTarget(filepath.Join(targetDir, baseName))
+	dstPath, err := reserveUniqueRecycleFile(targetDir, baseName)
+	if err != nil {
+		return false, "", err
+	}
 	if err := EnsurePathConfined(cleanBin, dstPath, false); err != nil {
+		_ = os.Remove(dstPath)
 		return false, "", err
 	}
 
 	if err := os.Rename(srcPath, dstPath); err != nil {
 		// Fallback for cross-filesystem moves (EXDEV).
 		if copyErr := copyRegularFileAtomic(srcPath, dstPath); copyErr != nil {
+			_ = os.Remove(dstPath)
 			return false, "", fmt.Errorf("move file to recycle bin: %w", copyErr)
 		}
 		if rmErr := os.Remove(srcPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
@@ -259,8 +399,9 @@ func MoveFileToRecycleBin(ctx context.Context, db *sql.DB, srcPath, subFolder, o
 		}
 	}
 
-	now := time.Now().UTC()
-	_ = os.Chtimes(dstPath, now, now)
+	if err := refreshRecycledFileMtime(dstPath, time.Now().UTC()); err != nil {
+		return false, "", err
+	}
 	return true, dstPath, nil
 }
 
@@ -275,6 +416,10 @@ func MoveDirToRecycleBin(ctx context.Context, db *sql.DB, srcDir, folderName str
 	if binPath == "" {
 		return false, "", nil
 	}
+
+	recycleBinMu.Lock()
+	defer recycleBinMu.Unlock()
+
 	cleanBin, err := ensureSafeRecycleRoot(binPath)
 	if err != nil {
 		return false, "", err
@@ -299,16 +444,17 @@ func MoveDirToRecycleBin(ctx context.Context, db *sql.DB, srcDir, folderName str
 		seg = "recycled-series"
 	}
 
-	dstDir := uniqueRecycleTarget(filepath.Join(cleanBin, seg))
+	dstDir, err := reserveUniqueRecycleDir(cleanBin, seg)
+	if err != nil {
+		return false, "", err
+	}
 	if err := EnsurePathConfined(cleanBin, dstDir, false); err != nil {
+		_ = os.Remove(dstDir)
 		return false, "", err
 	}
 
 	if err := os.Rename(srcDir, dstDir); err != nil {
-		// Cross-filesystem fallback: copy regular files safely, skipping symlinks, then remove srcDir.
-		if err := os.MkdirAll(dstDir, 0o755); err != nil {
-			return false, "", err
-		}
+		// Cross-filesystem fallback: copy regular files safely into reserved dstDir, skipping symlinks, then remove srcDir.
 		walkErr := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, wErr error) error {
 			if wErr != nil {
 				return wErr
@@ -345,13 +491,25 @@ func MoveDirToRecycleBin(ctx context.Context, db *sql.DB, srcDir, folderName str
 	}
 
 	now := time.Now().UTC()
+	var mtimeErr error
 	_ = filepath.WalkDir(dstDir, func(path string, d fs.DirEntry, wErr error) error {
 		if wErr != nil || d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
-		_ = os.Chtimes(path, now, now)
+		if d.IsDir() {
+			_ = os.Chtimes(path, now, now)
+			return nil
+		}
+		if d.Type().IsRegular() {
+			if err := refreshRecycledFileMtime(path, now); err != nil && mtimeErr == nil {
+				mtimeErr = err
+			}
+		}
 		return nil
 	})
+	if mtimeErr != nil {
+		return false, "", mtimeErr
+	}
 	return true, dstDir, nil
 }
 
@@ -403,6 +561,14 @@ func (s *Service) EmptyRecycleBin(ctx context.Context) (*EmptyRecycleBinResult, 
 	if binPath == "" {
 		return res, nil
 	}
+	// Re-validate current library/series ownership before any destructive bin operation.
+	if _, err := ValidateRecycleBinPath(ctx, s.db, binPath); err != nil {
+		return nil, err
+	}
+
+	recycleBinMu.Lock()
+	defer recycleBinMu.Unlock()
+
 	st, err := os.Lstat(binPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return res, nil
@@ -467,6 +633,17 @@ func (s *Service) CleanupExpiredRecycleBin(ctx context.Context, now time.Time) (
 	if binPath == "" || days <= 0 {
 		return res, nil
 	}
+	if days > MaxRecycleBinCleanupDays {
+		days = MaxRecycleBinCleanupDays
+	}
+	// Re-validate current library/series ownership before any destructive bin operation.
+	if _, err := ValidateRecycleBinPath(ctx, s.db, binPath); err != nil {
+		return nil, err
+	}
+
+	recycleBinMu.Lock()
+	defer recycleBinMu.Unlock()
+
 	st, err := os.Lstat(binPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return res, nil
