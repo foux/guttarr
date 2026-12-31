@@ -156,4 +156,75 @@ describe('AutomationSettingsView RSS Sync rules and Dry-Run Preview', () => {
     fireEvent.click(screen.getByRole('button', { name: /All RSS Items \(3\)/i }));
     expect(screen.getByText('Random.Magazine.PDF')).toBeInTheDocument();
   });
+
+  it('badges GetComics direct download items as DIRECT in RSS Dry-Run Preview instead of 0 seeders', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/automation/tasks') {
+        return jsonResponse({
+          items: [
+            {
+              id: 'rss_sync',
+              name: 'RSS Sync',
+              description: 'Polls recent RSS feeds',
+              enabled: true,
+              interval_minutes: 15,
+              last_status: 'idle',
+              last_message: '',
+            },
+          ],
+        });
+      }
+      if (url === '/api/v1/automation/mappings') return jsonResponse({ items: [] });
+      if (url === '/api/v1/download-clients') return jsonResponse({ clients: [] });
+      if (url === '/api/v1/automation/rss/settings') {
+        return jsonResponse({ pack_policy: 'skip', min_seeders: 0 });
+      }
+      if (url === '/api/v1/automation/rss/preview') {
+        return jsonResponse({
+          dry_run: true,
+          settings: { pack_policy: 'skip', min_seeders: 0 },
+          scanned_count: 1,
+          grab_count: 1,
+          skipped_count: 0,
+          unmatched_count: 0,
+          items: [
+            {
+              guid: 'getcomics:414825',
+              title: 'Absolute Batman #25 (2026)',
+              indexer: 'GetComics',
+              protocol: 'ddl',
+              download_url: 'https://getcomics.org/dc/absolute-batman-25-2026/',
+              size_bytes: 54 * 1024 * 1024,
+              seeders: 0,
+              publish_date: '2026-12-30T22:11:29Z',
+              parsed: {
+                issue_number: '25',
+                issue_type: 'volume',
+                format: 'unknown',
+                language: 'EN',
+                year: 2026,
+                score: 0,
+              },
+              series_id: 'ser-ab',
+              series_title: 'Absolute Batman',
+              series_language: 'EN',
+              issue_id: 'iss-25',
+              target_label: '#25',
+              decision: 'grab',
+              reason: 'Best quality match',
+            },
+          ],
+        });
+      }
+      return jsonResponse({});
+    });
+
+    render(<AutomationSettingsView isAdmin />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Preview RSS Feed/i }));
+    expect(await screen.findByText('Absolute Batman #25 (2026)')).toBeInTheDocument();
+    expect(screen.getByText('DIRECT')).toBeInTheDocument();
+    expect(screen.queryByText('0 seeders')).not.toBeInTheDocument();
+  });
 });

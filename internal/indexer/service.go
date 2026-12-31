@@ -655,10 +655,10 @@ func normalizeIssueNumKey(raw string) string {
 	return k
 }
 
-// FetchRSSFeed polls recent RSS releases across Prowlarr (empty query) and all enabled manual
-// Torznab/Newznab indexers, returning deduplicated releases.
+// FetchRSSFeed polls recent RSS releases across Prowlarr (empty query), all enabled manual
+// Torznab/Newznab indexers, and GetComics (when enabled), returning deduplicated releases.
 func (s *Service) FetchRSSFeed(ctx context.Context) ([]Release, error) {
-	// Load Prowlarr config and manual indexers upfront so no *sql.Rows stays open during network I/O.
+	// Load Prowlarr config, GetComics config, and manual indexers upfront so no *sql.Rows stays open during network I/O.
 	var pCfg *ProwlarrConfig
 	cfg, err := s.GetProwlarrConfig(ctx, false)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -666,6 +666,11 @@ func (s *Service) FetchRSSFeed(ctx context.Context) ([]Release, error) {
 	}
 	if err == nil && cfg.Enabled && cfg.URL != "" && cfg.APIKey != "" {
 		pCfg = cfg
+	}
+
+	var gcCfg *GetComicsConfig
+	if loadedGC, gcErr := s.GetGetComicsConfig(ctx); gcErr == nil && loadedGC.Enabled && loadedGC.BaseURL != "" {
+		gcCfg = loadedGC
 	}
 
 	manualIndexers := make([]manualIndexerRow, 0)
@@ -697,7 +702,7 @@ func (s *Service) FetchRSSFeed(ctx context.Context) ([]Release, error) {
 	}
 	_ = rows.Close()
 
-	if pCfg == nil && len(manualIndexers) == 0 {
+	if pCfg == nil && len(manualIndexers) == 0 && gcCfg == nil {
 		return []Release{}, nil
 	}
 
@@ -739,6 +744,22 @@ func (s *Service) FetchRSSFeed(ctx context.Context) ([]Release, error) {
 			anyOK = true
 			all = append(all, rels...)
 		}(mi)
+	}
+
+	if gcCfg != nil {
+		wg.Add(1)
+		go func(cfg GetComicsConfig) {
+			defer wg.Done()
+			rels, err := s.fetchGetComicsRSS(ctx, &cfg)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				lastErr = err
+				return
+			}
+			anyOK = true
+			all = append(all, rels...)
+		}(*gcCfg)
 	}
 	wg.Wait()
 
