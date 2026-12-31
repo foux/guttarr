@@ -552,10 +552,7 @@ func (s *Service) importSingleFile(ctx context.Context, settings *files.FileMana
 		targetExt = "cbz"
 	}
 
-	namingTpl := strings.TrimSpace(rfNamingTemplate)
-	if namingTpl == "" {
-		namingTpl = settings.FileNamingTemplate
-	}
+	namingTpl := files.SelectIssueNamingTemplate(issueType, rfNamingTemplate, settings.FileNamingTemplate, settings.OneShotNamingTemplate)
 	filename := files.FormatIssueFilename(
 		namingTpl,
 		files.SeriesNamingInfo{Title: seriesTitle, StartYear: startYear, Publisher: publisher},
@@ -777,7 +774,10 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 				continue
 			}
 			// Exact issue number and issue type match (volume vs special vs omnibus).
-			if normalizeIssueKey(rel.Parsed.IssueNumber) != wantNum || !issueTypeMatchesRelease(w.issueType, rel.Parsed.IssueType) {
+			// Standalone one-shot releases frequently omit a volume number ("Title (2020) FR CBZ").
+			parsedNum := normalizeIssueKey(rel.Parsed.IssueNumber)
+			numberMatches := parsedNum == wantNum || (w.issueType == "oneshot" && parsedNum == "")
+			if !numberMatches || !issueTypeMatchesRelease(w.issueType, rel.Parsed.IssueType) {
 				continue
 			}
 			// Duplicate prevention against download_history.

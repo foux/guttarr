@@ -385,26 +385,29 @@ type manualIndexerRow struct {
 // SearchSmart executes either an explicit manual query or up to 3 parallel normalized queries
 // (by issue number, by album title, and series-wide for packs), deduplicates results, and ranks matches.
 func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchResult, error) {
-	var seriesTitle, providerTitle, aliasesRaw, issueTitle string
+	var seriesTitle, providerTitle, aliasesRaw, issueTitle, issueType string
 	targetNum := strings.TrimSpace(opts.IssueNumber)
 
 	if strings.TrimSpace(opts.SeriesID) != "" {
 		_ = s.db.QueryRowContext(ctx, "SELECT COALESCE(NULLIF(custom_title, ''), title), title, COALESCE(search_aliases, '[]') FROM series WHERE id = ?", opts.SeriesID).Scan(&seriesTitle, &providerTitle, &aliasesRaw)
 	}
 	if strings.TrimSpace(opts.IssueID) != "" {
-		var dbNum, dbTitle, dbSeriesID string
+		var dbNum, dbTitle, dbSeriesID, dbIssueType string
 		if err := s.db.QueryRowContext(ctx,
-			"SELECT series_id, number, title FROM issues WHERE id = ?", opts.IssueID,
-		).Scan(&dbSeriesID, &dbNum, &dbTitle); err == nil {
+			"SELECT series_id, number, title, issue_type FROM issues WHERE id = ?", opts.IssueID,
+		).Scan(&dbSeriesID, &dbNum, &dbTitle, &dbIssueType); err == nil {
 			if targetNum == "" {
 				targetNum = dbNum
 			}
 			issueTitle = dbTitle
+			issueType = dbIssueType
 			if seriesTitle == "" && dbSeriesID != "" {
 				_ = s.db.QueryRowContext(ctx, "SELECT COALESCE(NULLIF(custom_title, ''), title), title, COALESCE(search_aliases, '[]') FROM series WHERE id = ?", dbSeriesID).Scan(&seriesTitle, &providerTitle, &aliasesRaw)
 			}
 		}
 	}
+
+	isOneShot := strings.EqualFold(strings.TrimSpace(issueType), "oneshot")
 
 	var seriesAliases []string
 	if trimmed := strings.TrimSpace(aliasesRaw); trimmed != "" && trimmed != "[]" {
@@ -413,7 +416,12 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 
 	var queries []SearchQuery
 	if opts.Smart && seriesTitle != "" {
-		queries = BuildSearchQueries(seriesTitle, targetNum, issueTitle, seriesAliases...)
+		queryNum := targetNum
+		if isOneShot {
+			// Trackers rarely append "1" or "T01" to standalone one-shots.
+			queryNum = ""
+		}
+		queries = BuildSearchQueries(seriesTitle, queryNum, issueTitle, seriesAliases...)
 	} else {
 		q := strings.TrimSpace(opts.Query)
 		if q != "" {
@@ -532,6 +540,10 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 		parsedNum := normalizeIssueNumKey(r.Parsed.IssueNumber)
 
 		switch {
+		case isOneShot && !r.Parsed.IsPack && r.Parsed.IssueType == "volume" && (parsedNum == "" || (wantNum != "" && parsedNum == wantNum)):
+			r.MatchesTarget = true
+			r.MatchKind = "exact"
+			r.Parsed.Score += 120
 		case wantNum != "" && !r.Parsed.IsPack && parsedNum == wantNum:
 			r.MatchesTarget = true
 			r.MatchKind = "exact"

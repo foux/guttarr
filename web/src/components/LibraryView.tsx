@@ -967,6 +967,11 @@ export function LibraryView({
                       <span className="rounded bg-zinc-950/80 px-1.5 py-0.5 font-mono uppercase text-amber-400">
                         {s.media_type}
                       </span>
+                      {s.is_one_shot && (
+                        <span className="rounded bg-violet-500/85 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-white">
+                          One-Shot
+                        </span>
+                      )}
                     </div>
                     <span className="rounded bg-zinc-950/80 px-1.5 py-0.5 font-mono text-zinc-300">
                       {s.primary_metadata_provider}
@@ -1141,6 +1146,11 @@ export function LibraryView({
                           >
                             {s.media_type}
                           </span>
+                          {s.is_one_shot && (
+                            <span className="rounded bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-violet-300">
+                              One-Shot
+                            </span>
+                          )}
                           <span className="font-mono text-[11px] text-zinc-500">
                             {s.primary_metadata_provider}
                           </span>
@@ -1239,12 +1249,17 @@ export function LibraryView({
                   {s.publisher || s.root_folder_name || '—'}
                 </div>
 
-                <div className="hidden sm:block">
+                <div className="hidden items-center gap-1.5 sm:flex">
                   <span
                     className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${mediaBadgeClass(s.media_type)}`}
                   >
                     {s.media_type}
                   </span>
+                  {s.is_one_shot && (
+                    <span className="rounded bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-violet-300">
+                      One-Shot
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">

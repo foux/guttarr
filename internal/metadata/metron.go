@@ -169,6 +169,10 @@ func (p *MetronProvider) GetSeries(ctx context.Context, cfg ProviderConfig, exte
 	if sPayload.YearEnd != nil && *sPayload.YearEnd > 0 {
 		status = "ended"
 	}
+	lowerSeriesType := strings.ToLower(seriesTypeName)
+	if strings.Contains(lowerSeriesType, "one-shot") || strings.Contains(lowerSeriesType, "one shot") {
+		status = "ended"
+	}
 	genres := ""
 	for _, g := range sPayload.Genres {
 		genres = AppendUniqueCSV(genres, g.Name)

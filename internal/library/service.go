@@ -115,6 +115,7 @@ type Series struct {
 	MonitorPolicyInherited     bool         `json:"monitor_policy_inherited"`
 	HaveCount                  int          `json:"have_count"`
 	TotalCount                 int          `json:"total_count"`
+	IsOneShot                  bool         `json:"is_one_shot"`
 	SearchAliases              []string     `json:"search_aliases"`
 	ExternalIDs                []ExternalID `json:"external_ids"`
 	CreatedAt                  time.Time    `json:"created_at"`
@@ -352,7 +353,10 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 		       rf.default_monitor_policy, rf.default_monitor_specials, rf.default_monitor_omnibuses,
 		       s.created_at, s.updated_at,
 		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id AND i.status = 'downloaded') AS have_count,
-		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id AND (i.monitored = 1 OR i.status = 'downloaded')) AS total_count
+		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id AND (i.monitored = 1 OR i.status = 'downloaded')) AS total_count,
+		       (CASE WHEN EXISTS (SELECT 1 FROM issues i WHERE i.series_id = s.id AND i.issue_type = 'oneshot')
+		              AND NOT EXISTS (SELECT 1 FROM issues i WHERE i.series_id = s.id AND i.issue_type IN ('volume', 'issue'))
+		             THEN 1 ELSE 0 END) AS is_one_shot
 		FROM series s
 		JOIN root_folders rf ON rf.id = s.root_folder_id
 		LEFT JOIN metadata_providers mp ON mp.id = s.primary_metadata_provider
@@ -386,7 +390,7 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 		var mon int
 		var sPolicy, rfPolicy, aliasesRaw string
 		var sSpec, sOmni sql.NullInt64
-		var rfSpec, rfOmni int
+		var rfSpec, rfOmni, isOneShot int
 		if err := rows.Scan(
 			&sr.ID, &sr.RootFolderID, &sr.RootFolderName, &sr.RootFolderPath, &sr.FolderName,
 			&sr.Title, &sr.ProviderTitle, &sr.CustomTitle, &sr.SortTitle, &sr.MediaType, &sr.PrimaryMetadataProvider, &sr.Status,
@@ -396,10 +400,11 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 			&mon,
 			&sPolicy, &sSpec, &sOmni, &aliasesRaw, &rfPolicy, &rfSpec, &rfOmni,
 			&sr.CreatedAt, &sr.UpdatedAt,
-			&sr.HaveCount, &sr.TotalCount,
+			&sr.HaveCount, &sr.TotalCount, &isOneShot,
 		); err != nil {
 			return nil, err
 		}
+		sr.IsOneShot = isOneShot == 1
 		sr.SearchAliases = parseSearchAliases(aliasesRaw)
 		sr.Monitored = mon == 1
 		sr.ProviderDefaultLanguageISO = resolveProviderDefaultLanguage(sr.PrimaryMetadataProvider, sr.ProviderDefaultLanguageISO)
@@ -529,6 +534,8 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 	defer func() { _ = rows.Close() }()
 
 	detail.Issues = make([]Issue, 0)
+	hasOneShot := false
+	hasRegularSeriesIssue := false
 	for rows.Next() {
 		var iss Issue
 		var imon int
@@ -559,8 +566,15 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 		if iss.Monitored || iss.Status == "downloaded" {
 			detail.TotalCount++
 		}
+		switch iss.IssueType {
+		case "oneshot":
+			hasOneShot = true
+		case "volume", "issue":
+			hasRegularSeriesIssue = true
+		}
 		detail.Issues = append(detail.Issues, iss)
 	}
+	detail.IsOneShot = hasOneShot && !hasRegularSeriesIssue
 
 	return &detail, rows.Err()
 }
@@ -661,12 +675,41 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 		Inherited:        current.MonitorPolicyInherited,
 	}
 
+	regularUpstreamCount := 0
+	for _, iss := range details.Issues {
+		switch normalizeIssueType(iss.IssueType) {
+		case "volume", "issue", "oneshot":
+			regularUpstreamCount++
+		}
+	}
+
 	for _, iss := range details.Issues {
 		issueType := normalizeIssueType(iss.IssueType)
+		effectiveIssueType := issueType
 		replaceCreators := boolToInt(hasIssueCreators(iss))
-		res, err := s.db.ExecContext(ctx, `
+		updateArgs := func(nextType, matchClauseType string) []any {
+			return []any{
+				nextType,
+				iss.Title, iss.Summary, iss.ReleaseDate, iss.ISBN,
+				replaceCreators, iss.Writers,
+				replaceCreators, iss.Artists,
+				replaceCreators, iss.Inkers,
+				replaceCreators, iss.Colorists,
+				replaceCreators, iss.Letterers,
+				replaceCreators, iss.CoverArtists,
+				replaceCreators, iss.Editors,
+				replaceCreators, iss.Translators,
+				iss.Imprint,
+				iss.Genres, iss.Tags, iss.AgeRating, iss.Characters, iss.Teams, iss.Locations,
+				iss.StoryArc, iss.StoryArcNumber, iss.CommunityRating, iss.CommunityRating,
+				iss.CoverURL, iss.SortOrder, now,
+				id, matchClauseType, iss.Number,
+			}
+		}
+		const updateIssueSQL = `
 			UPDATE issues
-			SET title = COALESCE(NULLIF(?, ''), title),
+			SET issue_type = ?,
+			    title = COALESCE(NULLIF(?, ''), title),
 			    summary = COALESCE(NULLIF(?, ''), summary),
 			    release_date = COALESCE(NULLIF(?, ''), release_date),
 			    isbn = COALESCE(NULLIF(?, ''), isbn),
@@ -690,28 +733,51 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 			    community_rating = CASE WHEN ? > 0 THEN ? ELSE community_rating END,
 			    cover_url = COALESCE(NULLIF(?, ''), cover_url),
 			    sort_order = ?, updated_at = ?
-			WHERE series_id = ? AND issue_type = ? AND number = ?`,
-			iss.Title, iss.Summary, iss.ReleaseDate, iss.ISBN,
-			replaceCreators, iss.Writers,
-			replaceCreators, iss.Artists,
-			replaceCreators, iss.Inkers,
-			replaceCreators, iss.Colorists,
-			replaceCreators, iss.Letterers,
-			replaceCreators, iss.CoverArtists,
-			replaceCreators, iss.Editors,
-			replaceCreators, iss.Translators,
-			iss.Imprint,
-			iss.Genres, iss.Tags, iss.AgeRating, iss.Characters, iss.Teams, iss.Locations,
-			iss.StoryArc, iss.StoryArcNumber, iss.CommunityRating, iss.CommunityRating,
-			iss.CoverURL, iss.SortOrder, now,
-			id, issueType, iss.Number,
-		)
+			WHERE series_id = ? AND issue_type = ? AND number = ?`
+
+		res, err := s.db.ExecContext(ctx, updateIssueSQL, updateArgs(issueType, issueType)...)
 		if err != nil {
 			return nil, err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		rowsUpdated, _ := res.RowsAffected()
+
+		// Upgrade existing volume/issue rows in-place when the provider now identifies a One-Shot,
+		// so attached book_files and external IDs are preserved instead of duplicating the row.
+		if rowsUpdated == 0 && issueType == "oneshot" {
+			for _, legacyType := range []string{"volume", "issue"} {
+				res, err = s.db.ExecContext(ctx, updateIssueSQL, updateArgs("oneshot", legacyType)...)
+				if err != nil {
+					return nil, err
+				}
+				if n, _ := res.RowsAffected(); n > 0 {
+					rowsUpdated = n
+					effectiveIssueType = "oneshot"
+					break
+				}
+			}
+		}
+
+		// When a provider returns a regular volume/issue but the DB holds a oneshot row for that number:
+		// - if only 1 regular issue exists upstream, preserve a manual oneshot override in-place;
+		// - if >1 regular issues now exist (e.g. a sequel released), migrate the row to volume/issue.
+		if rowsUpdated == 0 && (issueType == "volume" || issueType == "issue") {
+			targetType := issueType
+			if regularUpstreamCount == 1 {
+				targetType = "oneshot"
+			}
+			res, err = s.db.ExecContext(ctx, updateIssueSQL, updateArgs(targetType, "oneshot")...)
+			if err != nil {
+				return nil, err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				rowsUpdated = n
+				effectiveIssueType = targetType
+			}
+		}
+
+		if rowsUpdated == 0 {
 			issueID := uuid.NewString()
-			monIssue := current.Monitored && shouldMonitorNewIssueOnRefresh(issueType, iss.ReleaseDate, effectiveRule, current.CreatedAt)
+			monIssue := current.Monitored && shouldMonitorNewIssueOnRefresh(effectiveIssueType, iss.ReleaseDate, effectiveRule, current.CreatedAt)
 			status := "unmonitored"
 			if monIssue {
 				status = "wanted"
@@ -723,7 +789,7 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 					imprint, genres, tags, age_rating, characters, teams, locations, story_arc, story_arc_number,
 					community_rating, cover_url, monitored, status, created_at, updated_at
 				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				issueID, id, iss.Number, iss.SortOrder, issueType, iss.Title, iss.Summary, iss.ReleaseDate,
+				issueID, id, iss.Number, iss.SortOrder, effectiveIssueType, iss.Title, iss.Summary, iss.ReleaseDate,
 				iss.ISBN, iss.Writers, iss.Artists, iss.Inkers, iss.Colorists, iss.Letterers, iss.CoverArtists, iss.Editors, iss.Translators,
 				iss.Imprint, iss.Genres, iss.Tags, iss.AgeRating, iss.Characters, iss.Teams, iss.Locations,
 				iss.StoryArc, iss.StoryArcNumber, iss.CommunityRating, iss.CoverURL,
@@ -741,7 +807,7 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 			var existingIssueID string
 			if err := s.db.QueryRowContext(ctx,
 				"SELECT id FROM issues WHERE series_id = ? AND issue_type = ? AND number = ?",
-				id, issueType, iss.Number,
+				id, effectiveIssueType, iss.Number,
 			).Scan(&existingIssueID); err == nil {
 				var prevExtID string
 				_ = s.db.QueryRowContext(ctx,
@@ -884,11 +950,19 @@ func nextStatusForMonitorToggle(currentStatus string, monitored bool) string {
 	return "wanted"
 }
 
-// SetIssueMonitored toggles monitoring on a single issue, updating status between wanted/unmonitored
-// (and clearing downloading -> unmonitored when unmonitoring), while preserving downloaded.
-func (s *Service) SetIssueMonitored(ctx context.Context, id string, monitored bool) (*Issue, error) {
-	var currentStatus string
-	err := s.db.QueryRowContext(ctx, "SELECT status FROM issues WHERE id = ?", id).Scan(&currentStatus)
+// UpdateIssueInput carries mutable fields for PATCH /api/v1/issues/{id}.
+type UpdateIssueInput struct {
+	Monitored *bool
+	IssueType *string
+}
+
+// UpdateIssue updates monitoring state and/or issue_type on a single issue.
+func (s *Service) UpdateIssue(ctx context.Context, id string, in UpdateIssueInput) (*Issue, error) {
+	var seriesID, number, currentType, currentStatus string
+	var currentMon int
+	err := s.db.QueryRowContext(ctx,
+		"SELECT series_id, number, issue_type, status, monitored FROM issues WHERE id = ?", id,
+	).Scan(&seriesID, &number, &currentType, &currentStatus, &currentMon)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -896,25 +970,53 @@ func (s *Service) SetIssueMonitored(ctx context.Context, id string, monitored bo
 		return nil, err
 	}
 
-	nextStatus := nextStatusForMonitorToggle(currentStatus, monitored)
-
-	monInt := 0
-	if monitored {
-		monInt = 1
+	nextMon := currentMon == 1
+	nextStatus := currentStatus
+	if in.Monitored != nil {
+		nextMon = *in.Monitored
+		nextStatus = nextStatusForMonitorToggle(currentStatus, nextMon)
 	}
-	_, err = s.db.ExecContext(ctx, "UPDATE issues SET monitored = ?, status = ?, updated_at = ? WHERE id = ?",
-		monInt, nextStatus, time.Now().UTC(), id)
+
+	nextType := currentType
+	if in.IssueType != nil {
+		raw := strings.ToLower(strings.TrimSpace(*in.IssueType))
+		switch raw {
+		case "volume", "issue", "special", "omnibus", "oneshot":
+			nextType = raw
+		default:
+			return nil, fmt.Errorf("%w: invalid issue_type %q", ErrValidation, *in.IssueType)
+		}
+		if nextType != currentType {
+			var conflict int
+			if err := s.db.QueryRowContext(ctx,
+				"SELECT COUNT(*) FROM issues WHERE series_id = ? AND issue_type = ? AND number = ? AND id != ?",
+				seriesID, nextType, number, id,
+			).Scan(&conflict); err != nil {
+				return nil, err
+			}
+			if conflict > 0 {
+				return nil, fmt.Errorf("%w: another %s issue with number %s already exists in this series", ErrConflict, nextType, number)
+			}
+		}
+	}
+
+	_, err = s.db.ExecContext(ctx,
+		"UPDATE issues SET monitored = ?, status = ?, issue_type = ?, updated_at = ? WHERE id = ?",
+		boolToInt(nextMon), nextStatus, nextType, time.Now().UTC(), id,
+	)
 	if err != nil {
 		return nil, err
 	}
 
 	var provider string
-	_ = s.db.QueryRowContext(ctx, `
-		SELECT s.primary_metadata_provider
-		FROM issues i JOIN series s ON s.id = i.series_id
-		WHERE i.id = ?`, id,
-	).Scan(&provider)
+	_ = s.db.QueryRowContext(ctx, "SELECT primary_metadata_provider FROM series WHERE id = ?", seriesID).Scan(&provider)
 	return s.getSingleIssue(ctx, id, provider)
+}
+
+// SetIssueMonitored toggles monitoring on a single issue, updating status between wanted/unmonitored
+// (and clearing downloading -> unmonitored when unmonitoring), while preserving downloaded.
+func (s *Service) SetIssueMonitored(ctx context.Context, id string, monitored bool) (*Issue, error) {
+	return s.UpdateIssue(ctx, id, UpdateIssueInput{Monitored: &monitored})
 }
 
 // BulkSetIssuesMonitored updates the monitored flag on multiple issues in a single transaction.

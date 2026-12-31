@@ -53,7 +53,8 @@ type PatchSeriesInput struct {
 type PatchMonitorInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Monitored bool `json:"monitored"`
+		Monitored *bool   `json:"monitored,omitempty"`
+		IssueType *string `json:"issue_type,omitempty"`
 	}
 }
 
@@ -309,15 +310,24 @@ func (s *Server) registerLibraryRoutes() {
 		OperationID: "patch-issue",
 		Method:      http.MethodPatch,
 		Path:        "/api/v1/issues/{id}",
-		Summary:     "Update issue monitoring state (admin)",
+		Summary:     "Update issue monitoring state or type (admin)",
 		Tags:        []string{"Library"},
 	}, func(ctx context.Context, in *PatchMonitorInput) (*IssueOutput, error) {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
-		iss, err := s.library.SetIssueMonitored(ctx, in.ID, in.Body.Monitored)
+		iss, err := s.library.UpdateIssue(ctx, in.ID, library.UpdateIssueInput{
+			Monitored: in.Body.Monitored,
+			IssueType: in.Body.IssueType,
+		})
 		if errors.Is(err, library.ErrNotFound) {
 			return nil, huma.Error404NotFound("issue not found")
+		}
+		if errors.Is(err, library.ErrValidation) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if errors.Is(err, library.ErrConflict) {
+			return nil, huma.Error409Conflict(err.Error())
 		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to update issue", err)

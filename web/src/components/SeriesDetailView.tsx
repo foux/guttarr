@@ -405,6 +405,25 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     await saveSearchAliases(next, `Removed search alias "${aliasToRemove}".`);
   }
 
+  async function handleChangeIssueType(issueId: string, issueType: Issue['issue_type']) {
+    if (!detail) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await api.updateIssue(issueId, { issue_type: issueType });
+      await loadSeries(true);
+      if (bulkMode) {
+        await loadBulkFileIndicators();
+      }
+      setMessage(`Issue type updated to ${issueType}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update issue type');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleRefresh() {
     if (!detail) return;
     setBusy(true);
@@ -692,7 +711,15 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                         {iss.monitored ? '★' : '☆'}
                       </button>
                     </td>
-                    <td className="px-3 py-2.5 font-mono font-semibold text-white">{iss.number}</td>
+                    <td className="px-3 py-2.5 font-mono font-semibold text-white">
+                      {iss.issue_type === 'oneshot' ? (
+                        <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] uppercase text-violet-300">
+                          One-Shot
+                        </span>
+                      ) : (
+                        iss.number
+                      )}
+                    </td>
                     <td className="px-3 py-2.5 text-zinc-200">
                       <div>{iss.title || '—'}</div>
                       <div className="mt-0.5 text-[10px]">
@@ -703,8 +730,32 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                         )}
                       </div>
                     </td>
-                    <td className="px-3 py-2.5 font-mono uppercase text-zinc-400">
-                      {iss.issue_type}
+                    <td
+                      className="px-3 py-2.5 font-mono uppercase text-zinc-400"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {isAdmin ? (
+                        <select
+                          aria-label={`Issue type for ${iss.title || iss.number}`}
+                          disabled={busy}
+                          value={iss.issue_type}
+                          onChange={(e) =>
+                            void handleChangeIssueType(
+                              iss.id,
+                              e.target.value as Issue['issue_type'],
+                            )
+                          }
+                          className="cursor-pointer rounded-md border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono text-[11px] uppercase text-zinc-200 hover:border-zinc-500 disabled:opacity-50"
+                        >
+                          <option value="volume">volume</option>
+                          <option value="issue">issue</option>
+                          <option value="oneshot">oneshot</option>
+                          <option value="special">special</option>
+                          <option value="omnibus">omnibus</option>
+                        </select>
+                      ) : (
+                        iss.issue_type
+                      )}
                     </td>
                     <td className="px-3 py-2.5 font-mono text-zinc-400">
                       {iss.release_date || '—'}
@@ -776,9 +827,12 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                             onClick={(e) => {
                               e.stopPropagation();
                               setSearchTarget({
-                                query: `${detail.title} ${iss.number}`,
+                                query:
+                                  iss.issue_type === 'oneshot'
+                                    ? detail.title
+                                    : `${detail.title} ${iss.number}`,
                                 issueId: iss.id,
-                                issueNumber: iss.number,
+                                issueNumber: iss.issue_type === 'oneshot' ? '' : iss.number,
                               });
                             }}
                             className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
@@ -862,6 +916,11 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                 <span className="rounded-full bg-zinc-800 px-2.5 py-0.5 text-xs capitalize text-zinc-300">
                   {detail.status}
                 </span>
+                {detail.is_one_shot && (
+                  <span className="rounded-full border border-violet-500/40 bg-violet-500/15 px-2.5 py-0.5 text-xs font-medium text-violet-300">
+                    One-Shot
+                  </span>
+                )}
                 <span className="rounded-full border border-zinc-700 px-2.5 py-0.5 font-mono text-xs text-amber-400">
                   {detail.primary_metadata_provider}
                 </span>

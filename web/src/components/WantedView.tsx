@@ -59,6 +59,13 @@ function renderIssueTypeBadge(issueType: string) {
       </span>
     );
   }
+  if (issueType === 'oneshot') {
+    return (
+      <span className="rounded bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-violet-300">
+        One-Shot
+      </span>
+    );
+  }
   return null;
 }
 
@@ -566,10 +573,14 @@ export function WantedView({ isAdmin, onOpenSeries, onCountChange }: WantedViewP
                       </td>
                       <td className="px-3 py-2.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono font-semibold text-amber-300">
-                            #{it.issue_number}
+                          {it.issue_type !== 'oneshot' && (
+                            <span className="font-mono font-semibold text-amber-300">
+                              #{it.issue_number}
+                            </span>
+                          )}
+                          <span className="text-zinc-200">
+                            {it.issue_type === 'oneshot' ? it.issue_title : `— ${it.issue_title}`}
                           </span>
-                          <span className="text-zinc-200">— {it.issue_title}</span>
                           {renderIssueTypeBadge(it.issue_type)}
                         </div>
                       </td>
@@ -747,10 +758,14 @@ export function WantedView({ isAdmin, onOpenSeries, onCountChange }: WantedViewP
 
       {searchTarget && (
         <ReleaseSearchModal
-          initialQuery={`${searchTarget.series_title} ${searchTarget.issue_number}`}
+          initialQuery={
+            searchTarget.issue_type === 'oneshot'
+              ? searchTarget.series_title
+              : `${searchTarget.series_title} ${searchTarget.issue_number}`
+          }
           seriesId={searchTarget.series_id}
           issueId={searchTarget.issue_id}
-          issueNumber={searchTarget.issue_number}
+          issueNumber={searchTarget.issue_type === 'oneshot' ? '' : searchTarget.issue_number}
           onClose={() => setSearchTarget(null)}
           onGrabbed={() => {
             const grabbedId = searchTarget.issue_id;
@@ -758,7 +773,10 @@ export function WantedView({ isAdmin, onOpenSeries, onCountChange }: WantedViewP
               prev.map((x) => (x.issue_id === grabbedId ? { ...x, status: 'downloading' } : x)),
             );
             setToast({
-              message: `Sent ${searchTarget.series_title} #${searchTarget.issue_number} to download client.`,
+              message:
+                searchTarget.issue_type === 'oneshot'
+                  ? `Sent ${searchTarget.series_title} (One-Shot) to download client.`
+                  : `Sent ${searchTarget.series_title} #${searchTarget.issue_number} to download client.`,
             });
             void loadData(true);
           }}

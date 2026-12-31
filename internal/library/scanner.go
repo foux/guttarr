@@ -84,13 +84,24 @@ func (s *Service) ScanSeries(ctx context.Context, seriesID string) (*ScanResult,
 	validIssueIDs := make(map[string]bool, len(detail.Issues))
 	issueByTypeAndNum := make(map[string]string, len(detail.Issues))
 	issueByNum := make(map[string]string, len(detail.Issues))
+	var oneShotIDs []string
+	hasRegularSeriesIssue := false
 	for _, iss := range detail.Issues {
 		validIssueIDs[iss.ID] = true
 		normNum := normalizeIssueNumber(iss.Number)
 		issueByTypeAndNum[iss.IssueType+"|"+normNum] = iss.ID
-		if iss.IssueType == "volume" || iss.IssueType == "issue" {
+		switch iss.IssueType {
+		case "volume", "issue":
 			issueByNum[normNum] = iss.ID
+			hasRegularSeriesIssue = true
+		case "oneshot":
+			issueByNum[normNum] = iss.ID
+			oneShotIDs = append(oneShotIDs, iss.ID)
 		}
+	}
+	singleOneShotID := ""
+	if len(oneShotIDs) == 1 && !hasRegularSeriesIssue {
+		singleOneShotID = oneShotIDs[0]
 	}
 
 	now := time.Now().UTC()
@@ -150,7 +161,7 @@ func (s *Service) ScanSeries(ctx context.Context, seriesID string) (*ScanResult,
 		}
 
 		base := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))
-		matchedIssueID := matchFilenameToIssue(base, issueByTypeAndNum, issueByNum)
+		matchedIssueID := matchFilenameToIssue(base, issueByTypeAndNum, issueByNum, singleOneShotID)
 
 		var issueIDArg any
 		if matchedIssueID != "" {
@@ -267,7 +278,7 @@ func hasUnicodeWordBoundaries(s string, start, end int) bool {
 	return true
 }
 
-func matchFilenameToIssue(filename string, byTypeAndNum, byNum map[string]string) string {
+func matchFilenameToIssue(filename string, byTypeAndNum, byNum map[string]string, singleOneShotID ...string) string {
 	candidates := make([]tokenCandidate, 0, 4)
 	if c, ok := findTokenCandidate(reSpecial, filename, "special", 0); ok {
 		candidates = append(candidates, c)
@@ -357,6 +368,13 @@ func matchFilenameToIssue(filename string, byTypeAndNum, byNum map[string]string
 				return id
 			}
 		}
+	}
+
+	// Standalone one-shot fallback: when a series has a single oneshot issue (no regular
+	// multi-volume issues) and the filename carries no explicit special/omnibus/volume marker
+	// (e.g. "Carbone & Silicium (2020).cbz"), match it directly to the one-shot slot.
+	if len(singleOneShotID) > 0 && singleOneShotID[0] != "" && len(candidates) == 0 {
+		return singleOneShotID[0]
 	}
 
 	return ""

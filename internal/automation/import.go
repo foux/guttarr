@@ -434,6 +434,7 @@ type issueCandidateRow struct {
 	id         string
 	number     string
 	normNum    string
+	issueType  string
 	title      string
 	foldedName string
 	hasFile    bool
@@ -441,7 +442,7 @@ type issueCandidateRow struct {
 
 func (s *Service) loadSeriesIssuesForMatch(ctx context.Context, seriesID string) []issueCandidateRow {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT i.id, i.number, i.title,
+		SELECT i.id, i.number, i.issue_type, i.title,
 		       EXISTS(SELECT 1 FROM book_files bf WHERE bf.issue_id = i.id) AS has_file
 		FROM issues i
 		WHERE i.series_id = ?
@@ -453,7 +454,7 @@ func (s *Service) loadSeriesIssuesForMatch(ctx context.Context, seriesID string)
 	for rows.Next() {
 		var r issueCandidateRow
 		var hf int
-		if err := rows.Scan(&r.id, &r.number, &r.title, &hf); err == nil {
+		if err := rows.Scan(&r.id, &r.number, &r.issueType, &r.title, &hf); err == nil {
 			r.normNum = normalizeIssueKey(r.number)
 			r.hasFile = hf == 1
 			if !indexer.IsGenericIssueTitle(r.title, r.number) {
@@ -519,6 +520,26 @@ func matchFileAgainstIssues(fileName string, issues []issueCandidateRow) (issueI
 		}
 		if bestLen > 0 {
 			return best.id, best.hasFile
+		}
+	}
+
+	// 4. Standalone one-shot fallback: when the file carries no explicit number, pack, special, or
+	//    omnibus marker and the series has a single regular issue typed as "oneshot", match it.
+	if !parsed.IsPack && parsed.IssueNumber == "" && parsed.IssueType == "volume" {
+		var oneShot *issueCandidateRow
+		oneShotCount := 0
+		hasOtherRegular := false
+		for i := range issues {
+			switch issues[i].issueType {
+			case "oneshot":
+				oneShot = &issues[i]
+				oneShotCount++
+			case "", "volume", "issue":
+				hasOtherRegular = true
+			}
+		}
+		if oneShotCount == 1 && !hasOtherRegular {
+			return oneShot.id, oneShot.hasFile
 		}
 	}
 

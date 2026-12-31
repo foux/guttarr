@@ -199,6 +199,7 @@ export interface Series {
   monitor_policy_inherited: boolean;
   have_count: number;
   total_count: number;
+  is_one_shot?: boolean;
   search_aliases?: string[];
   external_ids: ExternalID[];
   created_at: string;
@@ -231,6 +232,7 @@ export interface DiscoveredFolder {
 export interface FileManagementSettings {
   series_folder_template: string;
   file_naming_template: string;
+  oneshot_naming_template?: string;
   use_hardlinks: boolean;
   auto_convert_mode: 'none' | 'cbr_to_cbz' | 'cbr_pdf_to_cbz';
   embed_comicinfo: boolean;
@@ -703,6 +705,14 @@ export const api = {
     request<Issue>(`/api/v1/issues/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify({ monitored }),
+    }),
+  updateIssue: (
+    id: string,
+    patch: { monitored?: boolean; issue_type?: Issue['issue_type'] },
+  ) =>
+    request<Issue>(`/api/v1/issues/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
     }),
   refreshIssue: (id: string) =>
     request<Issue>(`/api/v1/issues/${encodeURIComponent(id)}/refresh`, {

@@ -205,10 +205,15 @@ func (p *MangaDexProvider) GetSeries(ctx context.Context, cfg ProviderConfig, ex
 	}
 
 	var genres, tags string
+	isOneShotTag := false
 	for _, t := range m.Attributes.Tags {
 		name := pickMangaDexText(t.Attributes.Name, "en")
 		if name == "" {
 			continue
+		}
+		lowerName := strings.ToLower(strings.TrimSpace(name))
+		if lowerName == "oneshot" || lowerName == "one-shot" || lowerName == "one shot" {
+			isOneShotTag = true
 		}
 		if strings.EqualFold(t.Attributes.Group, "genre") {
 			genres = AppendUniqueCSV(genres, name)
@@ -226,6 +231,23 @@ func (p *MangaDexProvider) GetSeries(ctx context.Context, cfg ProviderConfig, ex
 		return nil, err
 	}
 	issues := mergeMangaDexVolumes(coverIssues, aggIssues)
+	status := mapMangaDexStatus(m.Attributes.Status)
+	if isOneShotTag {
+		regularIdx := -1
+		regularCount := 0
+		for i := range issues {
+			if issues[i].IssueType == "volume" || issues[i].IssueType == "issue" || issues[i].IssueType == "oneshot" {
+				regularIdx = i
+				regularCount++
+			}
+		}
+		if regularCount == 1 && regularIdx >= 0 {
+			issues[regularIdx].IssueType = "oneshot"
+			if status == "continuing" {
+				status = "ended"
+			}
+		}
+	}
 	sortIssues(issues)
 
 	if coverURL == "" && len(issues) > 0 {
@@ -242,7 +264,7 @@ func (p *MangaDexProvider) GetSeries(ctx context.Context, cfg ProviderConfig, ex
 		ExternalID:  m.ID,
 		ExternalURL: fmt.Sprintf("https://mangadex.org/title/%s", m.ID),
 		Title:       title,
-		Status:      mapMangaDexStatus(m.Attributes.Status),
+		Status:      status,
 		StartYear:   year,
 		Synopsis:    synopsis,
 		CoverURL:    coverURL,
