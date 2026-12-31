@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -240,6 +241,7 @@ func (s *Server) registerDownloaderRoutes() {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if err != nil {
+			slog.Warn("grab release failed", "protocol", in.Body.Protocol, "indexer", in.Body.Indexer, "title", in.Body.Title, "error", err)
 			return nil, huma.Error502BadGateway(err.Error())
 		}
 		s.automation.NotifyGrab()

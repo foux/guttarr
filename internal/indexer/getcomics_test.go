@@ -25,7 +25,7 @@ const sampleGetComicsSearchHTML = `<!DOCTYPE html>
       <h1 class="post-title"><a href="BASE_URL/dc/absolute-batman-1-2024/">Absolute Batman #1 (2024)</a></h1>
       <time datetime="2026-12-29">2 days ago</time>
     </header>
-    <p class="post-excerpt">Year : 2024 | Size : 54 MB</p>
+    <p class="post-excerpt"><p style="text-align: center;"><strong>Year : </strong>2024 | <strong>Size :</strong> 54 MB</p>Synopsis text...</p>
   </article>
   <article id="post-414652" class="post type-post">
     <header class="post-header">

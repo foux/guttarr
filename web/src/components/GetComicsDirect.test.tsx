@@ -75,7 +75,7 @@ describe('GetComics Direct Download UI', () => {
         protocol: 'ddl',
         download_url: 'https://getcomics.org/dc/absolute-batman-1-2024/',
         info_url: 'https://getcomics.org/dc/absolute-batman-1-2024/',
-        size_bytes: 54 * 1024 * 1024,
+        size_bytes: 0,
         seeders: 0,
         peers: 0,
         publish_date: '2026-12-29T00:00:00Z',
@@ -128,6 +128,7 @@ describe('GetComics Direct Download UI', () => {
     );
 
     expect(await screen.findByTestId('peers-badge-getcomics:414655')).toHaveTextContent('DIRECT');
+    expect(screen.queryByText('0 B')).not.toBeInTheDocument();
     expect(screen.getByText('Absolute Batman #1 (2024) Dead.cbz')).toBeInTheDocument();
 
     // Hiding dead torrents must hide the 0-seeder torrent while keeping the Direct Download release.

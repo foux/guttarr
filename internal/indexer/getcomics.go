@@ -435,6 +435,13 @@ func extractGetComicsArticle(article *html.Node, baseURL string, baseParsed *url
 		parsed.Language = "EN"
 	}
 
+	sizeBytes := parseGetComicsSizeBytes(excerpt)
+	if sizeBytes == 0 {
+		// GetComics nests <p style="..."> inside <p class="post-excerpt">, which HTML5 auto-closes
+		// into sibling <p> nodes; fall back to the full <article> text to reliably extract Size.
+		sizeBytes = parseGetComicsSizeBytes(nodeText(article))
+	}
+
 	return Release{
 		GUID:        guid,
 		Title:       title,
@@ -442,7 +449,7 @@ func extractGetComicsArticle(article *html.Node, baseURL string, baseParsed *url
 		Protocol:    "ddl",
 		DownloadURL: postURL,
 		InfoURL:     postURL,
-		SizeBytes:   parseGetComicsSizeBytes(excerpt),
+		SizeBytes:   sizeBytes,
 		PublishDate: normalizeGetComicsDate(pubDate),
 		Parsed:      parsed,
 	}, true
@@ -654,6 +661,12 @@ func nodeText(n *html.Node) string {
 		}
 		for c := cur.FirstChild; c != nil; c = c.NextSibling {
 			walk(c)
+		}
+		if cur.Type == html.ElementNode {
+			switch cur.Data {
+			case "p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "header", "footer", "section", "tr", "td":
+				b.WriteByte(' ')
+			}
 		}
 	}
 	walk(n)

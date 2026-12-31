@@ -984,9 +984,11 @@ export function ReleaseSearchModal({
                       >
                         {age.text}
                       </span>
-                      <span className="font-mono text-[11px] text-zinc-300">
-                        {formatBytes(r.size_bytes)}
-                      </span>
+                      {r.size_bytes > 0 && (
+                        <span className="font-mono text-[11px] text-zinc-300">
+                          {formatBytes(r.size_bytes)}
+                        </span>
+                      )}
                       {r.grabs ? (
                         <span className="text-[10.5px] text-zinc-500">· {r.grabs} grabs</span>
                       ) : null}
@@ -1102,7 +1104,11 @@ export function ReleaseSearchModal({
                         {age.text}
                       </td>
                       <td className="px-3 py-2.5 font-mono whitespace-nowrap text-zinc-300">
-                        {formatBytes(r.size_bytes)}
+                        {r.size_bytes > 0 ? (
+                          formatBytes(r.size_bytes)
+                        ) : (
+                          <span className="text-zinc-500">—</span>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">{renderPeersBadge(r)}</td>
                       <td className="px-3 py-2.5 text-right whitespace-nowrap">
@@ -1153,6 +1159,10 @@ export function ReleaseSearchModal({
               <span className="inline-flex items-center gap-1">
                 <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
                 Usenet (NZB)
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
+                Direct (DDL)
               </span>
             </div>
           </div>

@@ -20,7 +20,6 @@ CREATE TABLE direct_downloads (
     source_name TEXT NOT NULL DEFAULT 'GetComics',
     page_url TEXT NOT NULL,
     resolved_url TEXT NOT NULL DEFAULT '',
-    root_dir TEXT NOT NULL DEFAULT '',
     dest_dir TEXT NOT NULL DEFAULT '',
     save_path TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'downloading', 'completed', 'error', 'cancelled')),
