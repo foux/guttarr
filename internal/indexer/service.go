@@ -392,41 +392,81 @@ type manualIndexerRow struct {
 // SearchSmart executes either an explicit manual query or up to 3 parallel normalized queries
 // (by issue number, by album title, and series-wide for packs), deduplicates results, and ranks matches.
 func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchResult, error) {
-	var seriesTitle, providerTitle, aliasesRaw, issueTitle, issueType string
+	var seriesTitle, providerTitle, aliasesRaw, publisher, issueTitle, issueType, issueReleaseDate string
+	var seriesStartYear int
 	targetNum := strings.TrimSpace(opts.IssueNumber)
 	effectiveSeriesID := strings.TrimSpace(opts.SeriesID)
 
 	if effectiveSeriesID != "" {
-		_ = s.db.QueryRowContext(ctx, "SELECT COALESCE(NULLIF(custom_title, ''), title), title, COALESCE(search_aliases, '[]') FROM series WHERE id = ?", effectiveSeriesID).Scan(&seriesTitle, &providerTitle, &aliasesRaw)
+		_ = s.db.QueryRowContext(ctx, `
+			SELECT COALESCE(NULLIF(custom_title, ''), title), title, COALESCE(search_aliases, '[]'), COALESCE(publisher, ''), start_year
+			FROM series WHERE id = ?`, effectiveSeriesID).
+			Scan(&seriesTitle, &providerTitle, &aliasesRaw, &publisher, &seriesStartYear)
 	}
+	hasTargetType := false
 	if strings.TrimSpace(opts.IssueID) != "" {
-		var dbNum, dbTitle, dbSeriesID, dbIssueType string
+		var dbNum, dbTitle, dbSeriesID, dbIssueType, dbReleaseDate string
 		if err := s.db.QueryRowContext(ctx,
-			"SELECT series_id, number, title, issue_type FROM issues WHERE id = ?", opts.IssueID,
-		).Scan(&dbSeriesID, &dbNum, &dbTitle, &dbIssueType); err == nil {
+			"SELECT series_id, number, title, issue_type, COALESCE(release_date, '') FROM issues WHERE id = ?", opts.IssueID,
+		).Scan(&dbSeriesID, &dbNum, &dbTitle, &dbIssueType, &dbReleaseDate); err == nil {
 			if targetNum == "" {
 				targetNum = dbNum
 			}
 			issueTitle = dbTitle
 			issueType = dbIssueType
+			hasTargetType = true
+			issueReleaseDate = dbReleaseDate
 			if effectiveSeriesID == "" && dbSeriesID != "" {
 				effectiveSeriesID = dbSeriesID
 			}
 			if seriesTitle == "" && dbSeriesID != "" {
-				_ = s.db.QueryRowContext(ctx, "SELECT COALESCE(NULLIF(custom_title, ''), title), title, COALESCE(search_aliases, '[]') FROM series WHERE id = ?", dbSeriesID).Scan(&seriesTitle, &providerTitle, &aliasesRaw)
+				_ = s.db.QueryRowContext(ctx, `
+					SELECT COALESCE(NULLIF(custom_title, ''), title), title, COALESCE(search_aliases, '[]'), COALESCE(publisher, ''), start_year
+					FROM series WHERE id = ?`, dbSeriesID).
+					Scan(&seriesTitle, &providerTitle, &aliasesRaw, &publisher, &seriesStartYear)
 			}
 		}
 	}
 
 	isOneShot := strings.EqualFold(strings.TrimSpace(issueType), "oneshot")
-	isSoleOneShot := false
-	if isOneShot && effectiveSeriesID != "" {
-		var regularCount int
-		if err := s.db.QueryRowContext(ctx,
-			"SELECT COUNT(*) FROM issues WHERE series_id = ? AND issue_type IN ('volume', 'issue', 'oneshot')",
-			effectiveSeriesID,
-		).Scan(&regularCount); err == nil && regularCount == 1 {
-			isSoleOneShot = true
+	isSoleIssue := false
+	var knownIssueTitles []string
+	authorTokens := make(map[string]bool)
+	type regularIssueYear struct {
+		number      string
+		releaseYear int
+	}
+	var regularIssues []regularIssueYear
+	if effectiveSeriesID != "" {
+		if iRows, qErr := s.db.QueryContext(ctx, `
+			SELECT number, issue_type, title, COALESCE(release_date, ''), COALESCE(writers, ''), COALESCE(artists, '')
+			FROM issues WHERE series_id = ?`, effectiveSeriesID); qErr == nil {
+			for iRows.Next() {
+				var num, iType, iTitle, relDate, writers, artists string
+				if scanErr := iRows.Scan(&num, &iType, &iTitle, &relDate, &writers, &artists); scanErr == nil {
+					if IsRegularIssueType(iType) {
+						regularIssues = append(regularIssues, regularIssueYear{
+							number:      num,
+							releaseYear: ExtractYearFromDate(relDate),
+						})
+					}
+					if !IsGenericIssueTitle(iTitle, num) {
+						if folded := FoldForTitleMatch(iTitle); folded != "" {
+							knownIssueTitles = append(knownIssueTitles, folded)
+						}
+					}
+					for _, tok := range strings.Fields(FoldForTitleMatch(writers + " " + artists)) {
+						if len([]rune(tok)) >= 3 {
+							authorTokens[tok] = true
+						}
+					}
+				}
+			}
+			_ = iRows.Close()
+		}
+		if len(regularIssues) == 1 && IssueTypeMatchesRelease(issueType, "volume") &&
+			(isOneShot || normalizeIssueNumKey(targetNum) == "1") {
+			isSoleIssue = true
 		}
 	}
 
@@ -552,43 +592,75 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 	}
 
 	// Rank matches (exact number > album title match > covering pack > others).
-	// When searching in the context of a known series, require the release title to contain
-	// the series title or one of its configured aliases as a whole phrase so stemmed false
-	// positives from indexers (e.g. "Marque.Pages.Disney...T2" for "Marqués") are never
-	// boosted or badged as target matches.
-	seriesCandidates := buildFoldedSeriesCandidates(seriesTitle, providerTitle, seriesAliases)
+	// When searching in the context of a known series, require strict series prefix matching
+	// plus issue type & publication year compatibility so spin-offs, crossovers, TPBs, and
+	// different-year reboots are never boosted or badged as exact target matches.
 	wantNum := normalizeIssueNumKey(targetNum)
 	wantTitleFold := ""
 	if !IsGenericIssueTitle(issueTitle, targetNum) {
 		wantTitleFold = FoldForTitleMatch(issueTitle)
 	}
+	targetIssueYear := ExtractYearFromDate(issueReleaseDate)
 
-	knownTitles := append([]string{seriesTitle, providerTitle}, seriesAliases...)
+	knownTitles := make([]string, 0, 2+len(seriesAliases))
+	if strings.TrimSpace(seriesTitle) != "" {
+		knownTitles = append(knownTitles, seriesTitle)
+	}
+	if strings.TrimSpace(providerTitle) != "" && providerTitle != seriesTitle {
+		knownTitles = append(knownTitles, providerTitle)
+	}
+	knownTitles = append(knownTitles, seriesAliases...)
 
 	for i := range releases {
 		r := &releases[i]
-		if len(seriesCandidates) > 0 && !releaseMatchesFoldedSeries(r.Title, seriesCandidates) {
+		if len(knownTitles) > 0 && !MatchesSeriesPrefixStrict(r.Title, knownTitles, publisher, knownIssueTitles, authorTokens) {
 			continue
 		}
 		parsedNum := normalizeIssueNumKey(r.Parsed.IssueNumber)
+		relYears := ExtractReleaseYears(r.Title, knownTitles...)
+		issueYearOK, _ := ReleaseYearsMatchIssue(relYears, targetIssueYear, seriesStartYear)
+		typeCompatible := !hasTargetType || IssueTypeMatchesRelease(issueType, r.Parsed.IssueType)
+		numMatches := IssueNumbersMatch(issueType, wantNum, parsedNum)
+
+		var packMinYear, packMaxYear int
+		if r.Parsed.IsPack && len(regularIssues) > 0 {
+			for _, iss := range regularIssues {
+				if iss.releaseYear > 0 && r.Parsed.CoversIssue(iss.number) {
+					if packMinYear == 0 || iss.releaseYear < packMinYear {
+						packMinYear = iss.releaseYear
+					}
+					if iss.releaseYear > packMaxYear {
+						packMaxYear = iss.releaseYear
+					}
+				}
+			}
+		}
+		packYearOK, _ := ReleaseYearsMatchPack(relYears, packMinYear, packMaxYear, seriesStartYear)
 
 		switch {
-		case isSoleOneShot && !r.Parsed.IsPack && r.Parsed.IssueType == "volume" &&
-			((parsedNum == "" && !HasStandaloneIssueNumber(r.Title, knownTitles...)) || (wantNum != "" && parsedNum == wantNum)):
+		case isSoleIssue && !r.Parsed.IsPack && r.Parsed.IssueType == "volume" &&
+			issueYearOK &&
+			((parsedNum == "" && !HasStandaloneIssueNumber(r.Title, knownTitles...)) || (wantNum != "" && numMatches)):
 			r.MatchesTarget = true
 			r.MatchKind = "exact"
 			r.Parsed.Score += 120
-		case wantNum != "" && !r.Parsed.IsPack && parsedNum == wantNum:
+		case wantNum != "" && !r.Parsed.IsPack && numMatches &&
+			typeCompatible &&
+			issueYearOK:
 			r.MatchesTarget = true
 			r.MatchKind = "exact"
 			r.Parsed.Score += 120
 		case wantTitleFold != "" && !r.Parsed.IsPack &&
-			(parsedNum == "" || wantNum == "" || parsedNum == wantNum) &&
+			typeCompatible &&
+			issueYearOK &&
+			(parsedNum == "" || wantNum == "" || numMatches) &&
 			strings.Contains(FoldForTitleMatch(r.Title), wantTitleFold):
 			r.MatchesTarget = true
 			r.MatchKind = "title"
 			r.Parsed.Score += 105
-		case wantNum != "" && r.Parsed.CoversIssue(targetNum):
+		case wantNum != "" && r.Parsed.CoversIssue(targetNum) &&
+			(!hasTargetType || IsRegularIssueType(issueType)) &&
+			packYearOK:
 			r.MatchesTarget = true
 			r.MatchKind = "pack"
 			r.Parsed.Score += 80
@@ -606,41 +678,6 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 		Releases: releases,
 		Queries:  queries,
 	}, nil
-}
-
-func buildFoldedSeriesCandidates(seriesTitle, providerTitle string, aliases []string) []string {
-	seen := make(map[string]bool)
-	var out []string
-	add := func(label string) {
-		for _, v := range []string{FoldForTitleMatch(label), FoldForTitleMatch(NormalizeSearchTitle(label))} {
-			if v != "" && !seen[v] {
-				seen[v] = true
-				out = append(out, v)
-			}
-		}
-	}
-	add(seriesTitle)
-	if providerTitle != "" && providerTitle != seriesTitle {
-		add(providerTitle)
-	}
-	for _, a := range aliases {
-		add(a)
-	}
-	return out
-}
-
-func releaseMatchesFoldedSeries(releaseTitle string, candidates []string) bool {
-	folded := FoldForTitleMatch(releaseTitle)
-	if folded == "" {
-		return false
-	}
-	padded := " " + folded + " "
-	for _, c := range candidates {
-		if strings.Contains(padded, " "+c+" ") {
-			return true
-		}
-	}
-	return false
 }
 
 func normalizeIssueNumKey(raw string) string {

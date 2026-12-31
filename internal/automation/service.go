@@ -746,7 +746,7 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 
 	today := time.Now().UTC().Format("2006-01-02")
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT i.id, i.series_id, COALESCE(NULLIF(s.custom_title, ''), s.title), i.number, i.issue_type
+		SELECT i.id, i.series_id, COALESCE(NULLIF(s.custom_title, ''), s.title), i.number, i.issue_type, COALESCE(i.release_date, '')
 		FROM issues i
 		JOIN series s ON s.id = i.series_id
 		WHERE s.monitored = 1
@@ -758,11 +758,11 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	type wanted struct{ issueID, seriesID, seriesTitle, number, issueType string }
+	type wanted struct{ issueID, seriesID, seriesTitle, number, issueType, releaseDate string }
 	var items []wanted
 	for rows.Next() {
 		var w wanted
-		if err := rows.Scan(&w.issueID, &w.seriesID, &w.seriesTitle, &w.number, &w.issueType); err == nil {
+		if err := rows.Scan(&w.issueID, &w.seriesID, &w.seriesTitle, &w.number, &w.issueType, &w.releaseDate); err == nil {
 			items = append(items, w)
 		}
 	}
@@ -781,6 +781,7 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 		}
 		sm := seriesByID[w.seriesID]
 		wantNum := normalizeIssueKey(w.number)
+		wantIssueYear := indexer.ExtractYearFromDate(w.releaseDate)
 
 		var best *indexer.Release
 		bestScore := -1
@@ -793,12 +794,18 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 			if !matchesSeriesStrictForID(seriesCandidates, w.seriesID, rel.Title) {
 				continue
 			}
+			// Reject releases from a different publication run (e.g. 2026 reboot vs 1993 issue),
+			// validating pre-marker series years and post-marker issue years independently.
+			relYears := indexer.ExtractReleaseYears(rel.Title, sm.allTitles()...)
+			if ok, _ := indexer.ReleaseYearsMatchIssue(relYears, wantIssueYear, sm.startYear); !ok {
+				continue
+			}
 			// Exact issue number and issue type match (volume vs special vs omnibus).
 			// For numberless releases, reuse RSS single-issue matching (album title match or
 			// unambiguous sole-one-shot fallback guarded against conflicting standalone numbers).
 			parsedNum := normalizeIssueKey(rel.Parsed.IssueNumber)
 			if parsedNum != "" {
-				if parsedNum != wantNum || !issueTypeMatchesRelease(w.issueType, rel.Parsed.IssueType) {
+				if !indexer.IssueNumbersMatch(w.issueType, wantNum, parsedNum) || !issueTypeMatchesRelease(w.issueType, rel.Parsed.IssueType) {
 					continue
 				}
 			} else {

@@ -118,6 +118,79 @@ func TestParseReleaseTitleUnicodeAndPrecedence(t *testing.T) {
 	compactHash := indexer.ParseReleaseTitle("Saga#067 Vol.2 (2026) (CBZ)")
 	assert.Equal(t, "volume", compactHash.IssueType)
 	assert.Equal(t, "67", compactHash.IssueNumber)
+
+	// Collected editions (TPB / HC / Trade Paperback / Compendium) must parse as omnibus,
+	// even when "Vol. 1" appears earlier in the title, so they never match single issue #1.
+	tpb1 := indexer.ParseReleaseTitle("Hellboy in Hell Vol. 1 – The Descent (TPB)")
+	assert.Equal(t, "omnibus", tpb1.IssueType)
+	assert.Equal(t, "INT1", tpb1.IssueNumber)
+	assert.False(t, tpb1.IsPack)
+
+	tpb2 := indexer.ParseReleaseTitle("Absolute Batman Vol. 1 – The Zoo (TPB) (2025)")
+	assert.Equal(t, "omnibus", tpb2.IssueType)
+	assert.Equal(t, "INT1", tpb2.IssueNumber)
+	assert.Equal(t, 2025, tpb2.Year)
+
+	hc1 := indexer.ParseReleaseTitle("Batman Vol. 2 (HC) (2024)")
+	assert.Equal(t, "omnibus", hc1.IssueType)
+	assert.Equal(t, "INT2", hc1.IssueNumber)
+
+	comp1 := indexer.ParseReleaseTitle("Invincible Compendium Vol. 1 (2011)")
+	assert.Equal(t, "omnibus", comp1.IssueType)
+	assert.Equal(t, "INT1", comp1.IssueNumber)
+
+	// Years embedded inside series titles must not shadow the actual publication year.
+	sm2099 := indexer.ParseReleaseTitle("Spider-Man 2099 #1 (2015)")
+	assert.Equal(t, 2015, sm2099.Year)
+	assert.Equal(t, 2015, indexer.ExtractPublicationYear("Spider-Man 2099 #1 (2015)", "Spider-Man 2099"))
+	assert.Equal(t, 0, indexer.ExtractPublicationYear("Spider-Man 2099 #1", "Spider-Man 2099"))
+
+	gaston2018 := indexer.ParseReleaseTitle("Gaston (2018) - T23 (2023)")
+	assert.Equal(t, 2023, gaston2018.Year)
+	assert.Equal(t, 0, indexer.ExtractPublicationYear("Gaston (2018) - T23", "Gaston (2018)"))
+
+	assert.Equal(t, 2020, indexer.ExtractPublicationYear("1984 (2020) FR CBZ", "1984"))
+	assert.Equal(t, 0, indexer.ExtractPublicationYear("1984 FR CBZ", "1984"))
+
+	// Trailing language/format tags on numberless releases must not break strict series matching.
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Sol [FR] [CBZ]", []string{"Sol"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Sol.FR.CBZ", []string{"Sol"}, "", nil, nil))
+
+	// Vol. 0 TPB preserves zero as INT0.
+	tpb0 := indexer.ParseReleaseTitle("Batman Vol. 0 (TPB)")
+	assert.Equal(t, "omnibus", tpb0.IssueType)
+	assert.Equal(t, "INT0", tpb0.IssueNumber)
+
+	// Pre-marker series disambiguation years validate against series start year separately from issue year.
+	bat100 := indexer.ExtractReleaseYears("Batman (2016) #100 [CBZ]", "Batman")
+	assert.Equal(t, 2016, bat100.SeriesYear)
+	assert.Equal(t, 0, bat100.IssueYear)
+	okBat, _ := indexer.ReleaseYearsMatchIssue(bat100, 2020, 2016)
+	assert.True(t, okBat, "Batman (2016) #100 dated 2020 must pass for 2016 Batman series")
+
+	zat2026 := indexer.ExtractReleaseYears("Zatanna (2026) #1", "Zatanna")
+	assert.Equal(t, 2026, zat2026.SeriesYear)
+	okZat, badY := indexer.ReleaseYearsMatchIssue(zat2026, 1993, 1993)
+	assert.False(t, okZat, "Zatanna (2026) #1 must be rejected for 1993 Zatanna series")
+	assert.Equal(t, 2026, badY)
+
+	// Missing start_year (0) still rejects mismatched pre-marker year against 1993 issue.
+	okZatZeroStart, badYZero := indexer.ReleaseYearsMatchIssue(zat2026, 1993, 0)
+	assert.False(t, okZatZeroStart, "Zatanna (2026) #1 must be rejected even when series start_year is 0")
+	assert.Equal(t, 2026, badYZero)
+
+	// Pre-marker issue year ("Gaston (2023) T23 FR CBZ") passes when it matches the issue's release year
+	// and also follows the missing-date >= start_year - 1 rule when the issue has no release_date.
+	gastonPre := indexer.ExtractReleaseYears("Gaston (2023) T23 FR CBZ", "Gaston")
+	okGastonPre, _ := indexer.ReleaseYearsMatchIssue(gastonPre, 2023, 1957)
+	assert.True(t, okGastonPre, "Gaston (2023) T23 must pass when 2023 matches issue release year")
+	okGastonUndated, _ := indexer.ReleaseYearsMatchIssue(gastonPre, 0, 1957)
+	assert.True(t, okGastonUndated, "Gaston (2023) T23 must pass for undated issue with start_year 1957")
+
+	// Collected-edition tags before Vol.N match both "Batman" ("Batman HC Vol. 1") and
+	// series whose own title contains the collected-edition word ("Invincible Compendium Vol. 1").
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Batman HC Vol. 1 (2024)", []string{"Batman"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Invincible Compendium Vol. 1 (2011)", []string{"Invincible Compendium"}, "", nil, nil))
 }
 
 func TestFetchRSSFeedQueriesEmptyProwlarrAndTorznab(t *testing.T) {

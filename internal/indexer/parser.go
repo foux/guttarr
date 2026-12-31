@@ -29,10 +29,14 @@ var (
 	reRelPackRange = regexp.MustCompile(`(?i)(?:(?:^|[^\p{L}\p{N}])(?:Tomes?|T|Vol(?:umes?)?|V|Pack|Int[eé]grale)|#)[.\s_]*0*(\d{1,3})[\s._]*(?:[-–]|à|a|to)[\s._]*(?:(?:Tomes?|T|Vol(?:umes?)?|V|#)[.\s_]*)?0*(\d{1,3})(?:[^\p{L}\p{N}]|$)`)
 	reRelSpecial   = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((?:(?-i:THS)|HS|Hors[- .]?S[eé]rie)(?:[\s._]*(?:T(?:ome)?\.?|Vol(?:ume)?\.?|#)?\s*0*(\d{1,3}(?:\.\d{1,2})?))?)(?:[^\p{L}\p{N}]|$)`)
 	reRelOmnibus   = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((?:(?-i:TINT)|INT|Int[eé]grale|Omnibus|Pack|Complet)(?:[\s._]*(?:T(?:ome)?\.?|Vol(?:ume)?\.?|#)?\s*0*(\d{1,3}(?:\.\d{1,2})?))?)(?:[^\p{L}\p{N}]|$)`)
+	// Collected-edition format tags (US comics TPB/HC/Compendium) override Vol.N into omnibus
+	// so e.g. "Hellboy in Hell Vol. 1 – The Descent (TPB)" is never mistaken for single issue #1.
+	reRelCollectedTag = regexp.MustCompile(`(?i:(?:^|[^\p{L}\p{N}])(?:TPB|Trade[- .]?Paperback|Compendium|Hardcover)(?:[^\p{L}\p{N}]|$)|[\[(]\s*(?:HC|TPB)\s*[\])])|(?:^|[^A-Za-z])HC(?:[^A-Za-z]|$)`)
 	reRelNumber    = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((?:T(?:ome)?\.?\s*|Vol(?:ume)?\.?\s*|v|#)\s*0*(\d+(?:\.\d{1,2})?))(?:[^\p{L}\p{N}]|$)`)
 	reRelHashNum   = regexp.MustCompile(`(#\s*0*(\d+(?:\.\d{1,2})?))(?:[^\p{L}\p{N}]|$)`)
 	reRelYear      = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])(19\d{2}|20\d{2})(?:[^\p{L}\p{N}]|$)`)
 	reRelLeadTag         = regexp.MustCompile(`^\s*(?:\[[^\]]{1,24}\]|\([^)]{1,24}\))\s*`)
+	reRelTrailTag        = regexp.MustCompile(`(?i)[\s._\-]*(?:\[(?:CBZ|CBR|PDF|EPUB|MULTI|FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|RAW|DIGITAL|HYBRID|WEB|SCAN)\]|\((?:CBZ|CBR|PDF|EPUB|MULTI|FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|RAW|DIGITAL|HYBRID|WEB|SCAN)\)|(?:^|[\s._\-])(?:CBZ|CBR|PDF|EPUB|MULTI|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|DIGITAL|HYBRID)|(?:^|[\s._\-])(?-i:FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU))\s*$`)
 	reRelExt       = regexp.MustCompile(`(?i)\.(?:cbz|cbr|pdf|epub)$`)
 	reRelStandaloneIssue = regexp.MustCompile(`(?:[^\p{L}\p{N}])0*(\d{1,3}(?:\.\d{1,2})?)(?:[^\p{L}\p{N}]|$)`)
 	reRelCBZ   = regexp.MustCompile(`(?i)\bCBZ\b`)
@@ -132,9 +136,19 @@ func ParseReleaseTitle(title string) ParsedRelease {
 	// Neutral language detection (no language bias in base score; RSS Sync filters strictly per series language).
 	p.Language = detectReleaseLanguage(title)
 
-	// Year.
-	if m := reRelYear.FindStringSubmatch(title); len(m) >= 2 {
-		p.Year, _ = strconv.Atoi(m[1])
+	// Year: when an explicit issue/pack/special/omnibus marker exists, prefer a year appearing
+	// at or after that marker so years embedded in the series title (e.g. "Spider-Man 2099 #1 (2015)",
+	// "Gaston (2018) - T23 (2023)") don't shadow the actual publication year.
+	earliestMarker := earliestExplicitMarkerIndex(title)
+	if earliestMarker > 0 {
+		if m := reRelYear.FindStringSubmatch(title[earliestMarker:]); len(m) >= 2 {
+			p.Year, _ = strconv.Atoi(m[1])
+		}
+	}
+	if p.Year == 0 {
+		if m := reRelYear.FindStringSubmatch(title); len(m) >= 2 {
+			p.Year, _ = strconv.Atoi(m[1])
+		}
 	}
 
 	// Pack range detection takes precedence over single-volume number extraction.
@@ -220,6 +234,18 @@ func ParseReleaseTitle(title string) ParsedRelease {
 		}
 	}
 
+	// Collected-edition tags (TPB, Trade Paperback, HC, Hardcover, Compendium) reclassify
+	// a volume release (e.g. "Vol. 1 – The Descent (TPB)") as an omnibus so it never matches single issue #1.
+	if p.IssueType == "volume" && reRelCollectedTag.MatchString(title) {
+		p.IssueType = "omnibus"
+		if p.IssueNumber != "" {
+			p.IssueNumber = "INT" + p.IssueNumber
+			p.Score -= 15
+		} else {
+			p.IssueNumber = "INT"
+		}
+	}
+
 	return p
 }
 
@@ -268,7 +294,7 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 	}
 
 	startsWithMarker := func(v string) bool {
-		for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelNumber, reRelHashNum, reRelYear} {
+		for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelCollectedTag, reRelNumber, reRelHashNum, reRelYear} {
 			if loc := re.FindStringIndex(v); loc != nil && loc[0] == 0 {
 				return true
 			}
@@ -285,7 +311,7 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 			break
 		}
 		tag := s[:loc[1]]
-		if reRelPackRange.MatchString(tag) || reRelSpecial.MatchString(tag) || reRelOmnibus.MatchString(tag) || reRelNumber.MatchString(tag) || reRelHashNum.MatchString(tag) {
+		if reRelPackRange.MatchString(tag) || reRelSpecial.MatchString(tag) || reRelOmnibus.MatchString(tag) || reRelCollectedTag.MatchString(tag) || reRelNumber.MatchString(tag) || reRelHashNum.MatchString(tag) {
 			break
 		}
 		rest := strings.TrimLeft(s[loc[1]:], " .-_:")
@@ -308,22 +334,32 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 		return strings.TrimRight(strings.TrimSpace(raw), " .-_:[({–—/")
 	}
 
+	addUnique := func(raw string) {
+		p := trimPrefix(raw)
+		if p == "" {
+			return
+		}
+		for _, existing := range prefixes {
+			if existing == p {
+				return
+			}
+		}
+		prefixes = append(prefixes, p)
+	}
+
 	// 1. Prefer explicit comic issue/pack/special/omnibus markers so digits inside series titles
 	//    (e.g. "Terminus 1 - T01") or disambiguation years (e.g. "Gaston (2018) - T23") stay intact.
-	earliest := -1
-	consider := func(idx int) {
-		if idx > 0 && (earliest < 0 || idx < earliest) {
-			earliest = idx
-		}
-	}
-	for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelNumber, reRelHashNum} {
-		if loc := re.FindStringIndex(s); loc != nil {
-			consider(loc[0])
-		}
-	}
+	//    When a collected-edition word (e.g. "Compendium", "HC") appears before an explicit volume
+	//    marker ("Invincible Compendium Vol. 1", "Batman HC Vol. 1"), emit both prefixes so both
+	//    "Batman" and "Invincible Compendium" series titles match cleanly.
+	earliest := earliestExplicitMarkerIndex(s)
 	if earliest > 0 {
-		if p := trimPrefix(s[:earliest]); p != "" {
-			return []string{p}, true, false
+		addUnique(s[:earliest])
+		if nonCollected := earliestNonCollectedMarkerIndex(s); nonCollected > earliest {
+			addUnique(s[:nonCollected])
+		}
+		if len(prefixes) > 0 {
+			return prefixes, true, false
 		}
 		return nil, true, false
 	}
@@ -337,19 +373,6 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 	yearIdx := -1
 	if loc := reRelYear.FindStringIndex(s); loc != nil && loc[0] > 0 {
 		yearIdx = loc[0]
-	}
-
-	addUnique := func(raw string) {
-		p := trimPrefix(raw)
-		if p == "" {
-			return
-		}
-		for _, existing := range prefixes {
-			if existing == p {
-				return
-			}
-		}
-		prefixes = append(prefixes, p)
 	}
 
 	if standaloneIdx > 0 && (yearIdx < 0 || standaloneIdx <= yearIdx) {
@@ -368,8 +391,120 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 		return prefixes, false, true
 	}
 
-	if p := trimPrefix(s); p != "" {
-		return []string{p}, false, false
+	if stripped := stripTrailingMetadataTags(s); stripped != "" && stripped != s {
+		addUnique(stripped)
+	}
+	addUnique(s)
+	if len(prefixes) > 0 {
+		return prefixes, false, false
 	}
 	return nil, false, false
+}
+
+func earliestExplicitMarkerIndex(s string) int {
+	earliest := -1
+	for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelCollectedTag, reRelNumber, reRelHashNum} {
+		if loc := re.FindStringIndex(s); loc != nil && loc[0] > 0 {
+			if earliest < 0 || loc[0] < earliest {
+				earliest = loc[0]
+			}
+		}
+	}
+	return earliest
+}
+
+func earliestNonCollectedMarkerIndex(s string) int {
+	earliest := -1
+	for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelNumber, reRelHashNum} {
+		if loc := re.FindStringIndex(s); loc != nil && loc[0] > 0 {
+			if earliest < 0 || loc[0] < earliest {
+				earliest = loc[0]
+			}
+		}
+	}
+	return earliest
+}
+
+// stripTrailingMetadataTags removes recognized trailing language/format tags (e.g. "[FR] [CBZ]",
+// ".FR.CBZ") from numberless titles while preserving the series name itself.
+func stripTrailingMetadataTags(s string) string {
+	cur := strings.TrimSpace(s)
+	for cur != "" {
+		next := strings.TrimSpace(reRelTrailTag.ReplaceAllString(cur, ""))
+		if next == "" || next == cur {
+			break
+		}
+		cur = next
+	}
+	return cur
+}
+
+// ReleaseYears separates an issue/pack publication year (appearing after an explicit issue/pack
+// marker, or outside the series title on numberless releases) from a pre-marker series/run
+// disambiguation year (e.g. "Batman (2016) #100" -> SeriesYear=2016, IssueYear=0).
+type ReleaseYears struct {
+	IssueYear  int
+	SeriesYear int
+}
+
+func stripFoldedSeriesTitles(text string, seriesTitles []string) string {
+	folded := FoldForTitleMatch(text)
+	if folded == "" {
+		return ""
+	}
+	seen := make(map[string]bool, len(seriesTitles)*2)
+	cands := make([]string, 0, len(seriesTitles)*2)
+	for _, st := range seriesTitles {
+		for _, cand := range []string{FoldForTitleMatch(st), FoldForTitleMatch(NormalizeSearchTitle(st))} {
+			if cand == "" || seen[cand] {
+				continue
+			}
+			seen[cand] = true
+			cands = append(cands, cand)
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		return len(cands[i]) > len(cands[j])
+	})
+	padded := " " + folded + " "
+	for _, cand := range cands {
+		padded = strings.ReplaceAll(padded, " "+cand+" ", " ")
+	}
+	return padded
+}
+
+// ExtractReleaseYears extracts both the issue/pack publication year and any pre-marker series/run
+// disambiguation year outside the matched series title.
+//   - "Batman (2016) #100 [CBZ]" (series "Batman") -> SeriesYear=2016, IssueYear=0
+//   - "Batman (2016) #100 (2020)" (series "Batman") -> SeriesYear=2016, IssueYear=2020
+//   - "Spider-Man 2099 #1 (2015)" (series "Spider-Man 2099") -> SeriesYear=0, IssueYear=2015
+//   - "Spider-Man 2099 #1" (series "Spider-Man 2099") -> SeriesYear=0, IssueYear=0
+//   - "Zatanna (2026) #1" (series "Zatanna") -> SeriesYear=2026, IssueYear=0
+//   - "1984 (2020) FR CBZ" (series "1984") -> SeriesYear=0, IssueYear=2020
+func ExtractReleaseYears(title string, seriesTitles ...string) ReleaseYears {
+	cleaned := strings.TrimSpace(reRelExt.ReplaceAllString(strings.TrimSpace(title), ""))
+	if cleaned == "" {
+		return ReleaseYears{}
+	}
+	var ry ReleaseYears
+	if earliest := earliestExplicitMarkerIndex(cleaned); earliest > 0 {
+		if m := reRelYear.FindStringSubmatch(cleaned[earliest:]); len(m) >= 2 {
+			ry.IssueYear, _ = strconv.Atoi(m[1])
+		}
+		beforeStripped := stripFoldedSeriesTitles(cleaned[:earliest], seriesTitles)
+		if m := reRelYear.FindStringSubmatch(beforeStripped); len(m) >= 2 {
+			ry.SeriesYear, _ = strconv.Atoi(m[1])
+		}
+		return ry
+	}
+	stripped := stripFoldedSeriesTitles(cleaned, seriesTitles)
+	if m := reRelYear.FindStringSubmatch(stripped); len(m) >= 2 {
+		ry.IssueYear, _ = strconv.Atoi(m[1])
+	}
+	return ry
+}
+
+// ExtractPublicationYear returns the issue/pack publication year extracted outside the series title.
+func ExtractPublicationYear(title string, seriesTitles ...string) int {
+	return ExtractReleaseYears(title, seriesTitles...).IssueYear
 }
