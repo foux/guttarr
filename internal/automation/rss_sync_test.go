@@ -381,5 +381,6 @@ func TestRSSSyncZeroPaddedUsenetAndMiniseriesArcSubtitles(t *testing.T) {
 	assert.Equal(t, "grab", byGUID["ab-11"].Decision, "Absolute.Batman.011.(2025) must grab Absolute Batman #11")
 	assert.Equal(t, "iss-ab-11", byGUID["ab-11"].IssueID)
 	assert.Equal(t, "skip", byGUID["zat-2025-1"].Decision, "2025 Zatanna #1 must be skipped by year guard for 1993 series")
+	assert.Contains(t, byGUID["zat-2025-1"].Reason, "Year mismatch", "skip must be specifically caused by year guard")
 	assert.Equal(t, "unmatched", byGUID["zat-spec-1"].Decision, "Zatanna Special must remain unmatched")
 }

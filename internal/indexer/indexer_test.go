@@ -211,9 +211,13 @@ func TestParseReleaseTitleStandaloneZeroPaddedIssues(t *testing.T) {
 		{"Saga 067 (2026) (CBZ)", "67", "volume", "cbz", 2026},
 		{"Hellboy in Hell 007 - The Hounds of Pluto 01 (2015) (digital).cbz", "7", "volume", "cbz", 2015},
 		{"District 14 001 (of 04) (2007).cbz", "1", "volume", "cbz", 2007},
+		{"District 14 - 001 (2007) (CBZ)", "1", "volume", "cbz", 2007},
 		{"100 Bullets 001 (1999) (Digital).cbz", "1", "volume", "cbz", 1999},
 		{"Spider-Man 2099 001 (2015) (Digital).cbz", "1", "volume", "cbz", 2015},
+		{"Spider-Man 2099 - 001 (2015).cbz", "1", "volume", "cbz", 2015},
+		{"Spider-Man.2099.01.(2015).cbz", "1", "volume", "cbz", 2015},
 		{"Spider-Man 2099 007 - Part 01.cbz", "7", "volume", "cbz", 2099},
+		{"Saga 067 - 2026.cbz", "67", "volume", "cbz", 2026},
 		{"Batman.007.2015.cbz", "7", "volume", "cbz", 2015},
 		{"Decimal Hero 0007.5 (2020).cbz", "7.5", "volume", "cbz", 2020},
 		{"Batman 000.5 (2012) (CBZ)", "0.5", "volume", "cbz", 2012},
@@ -233,8 +237,16 @@ func TestParseReleaseTitleStandaloneZeroPaddedIssues(t *testing.T) {
 		{"Some Comic of 04 (2025).cbz", "", "volume", "cbz", 2025},
 		{"Some Comic 2025-01-15.cbz", "", "volume", "cbz", 2025},
 		{"Some Comic 2025.01.15.cbz", "", "volume", "cbz", 2025},
+		{"Batman 2025.01.cbz", "", "volume", "cbz", 2025},
+		{"Batman 2025-01.cbz", "", "volume", "cbz", 2025},
 		{"Some Comic 01-2025.cbz", "", "volume", "cbz", 2025},
+		{"Decimal Hero 12.05 (2020).cbz", "", "volume", "cbz", 2020},
 		{"Absolute.Batman.001-005.(2025).cbz", "", "volume", "cbz", 2025},
+		{"Batman 1-006 (2025).cbz", "", "volume", "cbz", 2025},
+		{"Batman 001 - 006 (2025).cbz", "", "volume", "cbz", 2025},
+		{"Batman 001 to 005 (2025).cbz", "", "volume", "cbz", 2025},
+		{"Batman 001 à 005 (2025).cbz", "", "volume", "cbz", 2025},
+		{"Batman 001 a 005 (2025).cbz", "", "volume", "cbz", 2025},
 		{"007 - The Hounds of Pluto 01.cbr", "", "volume", "cbr", 0},
 		{"(2025) 001.cbz", "", "volume", "cbz", 2025},
 	}
@@ -259,9 +271,13 @@ func TestParseReleaseTitleStandaloneZeroPaddedIssues(t *testing.T) {
 	assert.Equal(t, 2015, indexer.ExtractPublicationYear("Spider-Man 2099 (2015) FR CBZ", "Spider-Man 2099"))
 	assert.Equal(t, 2015, indexer.ExtractPublicationYear("Spider-Man 2099 001 (2015) (Digital).cbz", "Spider-Man 2099"))
 
-	// Prefix extraction on series titles containing digits followed by a zero-padded issue number.
+	// Prefix extraction on series titles containing digits followed by a zero-padded issue number,
+	// plus preserved pre-year and full-title fallback prefixes.
 	assert.True(t, indexer.MatchesSeriesPrefixStrict("District 14 001 (of 04) (2007).cbz", []string{"District 14"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("District 14 - 001 (2007) (CBZ)", []string{"District 14"}, "", nil, nil))
 	assert.True(t, indexer.MatchesSeriesPrefixStrict("100 Bullets 001 (1999) (Digital).cbz", []string{"100 Bullets"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Batman.2016.050.(2018).cbz", []string{"Batman"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("James Bond 007.cbz", []string{"James Bond 007"}, "", nil, nil))
 
 	// Miniseries arc subtitle matching: Comic Vine "Come Together, Part 1" matches "Zatanna.-.Come.Together.001.(1993).cbz-xpost"
 	// without allowing unrelated spin-offs ("Zatanna - Bring Down The House #1", "Zatanna.Special.001.(1987)").

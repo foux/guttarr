@@ -12,16 +12,17 @@ import (
 
 // ParsedRelease holds structured BD/Comics/Manga attributes extracted from a release title.
 type ParsedRelease struct {
-	IssueNumber string `json:"issue_number"`
-	IssueType   string `json:"issue_type"` // volume | special | omnibus
-	Format      string `json:"format"`     // cbz | cbr | pdf | epub | unknown
-	Language    string `json:"language"`   // FR | EN | MULTI | ""
-	Year        int    `json:"year"`
-	Score       int    `json:"score"`
-	IsPack      bool   `json:"is_pack,omitempty"`
-	PackStart   int    `json:"pack_start,omitempty"`
-	PackEnd     int    `json:"pack_end,omitempty"`
-	PackLabel   string `json:"pack_label,omitempty"`
+	IssueNumber         string `json:"issue_number"`
+	IssueNumberInferred bool   `json:"-"`          // true when IssueNumber came from standalone zero-padded fallback rather than an explicit marker
+	IssueType           string `json:"issue_type"` // volume | special | omnibus
+	Format              string `json:"format"`     // cbz | cbr | pdf | epub | unknown
+	Language            string `json:"language"`   // FR | EN | MULTI | ""
+	Year                int    `json:"year"`
+	Score               int    `json:"score"`
+	IsPack              bool   `json:"is_pack,omitempty"`
+	PackStart           int    `json:"pack_start,omitempty"`
+	PackEnd             int    `json:"pack_end,omitempty"`
+	PackLabel           string `json:"pack_label,omitempty"`
 }
 
 var (
@@ -42,11 +43,14 @@ var (
 	reRelExt       = regexp.MustCompile(`(?i)\.(?:cbz|cbr|pdf|epub)$`)
 	reRelStandaloneIssue = regexp.MustCompile(`(?:[^\p{L}\p{N}])0*(\d{1,3}(?:\.\d{1,2})?)(?:[^\p{L}\p{N}]|$)`)
 	reRelDateFull        = regexp.MustCompile(`\b(?:19|20)\d{2}[-./](?:0[1-9]|1[0-2])[-./](?:0[1-9]|[12]\d|3[01])\b`)
-	reRelDateYM          = regexp.MustCompile(`\b(?:19|20)\d{2}[-/](?:0[1-9]|1[0-2])\b`)
+	reRelDateYM          = regexp.MustCompile(`\b(?:19\d{2}|20[0-3]\d)[-./](?:0[1-9]|1[0-2])\b`)
 	reRelDateMY          = regexp.MustCompile(`\b(?:0[1-9]|1[0-2])[-/](?:19|20)\d{2}\b`)
 	reRelLeadingZeroPad  = regexp.MustCompile(`^0\d{1,3}(?:[^\p{L}\p{N}]|$)`)
-	reRelZeroPadPreRange = regexp.MustCompile(`\d\s*[-–/]\s*$`)
-	reRelZeroPadPostRng  = regexp.MustCompile(`^\s*(?:[-–/]|(?i:à|a|to)(?:[^\p{L}\p{N}]|$))\s*\d`)
+	reRelUnpadDecPrefix  = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])\d{1,3}\.$`)
+	reRelPreRangeTight   = regexp.MustCompile(`\d[-–/]$`)
+	reRelPreRangeSpaced  = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])0\d{1,3}\s*[-–/]\s*$`)
+	reRelPreRangeWord    = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])\d{1,4}\s+(?i:à|a|to)\s+$`)
+	reRelZeroPadPostRng  = regexp.MustCompile(`^\s*(?:[-–/]|(?i:à|a|to)(?:[^\p{L}\p{N}]|$))\s*(\d+)(?:[^\p{L}\p{N}]|$)`)
 	reRelPrevWord        = regexp.MustCompile(`([\p{L}]+)[^\p{L}\p{N}]*$`)
 	reRelCBZ   = regexp.MustCompile(`(?i)\bCBZ\b`)
 	reRelCBR   = regexp.MustCompile(`(?i)\bCBR\b`)
@@ -244,6 +248,7 @@ func ParseReleaseTitle(title string) ParsedRelease {
 		// zero-padded issue numbers (e.g. "Absolute.Batman.011.(2025)...cbz-xpost",
 		// "Zatanna.-.Come.Together.001.(1993).cbz-xpost", "Saga 067 (2026) (CBZ)").
 		p.IssueNumber = num
+		p.IssueNumberInferred = true
 		p.Score += 15
 	}
 
@@ -383,8 +388,13 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 	//     digits ("District 14", "100 Bullets") remain intact.
 	if zpIdx, _, ok := findStandaloneZeroPaddedIssue(s); ok && zpIdx > 0 {
 		addUnique(s[:zpIdx])
-		if loc := reRelYear.FindStringIndex(s); loc != nil && loc[0] > zpIdx {
+		if loc := reRelYear.FindStringIndex(s); loc != nil && loc[0] > 0 {
 			addUnique(s[:loc[0]])
+		} else {
+			if stripped := stripTrailingMetadataTags(s); stripped != "" && stripped != s {
+				addUnique(stripped)
+			}
+			addUnique(s)
 		}
 		if len(prefixes) > 0 {
 			return prefixes, false, true
@@ -543,7 +553,9 @@ func findStandaloneZeroPaddedIssue(title string) (start int, num string, ok bool
 					if end == len(masked) || (!unicode.IsLetter(nextR) && !unicode.IsDigit(nextR)) {
 						before := masked[:i]
 						after := masked[end:]
-						skip := reRelZeroPadPreRange.MatchString(before) || reRelZeroPadPostRng.MatchString(after)
+						skip := (prevR == '.' && reRelUnpadDecPrefix.MatchString(before)) ||
+							isPrecededByRangeStart(before) ||
+							isFollowedByRangeEnd(after)
 						if !skip {
 							if m := reRelPrevWord.FindStringSubmatch(before); len(m) >= 2 && isNonIssueQualifierWord(m[1]) {
 								skip = true
@@ -563,6 +575,26 @@ func findStandaloneZeroPaddedIssue(title string) (start int, num string, ok bool
 		i += size
 	}
 	return -1, "", false
+}
+
+func isPrecededByRangeStart(before string) bool {
+	return reRelPreRangeTight.MatchString(before) ||
+		reRelPreRangeSpaced.MatchString(before) ||
+		reRelPreRangeWord.MatchString(before)
+}
+
+func isFollowedByRangeEnd(after string) bool {
+	m := reRelZeroPadPostRng.FindStringSubmatch(after)
+	if len(m) < 2 {
+		return false
+	}
+	num := m[1]
+	// A standalone 4-digit publication year after " - " (e.g. "Saga 067 - 2026.cbz") is not a pack range end.
+	// Tight MM-YYYY / MM/YYYY dates are already masked by maskReleaseDates before scanning.
+	if len(num) == 4 && (strings.HasPrefix(num, "19") || strings.HasPrefix(num, "20")) {
+		return false
+	}
+	return true
 }
 
 func earliestExplicitMarkerIndex(s string) int {
