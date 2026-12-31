@@ -37,6 +37,9 @@ var (
 	ErrChallengeBlocked = errors.New("blocked by remote anti-bot/Cloudflare challenge")
 	// ErrNoDirectLink indicates no supported direct GetComics download link was found on a post page.
 	ErrNoDirectLink = errors.New("no direct GetComics download link found on this page")
+	// ErrIncompleteMultiPart indicates a multi-part GetComics post has parts that cannot be downloaded
+	// (unsupported third-party hosts only, or exceeding the maximum supported part limit).
+	ErrIncompleteMultiPart = errors.New("incomplete multi-part GetComics post")
 )
 
 // GetComicsConfig holds settings for the optional GetComics direct download source.
@@ -738,7 +741,8 @@ func ResolveGetComicsDownloadCandidates(rawHTML, baseURL string, allowPixeldrain
 // distinct download section (e.g. <hr />-separated blocks, <li> part lists with descriptive text,
 // or repeated primary Download Now / Main Server buttons), keeping mirrors (Mirror Download,
 // Main Server 2, Mega, MediaFire, Pixeldrain) grouped inside their own section rather than
-// duplicating downloads.
+// duplicating downloads. Returns ErrIncompleteMultiPart if a multi-part post has omitted
+// unsupported-only sections or exceeds maxGetComicsParts.
 func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool) ([]GetComicsDownloadPart, error) {
 	doc, err := html.Parse(strings.NewReader(rawHTML))
 	if err != nil {
@@ -747,38 +751,141 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 	baseParsed, _ := url.Parse(strings.TrimSpace(baseURL))
 	root := findGetComicsContentRoot(doc)
 
-	type partBuilder struct {
-		bestPriority  int
-		bestURL       string
-		pixeldrainURL string
+	type flatLink struct {
+		kind string // "primary" | "secondary" | "pixeldrain"
+		prio int
+		url  string
 	}
 
-	cur := partBuilder{bestPriority: 99}
-	parts := make([]GetComicsDownloadPart, 0, 2)
-	seenPrimary := make(map[string]bool)
-	var skippedHosts []string
-	seenSkipped := make(map[string]bool)
+	var (
+		curLinks           []flatLink
+		curHasPrimary      bool
+		curUnsupported     []string
+		curUnsupportedSeen = make(map[string]bool)
+		parts              = make([]GetComicsDownloadPart, 0, 2)
+		seenPrimary        = make(map[string]bool)
+		omittedUnsupported int
+		omittedHosts       []string
+		seenOmittedHosts   = make(map[string]bool)
+		truncatedParts     int
+		skippedHosts       []string
+		seenSkipped        = make(map[string]bool)
+	)
 
-	flush := func() {
+	emitPart := func(primaryURL, pdURL string) {
 		cands := make([]GetComicsDownloadCandidate, 0, 2)
-		if cur.bestURL != "" {
-			cands = append(cands, GetComicsDownloadCandidate{URL: cur.bestURL, Host: "getcomics"})
+		if primaryURL != "" {
+			cands = append(cands, GetComicsDownloadCandidate{URL: primaryURL, Host: "getcomics"})
 		}
-		if allowPixeldrain && cur.pixeldrainURL != "" {
-			cands = append(cands, GetComicsDownloadCandidate{URL: cur.pixeldrainURL, Host: "pixeldrain"})
+		if allowPixeldrain && pdURL != "" {
+			cands = append(cands, GetComicsDownloadCandidate{URL: pdURL, Host: "pixeldrain"})
 		}
-		cur = partBuilder{bestPriority: 99}
 		if len(cands) == 0 {
 			return
 		}
 		if seenPrimary[cands[0].URL] {
 			return
 		}
+		seenPrimary[cands[0].URL] = true
 		if len(parts) >= maxGetComicsParts {
+			truncatedParts++
 			return
 		}
-		seenPrimary[cands[0].URL] = true
 		parts = append(parts, GetComicsDownloadPart{Candidates: cands})
+	}
+
+	flush := func() {
+		links := curLinks
+		unsupported := curUnsupported
+		curLinks = nil
+		curHasPrimary = false
+		curUnsupported = nil
+		curUnsupportedSeen = make(map[string]bool)
+
+		if len(links) == 0 {
+			if len(unsupported) > 0 {
+				omittedUnsupported++
+				for _, h := range unsupported {
+					if !seenOmittedHosts[h] {
+						seenOmittedHosts[h] = true
+						omittedHosts = append(omittedHosts, h)
+					}
+				}
+			}
+			return
+		}
+
+		// Count distinct priority-1 primary links in this flat block.
+		distinctPrimaries := make(map[string]bool)
+		firstPrimaryIdx := -1
+		firstPDIdx := -1
+		for idx, l := range links {
+			if l.kind == "primary" {
+				distinctPrimaries[l.url] = true
+				if firstPrimaryIdx < 0 {
+					firstPrimaryIdx = idx
+				}
+			} else if l.kind == "pixeldrain" && firstPDIdx < 0 {
+				firstPDIdx = idx
+			}
+		}
+
+		if len(distinctPrimaries) <= 1 {
+			bestPrio := 99
+			bestURL := ""
+			pdURL := ""
+			for _, l := range links {
+				if (l.kind == "primary" || l.kind == "secondary") && l.prio < bestPrio {
+					bestPrio = l.prio
+					bestURL = l.url
+				} else if l.kind == "pixeldrain" && pdURL == "" {
+					pdURL = l.url
+				}
+			}
+			emitPart(bestURL, pdURL)
+			return
+		}
+
+		// Multiple distinct primary Download Now / Main Server buttons in a single flat block:
+		// pair Pixeldrain links before their primary when Pixeldrain precedes the first primary,
+		// otherwise pair each Pixeldrain link with the preceding primary.
+		pdBeforePrimary := firstPDIdx >= 0 && firstPrimaryIdx >= 0 && firstPDIdx < firstPrimaryIdx
+		if pdBeforePrimary {
+			var pendingPD string
+			for _, l := range links {
+				switch l.kind {
+				case "pixeldrain":
+					if pendingPD == "" {
+						pendingPD = l.url
+					}
+				case "primary":
+					emitPart(l.url, pendingPD)
+					pendingPD = ""
+				}
+			}
+			return
+		}
+
+		var activePrimary, activePD string
+		for _, l := range links {
+			switch l.kind {
+			case "primary":
+				if activePrimary != "" && activePrimary != l.url {
+					emitPart(activePrimary, activePD)
+					activePrimary = l.url
+					activePD = ""
+				} else if activePrimary == "" {
+					activePrimary = l.url
+				}
+			case "pixeldrain":
+				if activePrimary != "" && activePD == "" {
+					activePD = l.url
+				}
+			}
+		}
+		if activePrimary != "" {
+			emitPart(activePrimary, activePD)
+		}
 	}
 
 	var walk func(*html.Node)
@@ -789,13 +896,20 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 				flush()
 				return
 			case "li":
-				if liDescribesDistinctPart(n) {
+				if nodeDescribesDistinctPart(n) {
 					flush()
 					for c := n.FirstChild; c != nil; c = c.NextSibling {
 						walk(c)
 					}
 					flush()
 					return
+				}
+			case "p", "h2", "h3", "h4", "h5", "h6":
+				// A descriptive part heading (e.g. "<p>Part 2</p>") appearing after a primary
+				// button in a flat block cleanly separates parts so preceding Pixeldrain links
+				// for Part 2 stay attached to Part 2 rather than Part 1.
+				if curHasPrimary && nodeDescribesDistinctPart(n) {
+					flush()
 				}
 			case "a":
 				href := strings.TrimSpace(getAttr(n, "href"))
@@ -816,26 +930,27 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 
 					if hostLabel := detectThirdPartyHost(label, text, resolvedHref); hostLabel != "" {
 						if hostLabel == "PIXELDRAIN" && allowPixeldrain {
-							if cur.pixeldrainURL == "" {
-								if _, valErr := netutil.ValidateHTTPURL(resolvedHref); valErr == nil {
-									cur.pixeldrainURL = resolvedHref
-								}
+							if _, valErr := netutil.ValidateHTTPURL(resolvedHref); valErr == nil {
+								curLinks = append(curLinks, flatLink{kind: "pixeldrain", url: resolvedHref})
 							}
-						} else if !seenSkipped[hostLabel] {
-							seenSkipped[hostLabel] = true
-							skippedHosts = append(skippedHosts, hostLabel)
+						} else {
+							if !seenSkipped[hostLabel] {
+								seenSkipped[hostLabel] = true
+								skippedHosts = append(skippedHosts, hostLabel)
+							}
+							if hostLabel != "READ ONLINE" && !curUnsupportedSeen[hostLabel] {
+								curUnsupportedSeen[hostLabel] = true
+								curUnsupported = append(curUnsupported, hostLabel)
+							}
 						}
 					} else if prio := directButtonPriority(label, text, resolvedHref, baseURL); prio < 99 {
 						if _, valErr := netutil.ValidateHTTPURL(resolvedHref); valErr == nil {
-							if prio == 1 && cur.bestPriority == 1 && cur.bestURL != "" && cur.bestURL != resolvedHref {
-								// Second distinct primary Download Now / Main Server button in a flat block -> new part.
-								flush()
-								cur.bestPriority = 1
-								cur.bestURL = resolvedHref
-							} else if prio < cur.bestPriority {
-								cur.bestPriority = prio
-								cur.bestURL = resolvedHref
+							kind := "secondary"
+							if prio == 1 {
+								kind = "primary"
+								curHasPrimary = true
 							}
+							curLinks = append(curLinks, flatLink{kind: kind, prio: prio, url: resolvedHref})
 						}
 					}
 				}
@@ -849,6 +964,12 @@ func ResolveGetComicsDownloadParts(rawHTML, baseURL string, allowPixeldrain bool
 	flush()
 
 	if len(parts) > 0 {
+		if truncatedParts > 0 {
+			return nil, fmt.Errorf("%w: post has %d download parts, exceeding maximum supported limit (%d)", ErrIncompleteMultiPart, len(parts)+truncatedParts, maxGetComicsParts)
+		}
+		if omittedUnsupported > 0 {
+			return nil, fmt.Errorf("%w: %d part(s) only available on unsupported hosts (%s)", ErrIncompleteMultiPart, omittedUnsupported, strings.Join(omittedHosts, ", "))
+		}
 		return parts, nil
 	}
 	if len(skippedHosts) > 0 {
@@ -887,10 +1008,22 @@ func findGetComicsContentRoot(doc *html.Node) *html.Node {
 	return doc
 }
 
-// liDescribesDistinctPart reports whether an <li> element carries descriptive non-link text
-// identifying a distinct part (e.g. "Batman Beyond #1-16 (477 MB) : Main Server | Mega"),
-// as opposed to a bare bullet list of mirrors for a single file (e.g. "<li><a>Pixeldrain</a></li>").
-func liDescribesDistinctPart(li *html.Node) bool {
+var nonPartLabelTokens = map[string]bool{
+	"main": true, "server": true, "direct": true, "download": true, "downloads": true,
+	"now": true, "mirror": true, "mirrors": true, "backup": true, "alt": true,
+	"alternative": true, "fallback": true, "link": true, "links": true,
+	"pixeldrain": true, "mega": true, "mediafire": true, "terabox": true,
+	"1024terabox": true, "vikingfile": true, "datanodes": true, "userscloud": true,
+	"zippyshare": true, "read": true, "online": true, "ufile": true,
+	"gofile": true, "sharemods": true, "torrent": true,
+	"1": true, "2": true, "3": true, "4": true,
+}
+
+// nodeDescribesDistinctPart reports whether an element (such as <li> or <p>) carries descriptive
+// non-link text identifying a distinct part (e.g. "Batman Beyond #1-16 (477 MB) : Main Server | Mega"
+// or "Part 2"), as opposed to bare links or provider-only labels (e.g. "<li>Main Server: <a>...</a></li>"
+// or "<li>Pixeldrain: <a>...</a></li>").
+func nodeDescribesDistinctPart(n *html.Node) bool {
 	var b strings.Builder
 	var walk func(*html.Node)
 	walk = func(cur *html.Node) {
@@ -904,16 +1037,23 @@ func liDescribesDistinctPart(li *html.Node) bool {
 			walk(c)
 		}
 	}
-	walk(li)
+	walk(n)
 	folded := FoldForTitleMatch(b.String())
 	if len([]rune(folded)) < 2 {
 		return false
 	}
-	switch folded {
-	case "mirror", "mirrors", "backup", "alt", "alternative", "fallback", "download", "downloads", "link", "links":
+	fields := strings.Fields(folded)
+	if len(fields) == 0 {
 		return false
 	}
-	return true
+	allProviderTokens := true
+	for _, tok := range fields {
+		if !nonPartLabelTokens[tok] {
+			allProviderTokens = false
+			break
+		}
+	}
+	return !allProviderTokens
 }
 
 // NormalizePixeldrainURL converts an official Pixeldrain file or list URL

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/guttarr/guttarr/internal/files"
@@ -268,6 +269,7 @@ func isRetryableDirectError(err error) bool {
 	}
 	if errors.Is(err, context.Canceled) ||
 		errors.Is(err, indexer.ErrNoDirectLink) ||
+		errors.Is(err, indexer.ErrIncompleteMultiPart) ||
 		errors.Is(err, indexer.ErrChallengeBlocked) {
 		return false
 	}
@@ -1150,62 +1152,113 @@ func (s *Service) streamDirectCandidate(
 	return totalBytes, downloaded, nil
 }
 
+const maxDirectFilenameBytes = 255
+
+func truncateFilenameStemUTF8(stem string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(stem) <= maxBytes {
+		return stem
+	}
+	n := 0
+	for n < len(stem) {
+		_, size := utf8.DecodeRuneInString(stem[n:])
+		if n+size > maxBytes {
+			break
+		}
+		n += size
+	}
+	return stem[:n]
+}
+
 // promoteStagedDirectFiles moves validated comic archives from a per-part staging directory into destDir,
-// enforcing confinement, symlink rejection, cumulative entry/byte quotas, and collision-safe naming.
+// enforcing confinement, symlink rejection, cumulative entry/byte quotas, collision-safe UTF-8-aware naming,
+// and atomic rollback of targets created by this invocation if any subsequent file fails.
 func promoteStagedDirectFiles(partDir, destDir string, remainingEntries int, remainingBytes int64) (int, int64, error) {
 	entries, err := os.ReadDir(partDir)
 	if err != nil {
 		return 0, 0, fmt.Errorf("read staged direct download directory: %w", err)
 	}
 	var (
-		addedFiles int
-		addedBytes int64
+		addedFiles      int
+		addedBytes      int64
+		promotedTargets []string
 	)
+	rollback := func() {
+		for _, p := range promotedTargets {
+			_ = os.Remove(p)
+		}
+	}
+
 	for _, entry := range entries {
 		src := filepath.Join(partDir, entry.Name())
 		st, statErr := os.Lstat(src)
 		if statErr != nil {
-			return addedFiles, addedBytes, statErr
+			rollback()
+			return 0, 0, statErr
 		}
 		if st.Mode()&os.ModeSymlink != 0 {
-			return addedFiles, addedBytes, errors.New("refusing to move symlinked file from direct download")
+			rollback()
+			return 0, 0, errors.New("refusing to move symlinked file from direct download")
 		}
 		if st.IsDir() {
 			continue
 		}
 		if addedFiles+1 > remainingEntries {
-			return addedFiles, addedBytes, fmt.Errorf("direct download exceeds maximum entry limit (%d)", maxDirectZipEntries)
+			rollback()
+			return 0, 0, fmt.Errorf("direct download exceeds maximum entry limit (%d)", maxDirectZipEntries)
 		}
 		if addedBytes+st.Size() > remainingBytes {
-			return addedFiles, addedBytes, errors.New("direct download extracted size exceeds maximum allowed limit")
+			rollback()
+			return 0, 0, errors.New("direct download extracted size exceeds maximum allowed limit")
 		}
 
 		base := sanitizeDirectFilename(entry.Name())
 		if base == "" {
-			return addedFiles, addedBytes, errors.New("unsafe download filename")
+			rollback()
+			return 0, 0, errors.New("unsafe download filename")
+		}
+		ext := filepath.Ext(base)
+		stem := strings.TrimSuffix(base, ext)
+		if len(base) > maxDirectFilenameBytes {
+			truncStem := truncateFilenameStemUTF8(stem, maxDirectFilenameBytes-len(ext))
+			if truncStem == "" {
+				truncStem = "file"
+			}
+			base = truncStem + ext
+			stem = truncStem
 		}
 		candidate := base
 		if _, lstatErr := os.Lstat(filepath.Join(destDir, candidate)); lstatErr == nil {
-			ext := filepath.Ext(base)
-			stem := strings.TrimSuffix(base, ext)
 			for suffix := 2; ; suffix++ {
-				candidate = fmt.Sprintf("%s_%d%s", stem, suffix, ext)
+				sfx := fmt.Sprintf("_%d", suffix)
+				truncStem := truncateFilenameStemUTF8(stem, maxDirectFilenameBytes-len(ext)-len(sfx))
+				if truncStem == "" {
+					truncStem = "file"
+				}
+				candidate = truncStem + sfx + ext
 				if _, err := os.Lstat(filepath.Join(destDir, candidate)); os.IsNotExist(err) {
 					break
 				} else if err != nil {
-					return addedFiles, addedBytes, err
+					rollback()
+					return 0, 0, err
 				}
 			}
 		} else if !os.IsNotExist(lstatErr) {
-			return addedFiles, addedBytes, lstatErr
+			rollback()
+			return 0, 0, lstatErr
 		}
 		target := filepath.Join(destDir, candidate)
 		if err := files.EnsurePathConfined(destDir, target, false); err != nil {
-			return addedFiles, addedBytes, fmt.Errorf("unsafe download filename: %w", err)
+			rollback()
+			return 0, 0, fmt.Errorf("unsafe download filename: %w", err)
 		}
 		if err := os.Rename(src, target); err != nil {
-			return addedFiles, addedBytes, fmt.Errorf("promote staged comic archive: %w", err)
+			rollback()
+			return 0, 0, fmt.Errorf("promote staged comic archive: %w", err)
 		}
+		promotedTargets = append(promotedTargets, target)
 		addedFiles++
 		addedBytes += st.Size()
 	}
@@ -1500,12 +1553,30 @@ func detectArchiveMagic(b []byte) string {
 	}
 }
 
+func capDirectFilename(fn string, maxBytes int) string {
+	if len(fn) <= maxBytes {
+		return fn
+	}
+	ext := filepath.Ext(fn)
+	if len(ext) > 12 {
+		ext = ""
+	}
+	stem := strings.TrimSuffix(fn, ext)
+	trunc := truncateFilenameStemUTF8(stem, maxBytes-len(ext))
+	if trunc == "" {
+		trunc = "download"
+	}
+	return trunc + ext
+}
+
 func deriveDirectFilename(resp *http.Response, fallbackTitle string) string {
+	// Reserve headroom for ".part" and any inferred extension (e.g. ".cbz") so partPath never hits ENAMETOOLONG.
+	const maxStagedName = maxDirectFilenameBytes - 10
 	// 1. Prefer Content-Disposition filename.
 	if cd := strings.TrimSpace(resp.Header.Get("Content-Disposition")); cd != "" {
 		if _, params, err := mime.ParseMediaType(cd); err == nil {
 			if fn := sanitizeDirectFilename(params["filename"]); fn != "" {
-				return fn
+				return capDirectFilename(fn, maxStagedName)
 			}
 		}
 	}
@@ -1516,7 +1587,7 @@ func deriveDirectFilename(resp *http.Response, fallbackTitle string) string {
 			rawBase = decoded
 		}
 		if fn := sanitizeDirectFilename(rawBase); fn != "" && strings.Contains(fn, ".") {
-			return fn
+			return capDirectFilename(fn, maxStagedName)
 		}
 	}
 	// 3. Fallback from release title without forcing an extension so magic-byte detection
@@ -1525,7 +1596,7 @@ func deriveDirectFilename(resp *http.Response, fallbackTitle string) string {
 	if base == "" {
 		base = "download"
 	}
-	return base
+	return capDirectFilename(base, maxStagedName)
 }
 
 func sanitizeDirectFilename(raw string) string {

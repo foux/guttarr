@@ -438,6 +438,64 @@ func TestResolveGetComicsDownloadParts(t *testing.T) {
 	assert.Equal(t, "https://pixeldrain.com/u/FlatPD1", flatParts[0].Candidates[1].URL)
 	assert.Equal(t, "https://getcomics.org/dls/flat-2", flatParts[1].Candidates[0].URL)
 	assert.Equal(t, "https://pixeldrain.com/u/FlatPD2", flatParts[1].Candidates[1].URL)
+
+	// 6. Single-file mirror list with provider-only non-link labels ("Main Server:", "Pixeldrain:")
+	//    must stay 1 part with Pixeldrain as fallback, NEVER 2 parts!
+	providerLabelListHTML := `<html><body><section class="post-contents"><ul>
+		<li>Main Server: <a href="https://getcomics.org/dls/pl-main">Main Server</a></li>
+		<li>Pixeldrain: <a href="https://pixeldrain.com/u/PLPart01">Pixeldrain</a></li>
+		<li>Mega: <a href="https://mega.nz/file/plmega">Mega</a></li>
+	</ul></section></body></html>`
+	plParts, err := indexer.ResolveGetComicsDownloadParts(providerLabelListHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, plParts, 1, "provider-only labels in <li> must stay 1 single part")
+	require.Len(t, plParts[0].Candidates, 2)
+	assert.Equal(t, "https://getcomics.org/dls/pl-main", plParts[0].Candidates[0].URL)
+	assert.Equal(t, "https://pixeldrain.com/u/PLPart01", plParts[0].Candidates[1].URL)
+
+	// 7. Flat block where Pixeldrain precedes each primary button (no <hr /> or <p> between them)
+	//    must preserve each Pixeldrain fallback on its corresponding part.
+	pdFirstFlatHTML := `<html><body><section class="post-contents">
+		<a href="https://pixeldrain.com/u/FlatPre1" title="Pixeldrain">Pixeldrain</a>
+		<a href="https://getcomics.org/dls/flat-pre-1" title="Download Now">Download Now</a>
+		<a href="https://pixeldrain.com/u/FlatPre2" title="Pixeldrain">Pixeldrain</a>
+		<a href="https://getcomics.org/dls/flat-pre-2" title="Download Now">Download Now</a>
+	</section></body></html>`
+	pdFirstParts, err := indexer.ResolveGetComicsDownloadParts(pdFirstFlatHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, pdFirstParts, 2)
+	assert.Equal(t, "https://getcomics.org/dls/flat-pre-1", pdFirstParts[0].Candidates[0].URL)
+	require.Len(t, pdFirstParts[0].Candidates, 2)
+	assert.Equal(t, "https://pixeldrain.com/u/FlatPre1", pdFirstParts[0].Candidates[1].URL)
+	assert.Equal(t, "https://getcomics.org/dls/flat-pre-2", pdFirstParts[1].Candidates[0].URL)
+	require.Len(t, pdFirstParts[1].Candidates, 2)
+	assert.Equal(t, "https://pixeldrain.com/u/FlatPre2", pdFirstParts[1].Candidates[1].URL)
+
+	// 8. Mixed supported + unsupported multi-part post must return ErrIncompleteMultiPart
+	//    instead of silently omitting part 2 (while Read Online-only sections are ignored).
+	mixedHTML := `<html><body><section class="post-contents"><ul>
+		<li>Series #1-16: <a href="https://getcomics.org/dls/mix-p1">Main Server</a></li>
+		<li>Series #17-30: <a href="https://pixeldrain.com/u/MixPart2">Pixeldrain</a></li>
+	</ul></section></body></html>`
+	_, err = indexer.ResolveGetComicsDownloadParts(mixedHTML, "https://getcomics.org", false)
+	require.ErrorIs(t, err, indexer.ErrIncompleteMultiPart)
+	assert.Contains(t, err.Error(), "PIXELDRAIN")
+
+	// With Pixeldrain enabled, both parts resolve cleanly!
+	mixedOK, err := indexer.ResolveGetComicsDownloadParts(mixedHTML, "https://getcomics.org", true)
+	require.NoError(t, err)
+	require.Len(t, mixedOK, 2)
+
+	// 9. Post exceeding 30 distinct parts must return ErrIncompleteMultiPart rather than silently truncating.
+	var over30 strings.Builder
+	over30.WriteString(`<html><body><section class="post-contents"><ul>`)
+	for i := 1; i <= 31; i++ {
+		over30.WriteString(`<li>Part ` + string(rune('A'+(i%26))) + ` ` + strings.Repeat("x", 1) + ` ` + strings.ReplaceAll(strings.TrimSpace(strings.Repeat(" ", 0)), "", "") + `: <a href="https://getcomics.org/dls/part-` + strings.Join([]string{string(rune('0' + (i / 10))), string(rune('0' + (i % 10)))}, "") + `">Main Server</a></li>`)
+	}
+	over30.WriteString(`</ul></section></body></html>`)
+	_, err = indexer.ResolveGetComicsDownloadParts(over30.String(), "https://getcomics.org", true)
+	require.ErrorIs(t, err, indexer.ErrIncompleteMultiPart)
+	assert.Contains(t, err.Error(), "31")
 }
 
 func TestIsAllowedGetComicsURL(t *testing.T) {

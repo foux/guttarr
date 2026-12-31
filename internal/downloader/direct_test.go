@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -867,6 +868,18 @@ func TestDirectDownloadMultiPartPostWithPerPartPixeldrainFallbackAndCollisionDed
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.Header().Set("Content-Disposition", `attachment; filename="download.cbz"`)
 			_, _ = w.Write(part2CBZ)
+		case "/longcollision/":
+			w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+			_, _ = w.Write([]byte(`<html><body><section class="post-contents">
+				<a href="` + srv.URL + `/dls/long-1" title="Download Now">Download Now</a>
+				<hr />
+				<a href="` + srv.URL + `/dls/long-2" title="Download Now">Download Now</a>
+			</section></body></html>`))
+		case "/dls/long-1", "/dls/long-2":
+			longZip := makeTestZipPackBytes(t, strings.Repeat("x", 251)+".cbz")
+			w.Header().Set("Content-Type", "application/zip")
+			w.Header().Set("Content-Disposition", `attachment; filename="longpack.zip"`)
+			_, _ = w.Write(longZip)
 		default:
 			http.NotFound(w, r)
 		}
@@ -935,4 +948,24 @@ func TestDirectDownloadMultiPartPostWithPerPartPixeldrainFallbackAndCollisionDed
 		colNames = append(colNames, e.Name())
 	}
 	assert.ElementsMatch(t, []string{"download.cbz", "download_2.cbz"}, colNames)
+	require.NoError(t, svc.RemoveDirectDownload(ctx, colItem.ID, true))
+
+	// 3. 255-byte filename collision across two parts truncates stem cleanly for "_2" suffix instead of ENAMETOOLONG.
+	_, err = svc.GrabRelease(ctx, downloader.GrabInput{
+		GUID:        "getcomics:longcol-multi",
+		Title:       "Long Filename Pack #1-2",
+		Indexer:     "GetComics",
+		Protocol:    "ddl",
+		DownloadURL: srv.URL + "/longcollision/",
+	})
+	require.NoError(t, err)
+
+	longItem := waitForDirectStatus(t, svc, "completed", 5*time.Second)
+	longEntries, err := os.ReadDir(longItem.SavePath)
+	require.NoError(t, err)
+	require.Len(t, longEntries, 2)
+	for _, e := range longEntries {
+		assert.LessOrEqual(t, len(e.Name()), 255)
+		assert.True(t, strings.HasSuffix(e.Name(), ".cbz"))
+	}
 }
