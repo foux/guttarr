@@ -79,19 +79,52 @@ type directActiveHandle struct {
 }
 
 type directManager struct {
-	mu           sync.Mutex
-	retryMu      sync.Mutex
-	baseCtx      context.Context
-	active       map[string]directActiveHandle
-	liveProgress map[string]directLiveProgress
-	onChange     func()
+	mu             sync.Mutex
+	retryMu        sync.Mutex
+	baseCtx        context.Context
+	active         map[string]directActiveHandle
+	liveProgress   map[string]directLiveProgress
+	speedLimitKBps int
+	speedNotify    chan struct{}
+	onChange       func()
 }
 
 func newDirectManager() *directManager {
 	return &directManager{
 		active:       make(map[string]directActiveHandle),
 		liveProgress: make(map[string]directLiveProgress),
+		speedNotify:  make(chan struct{}),
 	}
+}
+
+func (m *directManager) currentSpeedLimit() (int, <-chan struct{}) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.speedNotify == nil {
+		m.speedNotify = make(chan struct{})
+	}
+	return m.speedLimitKBps, m.speedNotify
+}
+
+func (m *directManager) setSpeedLimit(kbps int) {
+	if kbps < 0 {
+		kbps = 0
+	}
+	m.mu.Lock()
+	if m.speedLimitKBps != kbps {
+		m.speedLimitKBps = kbps
+		if m.speedNotify != nil {
+			close(m.speedNotify)
+		}
+		m.speedNotify = make(chan struct{})
+	}
+	m.mu.Unlock()
+}
+
+// SetDirectSpeedLimit updates the live direct download speed cap (KB/s, 0 = unlimited)
+// and wakes any active throttled transfers immediately so the new limit takes effect in-flight.
+func (s *Service) SetDirectSpeedLimit(kbps int) {
+	s.direct.setSpeedLimit(kbps)
 }
 
 type directSourceConfig struct {
@@ -216,6 +249,15 @@ func (s *Service) StartDirectManager(ctx context.Context) {
 	for _, r := range interrupted {
 		if rmErr := s.safeRemoveDirectDir(ctx, r.destDir, r.rootDir); rmErr != nil {
 			slog.Warn("failed to clean interrupted direct download dir on restart", "id", r.id, "error", rmErr)
+			_, _ = s.db.ExecContext(ctx, `
+				UPDATE direct_downloads
+				SET status = 'error',
+				    speed_bytes = 0,
+				    error_message = ?,
+				    updated_at = ?
+				WHERE id = ? AND status = 'downloading'`,
+				fmt.Sprintf("failed to clean interrupted download directory: %v", redact.Error(rmErr)), now, r.id)
+			continue
 		}
 		_, _ = s.db.ExecContext(ctx, `
 			UPDATE direct_downloads
@@ -328,6 +370,7 @@ func (s *Service) dispatchDirectQueue() {
 	if err != nil {
 		return
 	}
+	s.direct.setSpeedLimit(cfg.speedLimitKBps)
 	maxConc := cfg.maxConcurrent
 
 	s.direct.mu.Lock()
@@ -519,43 +562,77 @@ func (s *Service) newDirectHTTPClient(streaming bool) *http.Client {
 }
 
 type directSpeedLimiter struct {
-	rate   float64 // bytes per second
-	burst  float64 // max burst bytes
-	tokens float64
-	last   time.Time
+	mgr      *directManager
+	lastKBps int
+	rate     float64 // bytes per second
+	burst    float64 // max burst bytes
+	tokens   float64
+	last     time.Time
 }
 
-func newDirectSpeedLimiter(kbps int) *directSpeedLimiter {
-	if kbps <= 0 {
-		return nil
-	}
-	rate := float64(kbps) * 1024
-	burst := rate / 4
-	if burst < 4096 {
-		burst = 4096
-	}
-	if burst > 64*1024 {
-		burst = 64 * 1024
-	}
+func newDirectSpeedLimiter(mgr *directManager) *directSpeedLimiter {
 	return &directSpeedLimiter{
-		rate:   rate,
-		burst:  burst,
-		tokens: 0,
-		last:   time.Now(),
+		mgr:  mgr,
+		last: time.Now(),
 	}
+}
+
+func directReadChunkSize(kbps int) int {
+	const maxBuf = 64 * 1024
+	if kbps <= 0 || kbps >= 256 {
+		return maxBuf
+	}
+	chunk := (kbps * 1024) / 4
+	if chunk < 4096 {
+		chunk = 4096
+	}
+	if chunk > maxBuf {
+		chunk = maxBuf
+	}
+	return chunk
+}
+
+func (l *directSpeedLimiter) currentReadChunkSize() int {
+	if l == nil || l.mgr == nil {
+		return 64 * 1024
+	}
+	kbps, _ := l.mgr.currentSpeedLimit()
+	return directReadChunkSize(kbps)
 }
 
 func (l *directSpeedLimiter) wait(ctx context.Context, n int) error {
-	if l == nil || n <= 0 {
+	if l == nil || l.mgr == nil || n <= 0 {
+		return nil
+	}
+	kbps, notifyCh := l.mgr.currentSpeedLimit()
+	if kbps <= 0 {
+		l.lastKBps = 0
+		l.rate = 0
+		l.tokens = 0
+		l.last = time.Now()
 		return nil
 	}
 	now := time.Now()
-	elapsed := now.Sub(l.last).Seconds()
-	l.last = now
-	if elapsed > 0 {
-		l.tokens += elapsed * l.rate
-		if l.tokens > l.burst {
-			l.tokens = l.burst
+	if kbps != l.lastKBps {
+		l.lastKBps = kbps
+		l.rate = float64(kbps) * 1024
+		l.burst = l.rate / 4
+		if l.burst < 4096 {
+			l.burst = 4096
+		}
+		if l.burst > 64*1024 {
+			l.burst = 64 * 1024
+		}
+		l.tokens = 0
+		l.last = now
+	} else {
+		elapsed := now.Sub(l.last).Seconds()
+		l.last = now
+		if elapsed > 0 {
+			l.tokens += elapsed * l.rate
+			if l.tokens > l.burst {
+				l.tokens = l.burst
+			}
 		}
 	}
 	l.tokens -= float64(n)
@@ -571,6 +648,11 @@ func (l *directSpeedLimiter) wait(ctx context.Context, n int) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-notifyCh:
+		// Speed limit changed mid-transfer; wake immediately so the new cap applies on the next chunk.
+		l.last = time.Now()
+		l.tokens = 0
+		return nil
 	case <-timer.C:
 		l.last = time.Now()
 		l.tokens = 0
@@ -662,7 +744,7 @@ func formatPixeldrainHTTPError(status int, body []byte) error {
 	return fmt.Errorf("Pixeldrain returned HTTP %d", status)
 }
 
-func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL, destDir string, cand indexer.GetComicsDownloadCandidate, speedLimitKBps int) (int64, int64, error) {
+func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL, destDir string, cand indexer.GetComicsDownloadCandidate) (int64, int64, error) {
 	resolvedURL := cand.URL
 	if cand.Host == "pixeldrain" {
 		var err error
@@ -719,6 +801,9 @@ func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL,
 		return 0, 0, fmt.Errorf("archive size (%d bytes) exceeds maximum allowed limit", dlResp.ContentLength)
 	}
 
+	if st, statErr := os.Lstat(destDir); statErr == nil && st.Mode()&os.ModeSymlink != 0 {
+		return 0, 0, errors.New("refusing to write into symlinked direct download directory")
+	}
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return 0, 0, fmt.Errorf("create download directory: %w", err)
 	}
@@ -740,17 +825,7 @@ func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL,
 		totalBytes = 0
 	}
 
-	limiter := newDirectSpeedLimiter(speedLimitKBps)
-	bufSize := 64 * 1024
-	if speedLimitKBps > 0 && speedLimitKBps < 256 {
-		chunk := (speedLimitKBps * 1024) / 4
-		if chunk < 4096 {
-			chunk = 4096
-		}
-		if chunk < bufSize {
-			bufSize = chunk
-		}
-	}
+	limiter := newDirectSpeedLimiter(s.direct)
 
 	var (
 		downloaded  int64
@@ -758,7 +833,7 @@ func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL,
 		windowStart = time.Now()
 		lastDBFlush = time.Now()
 		headerBuf   = make([]byte, 0, 16)
-		buf         = make([]byte, bufSize)
+		buf         = make([]byte, 64*1024)
 		copyErr     error
 	)
 
@@ -774,7 +849,8 @@ func (s *Service) streamDirectCandidate(ctx context.Context, id, title, pageURL,
 			copyErr = ctx.Err()
 			break
 		}
-		n, rErr := dlResp.Body.Read(buf)
+		readLen := limiter.currentReadChunkSize()
+		n, rErr := dlResp.Body.Read(buf[:readLen])
 		if n > 0 {
 			if downloaded+int64(n) > maxDirectDownloadBytes {
 				copyErr = errors.New("downloaded archive exceeded maximum allowed size limit")
@@ -963,7 +1039,7 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 		if ctx.Err() != nil {
 			return
 		}
-		totalBytes, downloaded, lastErr = s.streamDirectCandidate(ctx, id, title, pageURL, destDir, cand, cfg.speedLimitKBps)
+		totalBytes, downloaded, lastErr = s.streamDirectCandidate(ctx, id, title, pageURL, destDir, cand)
 		if lastErr == nil {
 			break
 		}
@@ -975,6 +1051,8 @@ func (s *Service) runDirectDownload(ctx context.Context, doneCh chan struct{}, i
 				"id", id, "title", title, "failed_host", cand.Host, "next_host", candidates[i+1].Host, "error", redact.Error(lastErr))
 			if rmErr := s.safeRemoveDirectDir(ctx, destDir, rootDir); rmErr != nil {
 				slog.Warn("failed to clean partial dir before fallback candidate", "id", id, "error", rmErr)
+				lastErr = fmt.Errorf("clean partial download directory before fallback: %w", rmErr)
+				break
 			}
 			s.direct.mu.Lock()
 			s.direct.liveProgress[id] = directLiveProgress{}

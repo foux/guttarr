@@ -559,3 +559,111 @@ func TestDirectDownloadAutoResumeOnRestartAndSpeedLimit(t *testing.T) {
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, elapsed, 200*time.Millisecond, "256 KB/s speed limit must throttle a ~96 KiB download")
 }
+
+func TestDirectDownloadRestartRecoveryRejectsSymlinkDest(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "ddl_symlink_recovery.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	rootDir := filepath.Join(tmp, "ddl-root")
+	require.NoError(t, os.MkdirAll(rootDir, 0o755))
+	outsideDir := filepath.Join(tmp, "outside-secret")
+	require.NoError(t, os.MkdirAll(outsideDir, 0o755))
+	sentinel := filepath.Join(outsideDir, "keep.txt")
+	require.NoError(t, os.WriteFile(sentinel, []byte("untouched"), 0o644))
+
+	symlinkDest := filepath.Join(rootDir, "dl-symlink")
+	require.NoError(t, os.Symlink(outsideDir, symlinkDest))
+
+	_, err = db.ExecContext(ctx, `
+		UPDATE getcomics_config SET enabled = 1, download_dir = ? WHERE id = 1`, rootDir)
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO direct_downloads (id, title, source_name, page_url, root_dir, dest_dir, status, created_at, updated_at)
+		VALUES ('dl-symlink', 'Symlink Job #1', 'GetComics', 'https://getcomics.org/test/', ?, ?, 'downloading', ?, ?)`,
+		rootDir, symlinkDest, now, now)
+	require.NoError(t, err)
+
+	svc := downloader.NewService(db, http.DefaultClient)
+	svc.SetDataDir(tmp)
+	svc.StartDirectManager(ctx)
+
+	errItem := waitForDirectStatus(t, svc, "error", 3*time.Second)
+	assert.Equal(t, "dl-symlink", errItem.ID)
+	assert.Contains(t, errItem.ErrorMessage, "symlink")
+	data, readErr := os.ReadFile(sentinel)
+	require.NoError(t, readErr)
+	assert.Equal(t, "untouched", string(data))
+}
+
+func TestDirectDownloadLiveSpeedLimitUpdateInFlight(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "ddl_live_speed.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	// ~128 KiB uncompressed CBZ: at 16 KB/s this would take ~8s if speed limit couldn't be lifted live.
+	var bigBuf bytes.Buffer
+	zw := zip.NewWriter(&bigBuf)
+	w, err := zw.CreateHeader(&zip.FileHeader{Name: "page001.jpg", Method: zip.Store})
+	require.NoError(t, err)
+	_, err = w.Write(bytes.Repeat([]byte("B"), 128*1024))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	bigCBZ := bigBuf.Bytes()
+
+	startedCh := make(chan struct{}, 1)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/live-speed/":
+			_, _ = w.Write([]byte(`<a href="` + srv.URL + `/dl/live.cbz" title="DOWNLOAD NOW">DOWNLOAD NOW</a>`))
+		case "/dl/live.cbz":
+			select {
+			case startedCh <- struct{}{}:
+			default:
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(bigCBZ)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	_, err = db.ExecContext(ctx, `
+		UPDATE getcomics_config SET enabled = 1, base_url = ?, speed_limit_kbps = 16, max_concurrent = 1 WHERE id = 1`, srv.URL)
+	require.NoError(t, err)
+
+	svc := downloader.NewService(db, srv.Client())
+	svc.SetDataDir(tmp)
+	svc.SetAllowPrivateDirectDownloadsForTest(true)
+	svc.StartDirectManager(ctx)
+
+	start := time.Now()
+	_, err = svc.GrabRelease(ctx, downloader.GrabInput{
+		Title:       "Live Speed Comic #1",
+		Indexer:     "GetComics",
+		Protocol:    "ddl",
+		DownloadURL: srv.URL + "/live-speed/",
+	})
+	require.NoError(t, err)
+
+	select {
+	case <-startedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for download request to start")
+	}
+	// Let the first throttled chunk sleep begin, then lift the speed limit live to unlimited (0).
+	time.Sleep(100 * time.Millisecond)
+	svc.SetDirectSpeedLimit(0)
+
+	done := waitForDirectStatus(t, svc, "completed", 3*time.Second)
+	assert.Equal(t, "completed", done.Status)
+	assert.Less(t, time.Since(start), 2*time.Second, "lifting speed limit to 0 mid-download must wake and finish immediately")
+}

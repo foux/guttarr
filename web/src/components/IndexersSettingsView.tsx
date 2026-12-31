@@ -411,10 +411,16 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
                 disabled={!isAdmin}
                 value={getcomics.speed_limit_kbps}
                 onChange={(e) => {
-                  const parsed = Number.parseInt(e.target.value || '0', 10);
+                  const raw = e.target.value.trim();
+                  if (raw === '') {
+                    setGetcomics({ ...getcomics, speed_limit_kbps: 0 });
+                    return;
+                  }
+                  const parsed = Number(raw);
                   setGetcomics({
                     ...getcomics,
-                    speed_limit_kbps: Number.isNaN(parsed) || parsed < 0 ? 0 : parsed,
+                    speed_limit_kbps:
+                      Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0,
                   });
                 }}
                 placeholder="0 (unlimited)"

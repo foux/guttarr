@@ -318,6 +318,9 @@ func (s *Server) registerIndexerRoutes() {
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
+		if s.downloaders != nil {
+			s.downloaders.SetDirectSpeedLimit(updated.SpeedLimitKBps)
+		}
 		return &GetComicsConfigOutput{Body: updated}, nil
 	})
 
