@@ -191,4 +191,21 @@ func TestOneShotScanRefreshAndManualOverride(t *testing.T) {
 	badType := "invalid"
 	_, err = libSvc.UpdateIssue(ctx, origIssueID, library.UpdateIssueInput{IssueType: &badType})
 	assert.ErrorIs(t, err, library.ErrValidation)
+
+	// Manually retyping a regular issue to "special" must NOT cause RefreshSeries to duplicate it.
+	specialType := "special"
+	_, err = libSvc.UpdateIssue(ctx, origIssueID, library.UpdateIssueInput{IssueType: &specialType})
+	require.NoError(t, err)
+	afterRetypeRefresh, err := libSvc.RefreshSeries(ctx, sr.ID)
+	require.NoError(t, err)
+	require.Len(t, afterRetypeRefresh.Issues, 2, "RefreshSeries must update retyped issue via external_id instead of inserting a duplicate")
+	foundRetyped := false
+	for _, it := range afterRetypeRefresh.Issues {
+		if it.ID == origIssueID {
+			foundRetyped = true
+			assert.Equal(t, "special", it.IssueType)
+			assert.NotNil(t, it.File, "attached file must stay on the manually retyped issue")
+		}
+	}
+	assert.True(t, foundRetyped)
 }

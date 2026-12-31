@@ -476,7 +476,7 @@ func normalizeIssueKey(num string) string {
 }
 
 func matchFileAgainstIssues(fileName string, issues []issueCandidateRow, seriesTitles ...string) (issueID string, alreadyOnDisk bool) {
-	baseNoExt := strings.TrimSuffix(filepath.Base(fileName), filepath.Ext(fileName))
+	baseNoExt := reTrailingExt.ReplaceAllString(filepath.Base(strings.TrimSpace(fileName)), "")
 	parsed := indexer.ParseReleaseTitle(baseNoExt)
 
 	// 1. Primary: explicit parsed issue number (T03, #3, Vol.3, HS1, INT1) when not a pack.
@@ -561,7 +561,7 @@ func matchOneShotFallback(fileName, downloadTitle string, singleStem bool, serie
 	}
 
 	isCleanNumberless := func(raw string) bool {
-		base := strings.TrimSuffix(filepath.Base(strings.TrimSpace(raw)), filepath.Ext(strings.TrimSpace(raw)))
+		base := reTrailingExt.ReplaceAllString(filepath.Base(strings.TrimSpace(raw)), "")
 		if base == "" {
 			return true
 		}

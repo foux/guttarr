@@ -3,6 +3,7 @@ package automation
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -151,8 +152,21 @@ type rssSeriesMeta struct {
 	id            string
 	title         string
 	providerTitle string
+	aliases       []string
 	monitored     bool
 	effectiveLang string // uppercase ISO 639-1, e.g. "FR", "EN", ""
+}
+
+func (m rssSeriesMeta) allTitles() []string {
+	out := make([]string, 0, 2+len(m.aliases))
+	if m.title != "" {
+		out = append(out, m.title)
+	}
+	if m.providerTitle != "" && m.providerTitle != m.title {
+		out = append(out, m.providerTitle)
+	}
+	out = append(out, m.aliases...)
+	return out
 }
 
 type rssIssueRow struct {
@@ -201,6 +215,9 @@ func (s *Service) loadRSSMatchingContext(ctx context.Context) (
 			sm.providerTitle = provTitle
 			sm.monitored = mon == 1
 			sm.effectiveLang = strings.ToUpper(strings.TrimSpace(lang))
+			if trimmed := strings.TrimSpace(aliasesRaw); trimmed != "" && trimmed != "[]" {
+				_ = json.Unmarshal([]byte(trimmed), &sm.aliases)
+			}
 			seriesByID[sm.id] = sm
 			seriesCandidates = appendSeriesCandidates(seriesCandidates, sm.id, sm.title, aliasesRaw, publisher)
 			if provTitle != "" && provTitle != sm.title {
@@ -548,7 +565,7 @@ func (s *Service) executeRSSSync(ctx context.Context, cfg RSSSyncSettings, dryRu
 		}
 
 		// Single issue match.
-		matched := matchRSSSingleIssue(rel, []string{sm.title, sm.providerTitle}, issues)
+		matched := matchRSSSingleIssue(rel, sm.allTitles(), issues)
 		if matched == nil {
 			d.Decision = "unmatched"
 			d.Reason = "Series matched, but no matching issue number/title"

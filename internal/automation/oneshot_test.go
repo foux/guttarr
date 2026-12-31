@@ -170,6 +170,12 @@ func TestOneShotSmartSearchRSSInspectAndImport(t *testing.T) {
 	require.Len(t, hsInsp.Files, 1)
 	assert.Equal(t, "i-hs1", hsInsp.Files[0].IssueID, "explicit torrent title HS1 must win before one-shot fallback")
 
+	// Dotted download title ("Carbone & Silicium.HS1") must NOT strip ".HS1" as an archive extension.
+	dottedHSInsp, err := autoSvc.InspectDownload(ctx, "", "Carbone & Silicium.HS1", hsDir)
+	require.NoError(t, err)
+	require.Len(t, dottedHSInsp.Files, 1)
+	assert.Equal(t, "i-hs1", dottedHSInsp.Files[0].IssueID, "dotted .HS1 suffix must be preserved and matched as special")
+
 	// 6. Conflicting standalone number ("Carbone & Silicium 02 (2020).cbz") must NOT match the one-shot!
 	badNumDir := filepath.Join(t.TempDir(), "Carbone & Silicium 02 (2020)")
 	require.NoError(t, os.MkdirAll(badNumDir, 0o750))

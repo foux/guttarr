@@ -775,6 +775,68 @@ func (s *Service) RefreshSeries(ctx context.Context, id string) (*SeriesDetail, 
 			}
 		}
 
+		// Fallback by provider external_id: if an administrator manually retyped an existing issue
+		// (e.g. volume -> special, omnibus, or issue), update that row in-place while preserving its
+		// corrected issue_type instead of inserting a duplicate row with the same external_id.
+		if rowsUpdated == 0 && iss.ExternalID != "" {
+			var extMatchedID, extMatchedType string
+			if err := s.db.QueryRowContext(ctx, `
+				SELECT i.id, i.issue_type
+				FROM issues i
+				JOIN issue_external_ids ie ON ie.issue_id = i.id
+				WHERE i.series_id = ? AND ie.provider = ? AND ie.external_id = ?
+				LIMIT 1`,
+				id, current.PrimaryMetadataProvider, iss.ExternalID,
+			).Scan(&extMatchedID, &extMatchedType); err == nil && extMatchedID != "" {
+				if _, err := s.db.ExecContext(ctx, `
+					UPDATE issues
+					SET title = COALESCE(NULLIF(?, ''), title),
+					    summary = COALESCE(NULLIF(?, ''), summary),
+					    release_date = COALESCE(NULLIF(?, ''), release_date),
+					    isbn = COALESCE(NULLIF(?, ''), isbn),
+					    writers = CASE WHEN ? = 1 THEN ? ELSE writers END,
+					    artists = CASE WHEN ? = 1 THEN ? ELSE artists END,
+					    inkers = CASE WHEN ? = 1 THEN ? ELSE inkers END,
+					    colorists = CASE WHEN ? = 1 THEN ? ELSE colorists END,
+					    letterers = CASE WHEN ? = 1 THEN ? ELSE letterers END,
+					    cover_artists = CASE WHEN ? = 1 THEN ? ELSE cover_artists END,
+					    editors = CASE WHEN ? = 1 THEN ? ELSE editors END,
+					    translators = CASE WHEN ? = 1 THEN ? ELSE translators END,
+					    imprint = COALESCE(NULLIF(?, ''), imprint),
+					    genres = COALESCE(NULLIF(?, ''), genres),
+					    tags = COALESCE(NULLIF(?, ''), tags),
+					    age_rating = COALESCE(NULLIF(?, ''), age_rating),
+					    characters = COALESCE(NULLIF(?, ''), characters),
+					    teams = COALESCE(NULLIF(?, ''), teams),
+					    locations = COALESCE(NULLIF(?, ''), locations),
+					    story_arc = COALESCE(NULLIF(?, ''), story_arc),
+					    story_arc_number = COALESCE(NULLIF(?, ''), story_arc_number),
+					    community_rating = CASE WHEN ? > 0 THEN ? ELSE community_rating END,
+					    cover_url = COALESCE(NULLIF(?, ''), cover_url),
+					    sort_order = ?, updated_at = ?
+					WHERE id = ?`,
+					iss.Title, iss.Summary, iss.ReleaseDate, iss.ISBN,
+					replaceCreators, iss.Writers,
+					replaceCreators, iss.Artists,
+					replaceCreators, iss.Inkers,
+					replaceCreators, iss.Colorists,
+					replaceCreators, iss.Letterers,
+					replaceCreators, iss.CoverArtists,
+					replaceCreators, iss.Editors,
+					replaceCreators, iss.Translators,
+					iss.Imprint,
+					iss.Genres, iss.Tags, iss.AgeRating, iss.Characters, iss.Teams, iss.Locations,
+					iss.StoryArc, iss.StoryArcNumber, iss.CommunityRating, iss.CommunityRating,
+					iss.CoverURL, iss.SortOrder, now,
+					extMatchedID,
+				); err != nil {
+					return nil, err
+				}
+				rowsUpdated = 1
+				effectiveIssueType = extMatchedType
+			}
+		}
+
 		if rowsUpdated == 0 {
 			issueID := uuid.NewString()
 			monIssue := current.Monitored && shouldMonitorNewIssueOnRefresh(effectiveIssueType, iss.ReleaseDate, effectiveRule, current.CreatedAt)

@@ -790,7 +790,7 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 					continue
 				}
 			} else {
-				matched := matchRSSSingleIssue(*rel, []string{sm.title, sm.providerTitle}, issuesBySeries[w.seriesID])
+				matched := matchRSSSingleIssue(*rel, sm.allTitles(), issuesBySeries[w.seriesID])
 				if matched == nil || matched.id != w.issueID {
 					continue
 				}
