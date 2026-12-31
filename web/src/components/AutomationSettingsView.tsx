@@ -608,8 +608,8 @@ export function AutomationSettingsView({ isAdmin }: Props) {
                   </span>
                 </div>
                 <p className="mt-0.5 text-xs text-zinc-400">
-                  Live evaluation of recent releases from Prowlarr &amp; enabled indexers against
-                  monitored wanted issues. Nothing is downloaded in preview mode.
+                  Live evaluation of recent releases from Prowlarr, enabled indexers &amp; GetComics
+                  against monitored wanted issues. Nothing is downloaded in preview mode.
                 </p>
               </div>
               <button
@@ -738,15 +738,25 @@ export function AutomationSettingsView({ isAdmin }: Props) {
                                 </td>
                                 <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px]">
                                   <div>
-                                    <span className="text-amber-300">
-                                      {(it.parsed.format || 'unknown').toUpperCase()}
-                                    </span>
+                                    {it.parsed.format && it.parsed.format !== 'unknown' ? (
+                                      <span className="text-amber-300">
+                                        {it.parsed.format.toUpperCase()}
+                                      </span>
+                                    ) : (
+                                      <span className="text-zinc-500">—</span>
+                                    )}
                                     {it.parsed.language ? ` · ${it.parsed.language}` : ''}
                                   </div>
-                                  <div className="text-zinc-400">
-                                    {it.protocol === 'usenet'
-                                      ? 'Usenet'
-                                      : `${it.seeders} seeders`}
+                                  <div className="mt-0.5 text-zinc-400">
+                                    {it.protocol === 'ddl' ? (
+                                      <span className="inline-flex items-center rounded-full border border-teal-500/35 bg-teal-500/15 px-2 py-0.5 text-[10px] font-semibold text-teal-300">
+                                        DIRECT
+                                      </span>
+                                    ) : it.protocol === 'usenet' ? (
+                                      'Usenet'
+                                    ) : (
+                                      `${it.seeders} seeders`
+                                    )}
                                   </div>
                                 </td>
                                 <td className="px-3.5 py-2.5">

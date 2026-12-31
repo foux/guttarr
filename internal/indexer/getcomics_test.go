@@ -269,3 +269,92 @@ func TestIsAllowedGetComicsURL(t *testing.T) {
 	assert.False(t, indexer.IsAllowedGetComicsURL("https://getcomics.org.evil.com/dc/batman-1/", "https://getcomics.org"))
 	assert.False(t, indexer.IsAllowedGetComicsURL("http://127.0.0.1:8080/secret", "https://getcomics.org"))
 }
+
+const sampleGetComicsRSSXML = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>GetComics</title>
+    <item>
+      <title>Absolute Batman #25 (2026)</title>
+      <link>BASE_URL/dc/absolute-batman-25-2026/</link>
+      <pubDate>Wed, 30 Dec 2026 22:11:29 +0000</pubDate>
+      <guid isPermaLink="false">https://getcomics.org/?p=414824</guid>
+      <description><![CDATA[<p>GetComics.info ~</p><p style="text-align: center;"><strong>Year : </strong>2026 &#124; <strong>Size :</strong> 54 MB</p><p>Synopsis here</p>]]></description>
+    </item>
+    <item>
+      <title>2026.12.30 Weekly Pack</title>
+      <link>BASE_URL/other-comics/2026-12-30-weekly-pack/</link>
+      <pubDate>Wed, 30 Dec 2026 21:58:50 +0000</pubDate>
+      <guid isPermaLink="false">https://getcomics.org/?p=414806</guid>
+      <description><![CDATA[<p><strong>Year : </strong>2026 | <strong>Size :</strong> - MB</p>]]></description>
+    </item>
+    <item>
+      <title>Foreign Phishing Item #1 (2026)</title>
+      <link>https://evil.example.com/fake/</link>
+      <pubDate>Wed, 30 Dec 2026 21:00:00 +0000</pubDate>
+      <guid isPermaLink="false">https://evil.example.com/?p=999</guid>
+      <description><![CDATA[Year : 2026 | Size : 10 MB]]></description>
+    </item>
+  </channel>
+</rss>`
+
+func TestFetchRSSFeedIncludesGetComicsWhenEnabled(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "gc_rss.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	var hits atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		assert.Equal(t, "/feed/", r.URL.Path)
+		w.Header().Set("Content-Type", "application/rss+xml; charset=UTF-8")
+		_, _ = w.Write([]byte(strings.ReplaceAll(sampleGetComicsRSSXML, "BASE_URL", srv.URL)))
+	}))
+	defer srv.Close()
+
+	svc := indexer.NewService(db, srv.Client())
+	svc.SetAllowPrivateGetComicsForTest(true)
+
+	// Disabled by default -> zero requests and empty feed.
+	_, err = svc.UpdateGetComicsConfig(ctx, indexer.GetComicsConfig{
+		Enabled:         false,
+		BaseURL:         srv.URL,
+		RemoveCompleted: true,
+		MaxConcurrent:   1,
+	})
+	require.NoError(t, err)
+	disabledFeed, err := svc.FetchRSSFeed(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, disabledFeed)
+	assert.Equal(t, int32(0), hits.Load())
+
+	// Enabled -> fetches /feed/, normalizes WordPress ?p= GUID to getcomics:<id>, extracts size, drops foreign links.
+	_, err = svc.UpdateGetComicsConfig(ctx, indexer.GetComicsConfig{
+		Enabled:         true,
+		BaseURL:         srv.URL,
+		RemoveCompleted: true,
+		MaxConcurrent:   1,
+	})
+	require.NoError(t, err)
+
+	feed, err := svc.FetchRSSFeed(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), hits.Load())
+	require.Len(t, feed, 2)
+
+	assert.Equal(t, "getcomics:414824", feed[0].GUID)
+	assert.Equal(t, "Absolute Batman #25 (2026)", feed[0].Title)
+	assert.Equal(t, "GetComics", feed[0].Indexer)
+	assert.Equal(t, "ddl", feed[0].Protocol)
+	assert.Equal(t, srv.URL+"/dc/absolute-batman-25-2026/", feed[0].DownloadURL)
+	assert.Equal(t, int64(54*1024*1024), feed[0].SizeBytes)
+	assert.Equal(t, "2026-12-30T22:11:29Z", feed[0].PublishDate)
+	assert.Equal(t, "EN", feed[0].Parsed.Language)
+	assert.Equal(t, "25", feed[0].Parsed.IssueNumber)
+
+	// "- MB" size gracefully yields 0 bytes.
+	assert.Equal(t, "getcomics:414806", feed[1].GUID)
+	assert.Equal(t, int64(0), feed[1].SizeBytes)
+}

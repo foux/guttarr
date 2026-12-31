@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"database/sql"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -49,6 +50,7 @@ type GetComicsConfig struct {
 
 var (
 	reGetComicsPostID   = regexp.MustCompile(`^post-(\d+)$`)
+	reGetComicsGUIDID   = regexp.MustCompile(`[?&]p=(\d+)(?:&|$)`)
 	reGetComicsSize     = regexp.MustCompile(`(?i)\bsize\s*:\s*(\d+(?:\.\d+)?)\s*(kb|mb|gb|tb|b)\b`)
 	getComicsLookupIP   = func(ctx context.Context, host string) ([]net.IPAddr, error) { return net.DefaultResolver.LookupIPAddr(ctx, host) }
 	getComicsBaseDialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -376,6 +378,126 @@ func (s *Service) searchGetComics(ctx context.Context, cfg *GetComicsConfig, que
 	}
 
 	return parseGetComicsSearchHTML(bodyStr, cfg.BaseURL)
+}
+
+type getComicsRSSDocument struct {
+	Channel struct {
+		Items []struct {
+			Title       string `xml:"title"`
+			Link        string `xml:"link"`
+			GUID        string `xml:"guid"`
+			PubDate     string `xml:"pubDate"`
+			Description string `xml:"description"`
+		} `xml:"item"`
+	} `xml:"channel"`
+}
+
+func (s *Service) fetchGetComicsRSS(ctx context.Context, cfg *GetComicsConfig) ([]Release, error) {
+	feedURL := strings.TrimRight(cfg.BaseURL, "/") + "/feed/"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", GetComicsUserAgent)
+	req.Header.Set("Accept", "application/rss+xml, application/xml, text/xml")
+
+	resp, err := s.getComicsHTTPClient().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("getcomics rss unreachable: %w", redact.Error(err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxGetComicsBytes))
+	if err != nil {
+		return nil, fmt.Errorf("read getcomics rss response: %w", err)
+	}
+	bodyStr := string(bodyBytes)
+	if DetectChallengeResponse(resp, bodyStr) {
+		return nil, fmt.Errorf("getcomics rss: %w", ErrChallengeBlocked)
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("getcomics rss HTTP %d", resp.StatusCode)
+	}
+
+	return parseGetComicsRSSXML(bodyBytes, cfg.BaseURL)
+}
+
+func parseGetComicsRSSXML(rawXML []byte, baseURL string) ([]Release, error) {
+	var doc getComicsRSSDocument
+	if err := xml.Unmarshal(rawXML, &doc); err != nil {
+		return nil, fmt.Errorf("parse getcomics rss XML: %w", err)
+	}
+	baseParsed, _ := url.Parse(strings.TrimSpace(baseURL))
+
+	out := make([]Release, 0, len(doc.Channel.Items))
+	for _, item := range doc.Channel.Items {
+		title := strings.TrimSpace(item.Title)
+		postURL := strings.TrimSpace(item.Link)
+		if title == "" || postURL == "" {
+			continue
+		}
+		if baseParsed != nil {
+			if resolved, err := baseParsed.Parse(postURL); err == nil {
+				postURL = resolved.String()
+			}
+		}
+		if !IsAllowedGetComicsURL(postURL, baseURL) {
+			continue
+		}
+
+		guid := normalizeGetComicsRSSGUID(item.GUID, postURL)
+
+		var sizeBytes int64
+		if desc := strings.TrimSpace(item.Description); desc != "" {
+			if parsedDesc, err := html.Parse(strings.NewReader(desc)); err == nil {
+				sizeBytes = parseGetComicsSizeBytes(nodeText(parsedDesc))
+			} else {
+				sizeBytes = parseGetComicsSizeBytes(desc)
+			}
+		}
+
+		parsed := ParseReleaseTitle(title)
+		if parsed.Language == "" {
+			parsed.Language = "EN"
+		}
+
+		out = append(out, Release{
+			GUID:        guid,
+			Title:       title,
+			Indexer:     "GetComics",
+			Protocol:    "ddl",
+			DownloadURL: postURL,
+			InfoURL:     postURL,
+			SizeBytes:   sizeBytes,
+			PublishDate: normalizeGetComicsRSSDate(item.PubDate),
+			Parsed:      parsed,
+		})
+	}
+	return out, nil
+}
+
+func normalizeGetComicsRSSGUID(rawGUID, fallbackURL string) string {
+	rawGUID = strings.TrimSpace(rawGUID)
+	if m := reGetComicsGUIDID.FindStringSubmatch(rawGUID); len(m) == 2 {
+		return "getcomics:" + m[1]
+	}
+	if rawGUID != "" {
+		return rawGUID
+	}
+	return fallbackURL
+}
+
+func normalizeGetComicsRSSDate(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	for _, layout := range []string{time.RFC1123Z, time.RFC1123, time.RFC3339, "2006-01-02"} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.UTC().Format(time.RFC3339)
+		}
+	}
+	return raw
 }
 
 func parseGetComicsSearchHTML(rawHTML, baseURL string) ([]Release, error) {
