@@ -29,6 +29,7 @@ type UpdateGetComicsInput struct {
 		PixeldrainEnabled *bool  `json:"pixeldrain_enabled,omitempty"`
 		SpeedLimitKBps    *int   `json:"speed_limit_kbps,omitempty"`
 		MaxConcurrent     int    `json:"max_concurrent,omitempty"`
+		MaxRetries        *int   `json:"max_retries,omitempty"`
 	}
 }
 
@@ -308,6 +309,10 @@ func (s *Server) registerIndexerRoutes() {
 			if maxConc == 0 {
 				maxConc = existing.MaxConcurrent
 			}
+			maxRetries := existing.MaxRetries
+			if in.Body.MaxRetries != nil {
+				maxRetries = *in.Body.MaxRetries
+			}
 
 			saved, err := s.indexers.UpdateGetComicsConfig(ctx, indexer.GetComicsConfig{
 				Enabled:           in.Body.Enabled,
@@ -317,6 +322,7 @@ func (s *Server) registerIndexerRoutes() {
 				PixeldrainEnabled: pixeldrainEnabled,
 				SpeedLimitKBps:    speedLimitKBps,
 				MaxConcurrent:     maxConc,
+				MaxRetries:        maxRetries,
 			})
 			if err != nil {
 				return huma.Error400BadRequest(err.Error())

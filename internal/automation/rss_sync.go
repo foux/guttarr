@@ -273,22 +273,63 @@ func (s *Service) loadRSSMatchingContext(ctx context.Context) (
 	})
 
 	// 3. Load previously grabbed GUIDs & titles for duplicate prevention.
-	hRows, err := s.db.QueryContext(ctx, `SELECT guid, release_title FROM download_history`)
+	// Active, imported, and user-deleted rows always block automatic re-grabs.
+	// Failed rows only block once cumulative failed attempts reach the configured retry limit,
+	// so a single failed download can be retried automatically without causing infinite re-grab loops.
+	retryCap := 3
+	if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(max_retries, 3) FROM getcomics_config WHERE id = 1").Scan(&retryCap); err != nil {
+		retryCap = 3
+	}
+	if retryCap < 1 {
+		retryCap = 1
+	}
+
+	hRows, err := s.db.QueryContext(ctx, `
+		SELECT guid, release_title, status, COALESCE(failed_attempts, 0)
+		FROM download_history`)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
+	failedGUIDAttempts := make(map[string]int)
+	failedTitleAttempts := make(map[string]int)
 	for hRows.Next() {
-		var guid, title string
-		if scanErr := hRows.Scan(&guid, &title); scanErr == nil {
-			if g := strings.TrimSpace(guid); g != "" {
+		var guid, title, status string
+		var attempts int
+		if scanErr := hRows.Scan(&guid, &title, &status, &attempts); scanErr == nil {
+			g := strings.TrimSpace(guid)
+			nt := normalizeForMatch(title)
+			if status == "failed" {
+				if attempts < 1 {
+					attempts = 1
+				}
+				if g != "" {
+					failedGUIDAttempts[g] += attempts
+				}
+				if nt != "" {
+					failedTitleAttempts[nt] += attempts
+				}
+				continue
+			}
+			if g != "" {
 				grabbedGUIDs[g] = true
 			}
-			if nt := normalizeForMatch(title); nt != "" {
+			if nt != "" {
 				grabbedTitles[nt] = true
 			}
 		}
 	}
 	_ = hRows.Close()
+
+	for g, cnt := range failedGUIDAttempts {
+		if cnt >= retryCap {
+			grabbedGUIDs[g] = true
+		}
+	}
+	for nt, cnt := range failedTitleAttempts {
+		if cnt >= retryCap {
+			grabbedTitles[nt] = true
+		}
+	}
 
 	return seriesCandidates, seriesByID, issuesBySeries, grabbedGUIDs, grabbedTitles, nil
 }

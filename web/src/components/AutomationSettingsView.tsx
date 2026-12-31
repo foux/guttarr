@@ -397,14 +397,20 @@ export function AutomationSettingsView({ isAdmin }: Props) {
         </div>
       </div>
 
-      {/* RSS Sync Rules */}
+      {/* Auto-Grab & Pack Rules (RSS Sync & Auto-Search Wanted) */}
       <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/60">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-5 py-3.5">
           <div>
-            <h2 className="text-sm font-semibold text-white">RSS Sync Rules</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-white">Auto-Grab &amp; Pack Rules</h2>
+              <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                RSS Sync &amp; Auto-Search Wanted
+              </span>
+            </div>
             <p className="mt-0.5 text-xs text-zinc-400">
-              Control how RSS Sync handles multi-volume packs and torrent seeder counts. Unsaved
-              changes can be tested immediately in the Dry-Run Preview.
+              Shared pack policy and seeder filter used by both RSS Sync and Auto-Search Wanted. In
+              Auto-Search Wanted, single-issue releases always take priority and packs are only
+              grabbed as a fallback (once per pack).
             </p>
           </div>
           {isAdmin && (

@@ -84,6 +84,17 @@ function renderImportBadge(item: QueueItem) {
       </span>
     );
   }
+  if (item.status === 'retrying') {
+    const label =
+      item.max_retries && item.max_retries > 0
+        ? `↻ Retrying ${item.retry_count ?? 1}/${item.max_retries}`
+        : '↻ Retrying';
+    return (
+      <span className="inline-flex rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
+        {label}
+      </span>
+    );
+  }
   if (item.status === 'queued') {
     return (
       <span className="inline-flex rounded-full border border-zinc-600/70 bg-zinc-800/80 px-2.5 py-0.5 text-[11px] font-medium text-zinc-300">
@@ -644,6 +655,14 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
                     >
                       <td className="px-4 py-2.5">
                         <div className="break-words font-mono text-zinc-100">{it.title}</div>
+                        {it.status === 'retrying' && it.error_message && (
+                          <div className="mt-0.5 text-[11px] text-amber-300/90">
+                            {it.error_message}
+                            {it.next_retry_at
+                              ? ` — retrying automatically at ${new Date(it.next_retry_at).toLocaleTimeString()}`
+                              : ' — retrying automatically'}
+                          </div>
+                        )}
                         {(it.import_detail || (it.file_count ?? 0) > 1) && (
                           <div
                             className={`mt-0.5 flex flex-wrap items-center gap-2 text-[11px] ${
@@ -745,6 +764,25 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
                                   Remove
                                 </button>
                               )}
+                            </div>
+                          ) : isDirect && it.status === 'retrying' ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isDirectBusy}
+                                onClick={() => void handleRetryDirect(it)}
+                                className="cursor-pointer rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                              >
+                                Retry Now
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isDirectBusy}
+                                onClick={() => void handleCancelDirect(it)}
+                                className="cursor-pointer rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1 text-[11px] font-medium text-red-200 hover:bg-red-500/25 disabled:opacity-50"
+                              >
+                                Cancel
+                              </button>
                             </div>
                           ) : isDirect && it.status === 'error' ? (
                             <div className="inline-flex items-center gap-1.5">

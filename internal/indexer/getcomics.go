@@ -47,6 +47,7 @@ type GetComicsConfig struct {
 	PixeldrainEnabled bool      `json:"pixeldrain_enabled"`
 	SpeedLimitKBps    int       `json:"speed_limit_kbps"`
 	MaxConcurrent     int       `json:"max_concurrent"`
+	MaxRetries        int       `json:"max_retries"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
@@ -198,9 +199,9 @@ func (s *Service) GetGetComicsConfig(ctx context.Context) (*GetComicsConfig, err
 	var cfg GetComicsConfig
 	var enabled, rem, pd int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT enabled, base_url, download_dir, remove_completed, pixeldrain_enabled, speed_limit_kbps, max_concurrent, updated_at
+		SELECT enabled, base_url, download_dir, remove_completed, pixeldrain_enabled, speed_limit_kbps, max_concurrent, COALESCE(max_retries, 3), updated_at
 		FROM getcomics_config WHERE id = 1`,
-	).Scan(&enabled, &cfg.BaseURL, &cfg.DownloadDir, &rem, &pd, &cfg.SpeedLimitKBps, &cfg.MaxConcurrent, &cfg.UpdatedAt)
+	).Scan(&enabled, &cfg.BaseURL, &cfg.DownloadDir, &rem, &pd, &cfg.SpeedLimitKBps, &cfg.MaxConcurrent, &cfg.MaxRetries, &cfg.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &GetComicsConfig{
 			Enabled:           false,
@@ -209,6 +210,7 @@ func (s *Service) GetGetComicsConfig(ctx context.Context) (*GetComicsConfig, err
 			PixeldrainEnabled: true,
 			SpeedLimitKBps:    0,
 			MaxConcurrent:     1,
+			MaxRetries:        3,
 		}, nil
 	}
 	if err != nil {
@@ -227,6 +229,11 @@ func (s *Service) GetGetComicsConfig(ctx context.Context) (*GetComicsConfig, err
 		cfg.MaxConcurrent = 1
 	} else if cfg.MaxConcurrent > 4 {
 		cfg.MaxConcurrent = 4
+	}
+	if cfg.MaxRetries < 0 {
+		cfg.MaxRetries = 0
+	} else if cfg.MaxRetries > 10 {
+		cfg.MaxRetries = 10
 	}
 	return &cfg, nil
 }
@@ -254,10 +261,25 @@ func (s *Service) UpdateGetComicsConfig(ctx context.Context, cfg GetComicsConfig
 			}
 		}
 		dlDir = filepath.Clean(dlDir)
+		var rbPath string
+		if rbErr := s.db.QueryRowContext(ctx, "SELECT COALESCE(recycle_bin_path, '') FROM file_management_settings WHERE id = 1").Scan(&rbPath); rbErr == nil {
+			rbPath = strings.TrimSpace(rbPath)
+			if rbPath != "" && filepath.IsAbs(rbPath) {
+				cleanRB := filepath.Clean(rbPath)
+				if dlDir == cleanRB ||
+					strings.HasPrefix(dlDir+string(filepath.Separator), cleanRB+string(filepath.Separator)) ||
+					strings.HasPrefix(cleanRB+string(filepath.Separator), dlDir+string(filepath.Separator)) {
+					return nil, errors.New("download_dir cannot overlap the configured Recycle Bin directory")
+				}
+			}
+		}
 	}
 
 	if cfg.SpeedLimitKBps < 0 {
 		return nil, errors.New("speed_limit_kbps must be 0 or greater")
+	}
+	if cfg.MaxRetries < 0 || cfg.MaxRetries > 10 {
+		return nil, errors.New("max_retries must be between 0 and 10")
 	}
 
 	maxConc := cfg.MaxConcurrent
@@ -283,8 +305,8 @@ func (s *Service) UpdateGetComicsConfig(ctx context.Context, cfg GetComicsConfig
 
 	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO getcomics_config (id, enabled, base_url, download_dir, remove_completed, pixeldrain_enabled, speed_limit_kbps, max_concurrent, updated_at)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO getcomics_config (id, enabled, base_url, download_dir, remove_completed, pixeldrain_enabled, speed_limit_kbps, max_concurrent, max_retries, updated_at)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			enabled = excluded.enabled,
 			base_url = excluded.base_url,
@@ -293,8 +315,9 @@ func (s *Service) UpdateGetComicsConfig(ctx context.Context, cfg GetComicsConfig
 			pixeldrain_enabled = excluded.pixeldrain_enabled,
 			speed_limit_kbps = excluded.speed_limit_kbps,
 			max_concurrent = excluded.max_concurrent,
+			max_retries = excluded.max_retries,
 			updated_at = excluded.updated_at`,
-		enInt, baseURL, dlDir, remInt, pdInt, cfg.SpeedLimitKBps, maxConc, now,
+		enInt, baseURL, dlDir, remInt, pdInt, cfg.SpeedLimitKBps, maxConc, cfg.MaxRetries, now,
 	)
 	if err != nil {
 		return nil, err

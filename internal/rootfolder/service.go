@@ -96,10 +96,26 @@ func (s *Service) List(ctx context.Context) ([]RootFolder, error) {
 	return folders, rows.Err()
 }
 
+func (s *Service) validateNotOverlappingRecycleBin(ctx context.Context, rootPath string) error {
+	binPath, _, err := files.LoadRecycleBinConfig(ctx, s.db)
+	if err != nil || binPath == "" {
+		return nil
+	}
+	cleanRoot := filepath.Clean(rootPath)
+	cleanBin := filepath.Clean(binPath)
+	if cleanRoot == cleanBin || files.EnsurePathConfined(cleanBin, cleanRoot, false) == nil {
+		return fmt.Errorf("%w: root folder path cannot overlap the configured Recycle Bin directory", ErrValidation)
+	}
+	return nil
+}
+
 // Create validates and inserts a new root folder.
 func (s *Service) Create(ctx context.Context, in CreateInput) (*RootFolder, error) {
 	rf, err := normalizeInput(in)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.validateNotOverlappingRecycleBin(ctx, rf.Path); err != nil {
 		return nil, err
 	}
 
@@ -133,6 +149,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*RootFolder, erro
 func (s *Service) Update(ctx context.Context, id string, in UpdateInput) (*RootFolder, error) {
 	rf, err := normalizeInput(in)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.validateNotOverlappingRecycleBin(ctx, rf.Path); err != nil {
 		return nil, err
 	}
 

@@ -272,7 +272,7 @@ func TestDirectDownloadBodyIdleTimeoutAndRootChangeCleanup(t *testing.T) {
 	rootA := filepath.Join(tmp, "root-a")
 	rootB := filepath.Join(tmp, "root-b")
 	_, err = db.ExecContext(ctx, `
-		UPDATE getcomics_config SET enabled = 1, base_url = ?, download_dir = ?, remove_completed = 1, max_concurrent = 1 WHERE id = 1`,
+		UPDATE getcomics_config SET enabled = 1, base_url = ?, download_dir = ?, remove_completed = 1, max_concurrent = 1, max_retries = 0 WHERE id = 1`,
 		srv.URL, rootA)
 	require.NoError(t, err)
 

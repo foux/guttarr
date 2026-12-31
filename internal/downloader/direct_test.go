@@ -475,7 +475,7 @@ func TestDirectDownloadPixeldrainFallbackAndToggle(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, svc.RemoveDirectDownload(ctx, fbItem.ID, true))
 
-	// 4. Pixeldrain JSON error (e.g., 429 bandwidth limit) surfaces cleanly in error_message.
+	// 4. Pixeldrain JSON error (e.g., 429 bandwidth limit) surfaces cleanly and schedules an automatic retry.
 	_, err = svc.GrabRelease(ctx, downloader.GrabInput{
 		Title:       "Rate Limited Comic #1",
 		Indexer:     "GetComics",
@@ -484,7 +484,7 @@ func TestDirectDownloadPixeldrainFallbackAndToggle(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	rlItem := waitForDirectStatus(t, svc, "error", 5*time.Second)
+	rlItem := waitForDirectStatus(t, svc, "retrying", 5*time.Second)
 	assert.Contains(t, rlItem.ErrorMessage, "HTTP 429")
 	assert.Contains(t, rlItem.ErrorMessage, "Bandwidth limit exceeded")
 }
@@ -666,4 +666,147 @@ func TestDirectDownloadLiveSpeedLimitUpdateInFlight(t *testing.T) {
 	done := waitForDirectStatus(t, svc, "completed", 3*time.Second)
 	assert.Equal(t, "completed", done.Status)
 	assert.Less(t, time.Since(start), 2*time.Second, "lifting speed limit to 0 mid-download must wake and finish immediately")
+}
+
+func TestDirectDownloadAutoRetryTransientAndExhaustion(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "ddl_retries.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	cbzBytes := makeTestCBZBytes(t)
+	var flakyHits, deadHits, permHits, retryNowHits atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/flaky/":
+			_, _ = w.Write([]byte(`<a href="` + srv.URL + `/dl/flaky.cbz" title="DOWNLOAD NOW">DOWNLOAD NOW</a>`))
+		case "/dl/flaky.cbz":
+			n := flakyHits.Add(1)
+			if n <= 2 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(cbzBytes)
+		case "/dead/":
+			_, _ = w.Write([]byte(`<a href="` + srv.URL + `/dl/dead.cbz" title="DOWNLOAD NOW">DOWNLOAD NOW</a>`))
+		case "/dl/dead.cbz":
+			deadHits.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/perm/":
+			_, _ = w.Write([]byte(`<a href="` + srv.URL + `/dl/perm.cbz" title="DOWNLOAD NOW">DOWNLOAD NOW</a>`))
+		case "/dl/perm.cbz":
+			permHits.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		case "/retrynow/":
+			_, _ = w.Write([]byte(`<a href="` + srv.URL + `/dl/retrynow.cbz" title="DOWNLOAD NOW">DOWNLOAD NOW</a>`))
+		case "/dl/retrynow.cbz":
+			n := retryNowHits.Add(1)
+			if n == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(cbzBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	_, err = db.ExecContext(ctx, `
+		UPDATE getcomics_config SET enabled = 1, base_url = ?, max_concurrent = 1, max_retries = 3 WHERE id = 1`, srv.URL)
+	require.NoError(t, err)
+
+	svc := downloader.NewService(db, srv.Client())
+	svc.SetDataDir(tmp)
+	svc.SetAllowPrivateDirectDownloadsForTest(true)
+	svc.SetDirectRetryBackoffsForTest([]time.Duration{25 * time.Millisecond, 25 * time.Millisecond})
+	svc.StartDirectManager(ctx)
+
+	// 1. Transient 502 twice, then 200 -> auto-retries and completes without manual click!
+	_, err = svc.GrabRelease(ctx, downloader.GrabInput{
+		GUID:        "getcomics:flaky-1",
+		Title:       "Flaky Comic #1",
+		Indexer:     "GetComics",
+		Protocol:    "ddl",
+		DownloadURL: srv.URL + "/flaky/",
+	})
+	require.NoError(t, err)
+
+	done := waitForDirectStatus(t, svc, "completed", 5*time.Second)
+	assert.Equal(t, int32(3), flakyHits.Load())
+	require.NoError(t, svc.RemoveDirectDownload(ctx, done.ID, true))
+
+	// 2. Always 503 with max_retries = 2 -> retries twice (3 attempts total), then errors and marks history failed.
+	_, err = db.ExecContext(ctx, "UPDATE getcomics_config SET max_retries = 2 WHERE id = 1")
+	require.NoError(t, err)
+	_, err = svc.GrabRelease(ctx, downloader.GrabInput{
+		GUID:        "getcomics:dead-1",
+		Title:       "Dead Server Comic #1",
+		Indexer:     "GetComics",
+		Protocol:    "ddl",
+		DownloadURL: srv.URL + "/dead/",
+	})
+	require.NoError(t, err)
+
+	deadItem := waitForDirectStatus(t, svc, "error", 5*time.Second)
+	assert.Equal(t, int32(3), deadHits.Load())
+	assert.Contains(t, deadItem.ErrorMessage, "failed after 2 automatic retries")
+	require.Eventually(t, func() bool {
+		var histStatus string
+		var histAttempts int
+		if qErr := db.QueryRowContext(ctx,
+			"SELECT status, failed_attempts FROM download_history WHERE guid = 'getcomics:dead-1'").Scan(&histStatus, &histAttempts); qErr != nil {
+			return false
+		}
+		return histStatus == "failed" && histAttempts == 3
+	}, 2*time.Second, 20*time.Millisecond)
+	require.NoError(t, svc.RemoveDirectDownload(ctx, deadItem.ID, true))
+
+	// 3. Permanent HTTP 404 -> fails immediately without burning retries (1 hit total).
+	_, err = svc.GrabRelease(ctx, downloader.GrabInput{
+		GUID:        "getcomics:perm-1",
+		Title:       "Missing Comic #1",
+		Indexer:     "GetComics",
+		Protocol:    "ddl",
+		DownloadURL: srv.URL + "/perm/",
+	})
+	require.NoError(t, err)
+
+	permItem := waitForDirectStatus(t, svc, "error", 5*time.Second)
+	assert.Equal(t, int32(1), permHits.Load())
+	require.Eventually(t, func() bool {
+		var histStatus string
+		var histAttempts int
+		if qErr := db.QueryRowContext(ctx,
+			"SELECT status, failed_attempts FROM download_history WHERE guid = 'getcomics:perm-1'").Scan(&histStatus, &histAttempts); qErr != nil {
+			return false
+		}
+		return histStatus == "failed" && histAttempts == 1
+	}, 2*time.Second, 20*time.Millisecond)
+	require.NoError(t, svc.RemoveDirectDownload(ctx, permItem.ID, true))
+
+	// 4. "Retry Now" on a job waiting in backoff ('retrying' status) executes immediately.
+	svc.SetDirectRetryBackoffsForTest([]time.Duration{30 * time.Second})
+	_, err = svc.GrabRelease(ctx, downloader.GrabInput{
+		GUID:        "getcomics:retrynow-1",
+		Title:       "Retry Now Comic #1",
+		Indexer:     "GetComics",
+		Protocol:    "ddl",
+		DownloadURL: srv.URL + "/retrynow/",
+	})
+	require.NoError(t, err)
+
+	retryingItem := waitForDirectStatus(t, svc, "retrying", 5*time.Second)
+	assert.Equal(t, 1, retryingItem.RetryCount)
+	assert.Equal(t, 2, retryingItem.MaxRetries)
+	assert.NotNil(t, retryingItem.NextRetryAt)
+
+	require.NoError(t, svc.RetryDirectDownload(ctx, retryingItem.ID))
+	completedNow := waitForDirectStatus(t, svc, "completed", 5*time.Second)
+	assert.Equal(t, int32(2), retryNowHits.Load())
+	assert.Equal(t, retryingItem.ID, completedNow.ID)
 }

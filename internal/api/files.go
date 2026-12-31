@@ -4,25 +4,37 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/guttarr/guttarr/internal/files"
+	"github.com/guttarr/guttarr/internal/filesystem"
 )
 
 type FileSettingsOutput struct {
 	Body *files.FileManagementSettings
 }
 
+type RecycleBinStatsOutput struct {
+	Body *files.RecycleBinStats
+}
+
+type EmptyRecycleBinOutput struct {
+	Body *files.EmptyRecycleBinResult
+}
+
 type UpdateFileSettingsInput struct {
 	Body struct {
-		SeriesFolderTemplate  string `json:"series_folder_template"`
-		FileNamingTemplate    string `json:"file_naming_template"`
-		OneShotNamingTemplate string `json:"oneshot_naming_template,omitempty"`
-		UseHardlinks          bool   `json:"use_hardlinks"`
-		AutoConvertMode       string `json:"auto_convert_mode" enum:"none,cbr_to_cbz,cbr_pdf_to_cbz"`
-		EmbedComicInfo        bool   `json:"embed_comicinfo"`
-		AutoSyncComicInfo     bool   `json:"auto_sync_comicinfo"`
-		EmbedComicInfoPages   bool   `json:"embed_comicinfo_pages,omitempty"`
+		SeriesFolderTemplate  string  `json:"series_folder_template"`
+		FileNamingTemplate    string  `json:"file_naming_template"`
+		OneShotNamingTemplate string  `json:"oneshot_naming_template,omitempty"`
+		UseHardlinks          bool    `json:"use_hardlinks"`
+		AutoConvertMode       string  `json:"auto_convert_mode" enum:"none,cbr_to_cbz,cbr_pdf_to_cbz"`
+		EmbedComicInfo        bool    `json:"embed_comicinfo"`
+		AutoSyncComicInfo     bool    `json:"auto_sync_comicinfo"`
+		EmbedComicInfoPages   bool    `json:"embed_comicinfo_pages,omitempty"`
+		RecycleBinPath        *string `json:"recycle_bin_path,omitempty"`
+		RecycleBinCleanupDays *int    `json:"recycle_bin_cleanup_days,omitempty"`
 	}
 }
 
@@ -68,6 +80,30 @@ func (s *Server) registerFileRoutes() {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
+		existing, err := s.files.GetSettings(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to load file settings", err)
+		}
+
+		rbPath := existing.RecycleBinPath
+		if in.Body.RecycleBinPath != nil {
+			rbPath = strings.TrimSpace(*in.Body.RecycleBinPath)
+			if rbPath != "" {
+				validated, valErr := s.fsBrowser.ValidateConfiguredPath(rbPath)
+				if valErr != nil {
+					if errors.Is(valErr, filesystem.ErrForbidden) {
+						return nil, huma.Error403Forbidden(valErr.Error())
+					}
+					return nil, huma.Error400BadRequest(valErr.Error())
+				}
+				rbPath = validated
+			}
+		}
+		rbDays := existing.RecycleBinCleanupDays
+		if in.Body.RecycleBinCleanupDays != nil {
+			rbDays = *in.Body.RecycleBinCleanupDays
+		}
+
 		cfg, err := s.files.UpdateSettings(ctx, files.FileManagementSettings{
 			SeriesFolderTemplate:  in.Body.SeriesFolderTemplate,
 			FileNamingTemplate:    in.Body.FileNamingTemplate,
@@ -77,6 +113,8 @@ func (s *Server) registerFileRoutes() {
 			EmbedComicInfo:        in.Body.EmbedComicInfo,
 			AutoSyncComicInfo:     in.Body.AutoSyncComicInfo,
 			EmbedComicInfoPages:   in.Body.EmbedComicInfoPages,
+			RecycleBinPath:        rbPath,
+			RecycleBinCleanupDays: rbDays,
 		})
 		if errors.Is(err, files.ErrValidation) {
 			return nil, huma.Error400BadRequest(err.Error())
@@ -85,6 +123,46 @@ func (s *Server) registerFileRoutes() {
 			return nil, huma.Error500InternalServerError("failed to update file settings", err)
 		}
 		return &FileSettingsOutput{Body: cfg}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "get-recycle-bin-stats",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/settings/file-management/recycle-bin",
+		Summary:     "Get Recycle Bin file count and size",
+		Tags:        []string{"Files"},
+	}, func(ctx context.Context, _ *struct{}) (*RecycleBinStatsOutput, error) {
+		if _, err := requireAuth(ctx); err != nil {
+			return nil, err
+		}
+		stats, err := s.files.GetRecycleBinStats(ctx)
+		if errors.Is(err, files.ErrValidation) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to inspect recycle bin", err)
+		}
+		return &RecycleBinStatsOutput{Body: stats}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "empty-recycle-bin",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/settings/file-management/recycle-bin/empty",
+		Summary:     "Empty the configured Recycle Bin folder (admin)",
+		Tags:        []string{"Files"},
+	}, func(ctx context.Context, _ *struct{}) (*EmptyRecycleBinOutput, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		res, err := s.files.EmptyRecycleBin(ctx)
+		if errors.Is(err, files.ErrValidation) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to empty recycle bin", err)
+		}
+		return &EmptyRecycleBinOutput{Body: res}, nil
 	})
 
 	huma.Register(s.api, huma.Operation{

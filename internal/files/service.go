@@ -19,7 +19,7 @@ var (
 	ErrConflict   = errors.New("conflict")
 )
 
-// FileManagementSettings holds global naming, hardlink, conversion, and tagging preferences.
+// FileManagementSettings holds global naming, hardlink, conversion, tagging, and recycle bin preferences.
 type FileManagementSettings struct {
 	SeriesFolderTemplate  string    `json:"series_folder_template"`
 	FileNamingTemplate    string    `json:"file_naming_template"`
@@ -29,6 +29,8 @@ type FileManagementSettings struct {
 	EmbedComicInfo        bool      `json:"embed_comicinfo"`
 	AutoSyncComicInfo     bool      `json:"auto_sync_comicinfo"`
 	EmbedComicInfoPages   bool      `json:"embed_comicinfo_pages"`
+	RecycleBinPath        string    `json:"recycle_bin_path"`
+	RecycleBinCleanupDays int       `json:"recycle_bin_cleanup_days"`
 	UpdatedAt             time.Time `json:"updated_at"`
 }
 
@@ -66,6 +68,7 @@ type BatchOpResult struct {
 type Service struct {
 	db      *sql.DB
 	tracker *jobs.Tracker
+	dataDir string
 }
 
 // NewService creates a new file management service.
@@ -77,15 +80,22 @@ func NewService(db *sql.DB, tracker ...*jobs.Tracker) *Service {
 	return &Service{db: db, tracker: t}
 }
 
+// SetDataDir configures the application data directory so destructive Recycle Bin
+// operations and validation can reject any overlap with app data (DB, keys, etc.).
+func (s *Service) SetDataDir(dir string) {
+	s.dataDir = strings.TrimSpace(dir)
+}
+
 // GetSettings returns the global file management configuration.
 func (s *Service) GetSettings(ctx context.Context) (*FileManagementSettings, error) {
 	var cfg FileManagementSettings
 	var hl, embed, autoSync, embedPages int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT series_folder_template, file_naming_template, oneshot_naming_template, use_hardlinks, auto_convert_mode,
-		       embed_comicinfo, auto_sync_comicinfo, embed_comicinfo_pages, updated_at
+		       embed_comicinfo, auto_sync_comicinfo, embed_comicinfo_pages,
+		       COALESCE(recycle_bin_path, ''), COALESCE(recycle_bin_cleanup_days, 7), updated_at
 		FROM file_management_settings WHERE id = 1`,
-	).Scan(&cfg.SeriesFolderTemplate, &cfg.FileNamingTemplate, &cfg.OneShotNamingTemplate, &hl, &cfg.AutoConvertMode, &embed, &autoSync, &embedPages, &cfg.UpdatedAt)
+	).Scan(&cfg.SeriesFolderTemplate, &cfg.FileNamingTemplate, &cfg.OneShotNamingTemplate, &hl, &cfg.AutoConvertMode, &embed, &autoSync, &embedPages, &cfg.RecycleBinPath, &cfg.RecycleBinCleanupDays, &cfg.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("load file management settings: %w", err)
 	}
@@ -93,6 +103,9 @@ func (s *Service) GetSettings(ctx context.Context) (*FileManagementSettings, err
 	cfg.EmbedComicInfo = embed == 1
 	cfg.AutoSyncComicInfo = autoSync == 1
 	cfg.EmbedComicInfoPages = embedPages == 1
+	if cfg.RecycleBinCleanupDays < 0 {
+		cfg.RecycleBinCleanupDays = 0
+	}
 	return &cfg, nil
 }
 
@@ -122,16 +135,31 @@ func (s *Service) UpdateSettings(ctx context.Context, cfg FileManagementSettings
 		cfg.AutoConvertMode = "cbr_to_cbz"
 	}
 
+	rbPath, err := ValidateRecycleBinPathWithDataDir(ctx, s.db, cfg.RecycleBinPath, s.dataDir)
+	if err != nil {
+		return nil, err
+	}
+	if rbPath != "" {
+		if err := EnsureRecycleBinInitialized(rbPath); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.RecycleBinCleanupDays < 0 || cfg.RecycleBinCleanupDays > MaxRecycleBinCleanupDays {
+		return nil, fmt.Errorf("%w: recycle_bin_cleanup_days must be between 0 and %d", ErrValidation, MaxRecycleBinCleanupDays)
+	}
+
 	now := time.Now().UTC()
-	_, err := s.db.ExecContext(ctx, `
+	_, err = s.db.ExecContext(ctx, `
 		UPDATE file_management_settings
 		SET series_folder_template = ?, file_naming_template = ?, oneshot_naming_template = ?, use_hardlinks = ?,
-		    auto_convert_mode = ?, embed_comicinfo = ?, auto_sync_comicinfo = ?, embed_comicinfo_pages = ?, updated_at = ?
+		    auto_convert_mode = ?, embed_comicinfo = ?, auto_sync_comicinfo = ?, embed_comicinfo_pages = ?,
+		    recycle_bin_path = ?, recycle_bin_cleanup_days = ?, updated_at = ?
 		WHERE id = 1`,
 		strings.TrimSpace(cfg.SeriesFolderTemplate), strings.TrimSpace(cfg.FileNamingTemplate),
 		strings.TrimSpace(cfg.OneShotNamingTemplate),
 		boolToInt(cfg.UseHardlinks), cfg.AutoConvertMode,
-		boolToInt(cfg.EmbedComicInfo), boolToInt(cfg.AutoSyncComicInfo), boolToInt(cfg.EmbedComicInfoPages), now,
+		boolToInt(cfg.EmbedComicInfo), boolToInt(cfg.AutoSyncComicInfo), boolToInt(cfg.EmbedComicInfoPages),
+		rbPath, cfg.RecycleBinCleanupDays, now,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update file management settings: %w", err)

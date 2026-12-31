@@ -97,11 +97,11 @@ func (s *Service) reconcileDownloadingIssues(ctx context.Context, items []Enrich
 		return
 	}
 
-	// 2. Load recent download_history rows (grabbed + imported) for grace window & title matching.
+	// 2. Load recent download_history rows (grabbed + imported + failed) for grace window & title matching.
 	hRows, err := s.db.QueryContext(ctx, `
 		SELECT id, COALESCE(series_id, ''), COALESCE(issue_id, ''), release_title, status, created_at
 		FROM download_history
-		WHERE status IN ('grabbed', 'imported')
+		WHERE status IN ('grabbed', 'imported', 'failed')
 		ORDER BY created_at DESC
 		LIMIT 200`)
 	if err != nil {
@@ -117,9 +117,9 @@ func (s *Service) reconcileDownloadingIssues(ctx context.Context, items []Enrich
 	}
 	_ = hRows.Close()
 
-	// 3. Partition live queue items into non-imported (active/stalled/pending/partial/needs_manual_import)
-	//    and already-imported (seeding after import).
-	var activeQueue, importedQueue []preparedQueueItem
+	// 3. Partition live queue items into non-imported active items, already-imported (seeding),
+	//    and terminally failed direct downloads (which no longer actively cover downloading issues).
+	var activeQueue, importedQueue, failedDirectQueue []preparedQueueItem
 	if len(items) > 0 {
 		seriesList := s.loadAllSeriesForMatch(ctx)
 		for _, q := range items {
@@ -135,6 +135,8 @@ func (s *Service) reconcileDownloadingIssues(ctx context.Context, items []Enrich
 			}
 			if q.ImportState == "imported" {
 				importedQueue = append(importedQueue, pq)
+			} else if q.ClientType == "direct" && q.Status == "error" {
+				failedDirectQueue = append(failedDirectQueue, pq)
 			} else {
 				activeQueue = append(activeQueue, pq)
 			}
@@ -192,7 +194,28 @@ func (s *Service) reconcileDownloadingIssues(ctx context.Context, items []Enrich
 			}
 		}
 
-		if !alreadyImported {
+		hasNewerActiveGrab := false
+		for _, h := range history {
+			if h.status == "grabbed" && historyRowCoversIssue(h, iss) && !h.createdAt.Before(iss.updatedAt.Add(-5*time.Second)) {
+				hasNewerActiveGrab = true
+				break
+			}
+		}
+
+		terminallyFailedDirect := false
+		if !hasNewerActiveGrab {
+			for _, pq := range failedDirectQueue {
+				if pq.item.AddedAt != nil && pq.item.AddedAt.Before(iss.updatedAt.Add(-5*time.Second)) {
+					continue
+				}
+				if queueItemCoversIssue(pq, iss, history, "", getSeriesIssues) {
+					terminallyFailedDirect = true
+					break
+				}
+			}
+		}
+
+		if !alreadyImported && !terminallyFailedDirect {
 			// Respect post-grab grace window so freshly grabbed downloads not yet visible in the client aren't cleared.
 			if now.Sub(iss.updatedAt) < grace {
 				continue

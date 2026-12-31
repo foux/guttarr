@@ -263,7 +263,7 @@ type QueueItem struct {
 	ClientName   string     `json:"client_name"`
 	ClientType   string     `json:"client_type"`
 	Title        string     `json:"title"`
-	Status       string     `json:"status"` // downloading | paused | completed | queued | error
+	Status       string     `json:"status"` // downloading | paused | completed | queued | retrying | error
 	ProgressPct  float64    `json:"progress_pct"`
 	SizeBytes    int64      `json:"size_bytes"`
 	SpeedBytes   int64      `json:"speed_bytes"`
@@ -271,6 +271,9 @@ type QueueItem struct {
 	SavePath     string     `json:"save_path,omitempty"`
 	Category     string     `json:"category"`
 	ErrorMessage string     `json:"error_message,omitempty"`
+	RetryCount   int        `json:"retry_count,omitempty"`
+	MaxRetries   int        `json:"max_retries,omitempty"`
+	NextRetryAt  *time.Time `json:"next_retry_at,omitempty"`
 	AddedAt      *time.Time `json:"added_at,omitempty"`
 }
 

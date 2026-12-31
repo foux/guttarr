@@ -28,6 +28,7 @@ describe('GetComics Direct Download UI', () => {
       pixeldrain_enabled: true,
       speed_limit_kbps: 0,
       max_concurrent: 1,
+      max_retries: 3,
       updated_at: '2026-12-31T00:00:00Z',
     });
     const updateSpy = vi.spyOn(api, 'updateGetComicsConfig').mockResolvedValue({
@@ -38,6 +39,7 @@ describe('GetComics Direct Download UI', () => {
       pixeldrain_enabled: false,
       speed_limit_kbps: 5120,
       max_concurrent: 2,
+      max_retries: 5,
       updated_at: '2026-12-31T00:01:00Z',
     });
 
@@ -60,6 +62,7 @@ describe('GetComics Direct Download UI', () => {
       target: { value: '2' },
     });
     fireEvent.click(screen.getByRole('button', { name: '5 MB/s' }));
+    fireEvent.click(screen.getByRole('button', { name: '5' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save GetComics' }));
 
     await waitFor(() => {
@@ -71,6 +74,7 @@ describe('GetComics Direct Download UI', () => {
         pixeldrain_enabled: false,
         speed_limit_kbps: 5120,
         max_concurrent: 2,
+        max_retries: 5,
       });
     });
     expect(await screen.findByText('GetComics settings saved.')).toBeInTheDocument();
@@ -399,5 +403,42 @@ describe('GetComics Direct Download UI', () => {
 
     fireEvent.click(removeBtn);
     await waitFor(() => expect(removeSpy).toHaveBeenCalledWith('dl-done', true));
+  });
+
+  it('renders Retrying badge and Retry Now / Cancel actions for backoff direct downloads', async () => {
+    const queueItems: QueueItem[] = [
+      {
+        id: 'dl-retry',
+        client_id: 'builtin-direct',
+        client_name: 'Direct Download',
+        client_type: 'direct',
+        title: 'Hellblazer Special - Bad Blood #1-4 (2000)',
+        status: 'retrying',
+        progress_pct: 0,
+        size_bytes: 0,
+        speed_bytes: 0,
+        category: 'direct',
+        error_message: 'download server returned HTTP 502',
+        retry_count: 1,
+        max_retries: 3,
+        next_retry_at: '2026-12-31T15:30:00Z',
+        import_state: 'downloading',
+        import_detail: 'Retrying (1/3)',
+      },
+    ];
+    vi.spyOn(api, 'listQueue').mockResolvedValue({
+      items: queueItems,
+      watcher: { state: 'active', poll_interval_ms: 4000, active_count: 1, stalled_count: 0 },
+    });
+    vi.spyOn(api, 'listJobs').mockResolvedValue({ jobs: [] });
+    const retrySpy = vi.spyOn(api, 'retryDirectDownload').mockResolvedValue({ ok: true, message: 'requeued' });
+
+    render(<ActivityQueueView isAdmin={true} />);
+
+    expect(await screen.findByText('↻ Retrying 1/3')).toBeInTheDocument();
+    expect(screen.getByText(/download server returned HTTP 502/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry Now' }));
+    await waitFor(() => expect(retrySpy).toHaveBeenCalledWith('dl-retry'));
   });
 });

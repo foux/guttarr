@@ -90,6 +90,7 @@ func NewServer(opts Options) *Server {
 	idxSvc := indexer.NewService(opts.DB, nil)
 	dlSvc := downloader.NewService(opts.DB, nil)
 	if strings.TrimSpace(opts.DataDir) != "" {
+		fileSvc.SetDataDir(opts.DataDir)
 		dlSvc.SetDataDir(opts.DataDir)
 	}
 	notSvc := notify.NewService(opts.DB, nil)
