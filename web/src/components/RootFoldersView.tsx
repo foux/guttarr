@@ -167,22 +167,29 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
   }
 
   return (
-    <div className="w-full space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-white">Root Folders (Libraries)</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold text-white">Libraries (Root Folders)</h2>
+            {!loading && (
+              <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[10.5px] text-zinc-300">
+                {folders.length}
+              </span>
+            )}
+          </div>
           <p className="mt-1 text-xs text-zinc-400">
-            Each root folder defines a library directory with its own default metadata provider,
-            media type, and naming template.
+            Library directories with their default metadata provider, naming template, and
+            monitoring policy.
           </p>
         </div>
         {isAdmin && (
           <button
             type="button"
             onClick={openAddModal}
-            className="cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+            className="cursor-pointer rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
           >
-            + Add Root Folder
+            + Add Library
           </button>
         )}
       </div>
@@ -194,32 +201,32 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
       )}
 
       {loading ? (
-        <p className="text-sm text-zinc-500">Loading libraries…</p>
+        <p className="text-xs text-zinc-500">Loading libraries…</p>
       ) : folders.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 p-10 text-center">
-          <p className="text-sm font-medium text-zinc-300">No root folders configured yet</p>
+        <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 p-8 text-center">
+          <p className="text-sm font-medium text-zinc-300">No libraries configured yet</p>
           <p className="mt-1 text-xs text-zinc-500">
             Add your BD, Comics, or Manga library folders (e.g. /datas/medias/BDs).
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4">
+        <div className="divide-y divide-zinc-800 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950/50">
           {folders.map((f) => (
             <div
               key={f.id}
-              className="flex flex-col justify-between gap-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 sm:flex-row sm:items-center"
+              className="flex flex-col justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center"
             >
-              <div className="min-w-0 space-y-1.5">
+              <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-sm font-semibold text-white">{f.name}</h2>
-                  <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-xs uppercase text-amber-400">
+                  <span className="text-sm font-semibold text-white">{f.name}</span>
+                  <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[10.5px] uppercase text-amber-400">
                     {f.media_type}
                   </span>
-                  <span className="rounded-full border border-zinc-700 px-2 py-0.5 text-xs text-zinc-400">
-                    Provider: <strong className="text-zinc-200">{f.default_metadata_provider}</strong>
+                  <span className="rounded-full border border-zinc-700 px-2 py-0.5 text-[11px] text-zinc-300">
+                    {f.default_metadata_provider}
                   </span>
                   <span
-                    className={`rounded-full px-2 py-0.5 text-xs font-medium ${policyBadgeClass(
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${policyBadgeClass(
                       f.default_monitor_policy || 'main_only',
                     )}`}
                   >
@@ -231,52 +238,53 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
                     )}
                   </span>
                   {!f.accessible && (
-                    <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-xs text-red-400">
+                    <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-[11px] text-red-400">
                       Path not accessible
                     </span>
                   )}
                 </div>
-                <div className="truncate font-mono text-xs text-zinc-400">{f.path}</div>
-                <div className="text-xs text-zinc-500">
-                  Naming: <code className="font-mono text-zinc-300">{f.default_naming_template}</code>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-400">
+                  <code className="truncate font-mono text-zinc-300">{f.path}</code>
+                  <span className="text-zinc-600">·</span>
+                  <span>{f.accessible ? `${formatBytes(f.free_space_bytes)} free` : 'Offline'}</span>
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center justify-between gap-3 sm:flex-col sm:items-end sm:gap-2">
-                <div className="text-right text-xs text-zinc-400">
-                  {f.accessible ? `${formatBytes(f.free_space_bytes)} free` : 'Offline'}
+              {isAdmin && (
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(f)}
+                    className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDelete(f.id)}
+                    className="cursor-pointer rounded-lg border border-zinc-800 px-2.5 py-1.5 text-xs text-red-400 hover:bg-red-500/10"
+                  >
+                    Delete
+                  </button>
                 </div>
-                {isAdmin && (
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(f)}
-                      className="cursor-pointer text-xs font-medium text-amber-400 hover:underline"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDelete(f.id)}
-                      className="cursor-pointer text-xs text-red-400 hover:underline"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                )}
-              </div>
+              )}
             </div>
           ))}
         </div>
       )}
 
       {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeModal();
+          }}
+        >
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="add-rf-title"
-            className="w-full max-w-lg space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
+            className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
           >
             <div className="flex items-center justify-between">
               <h2 id="add-rf-title" className="text-base font-semibold text-white">
@@ -465,6 +473,6 @@ export function RootFoldersView({ isAdmin, onCountChange }: RootFoldersViewProps
           onClose={() => setShowBrowser(false)}
         />
       )}
-    </div>
+    </section>
   );
 }

@@ -45,7 +45,10 @@ describe('GetComics Direct Download UI', () => {
 
     render(<IndexersSettingsView isAdmin={true} />);
 
-    const enableCheckbox = await screen.findByLabelText('Enable GetComics');
+    expect(await screen.findByLabelText('Enable GetComics')).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Configure GetComics' }));
+
+    const enableCheckbox = screen.getByLabelText('Enable GetComics Direct Download');
     expect(enableCheckbox).not.toBeChecked();
     expect(
       screen.getByLabelText('Remove completed direct downloads after import'),
@@ -248,8 +251,8 @@ describe('GetComics Direct Download UI', () => {
 
     expect(await screen.findByText('Failed to load GetComics settings')).toBeInTheDocument();
     expect(screen.getByText('HTTP 503 temporary outage')).toBeInTheDocument();
-    // Prowlarr card remains available.
-    expect(screen.getByText('Prowlarr Integration')).toBeInTheDocument();
+    // Prowlarr row remains available.
+    expect(screen.getByText('Prowlarr')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByLabelText('Enable GetComics')).toBeInTheDocument();

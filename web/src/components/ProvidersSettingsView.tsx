@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api, type MetadataProviderConfig } from '../lib/api';
 import { LANGUAGE_ISO_OPTIONS } from '../lib/languages';
 
@@ -6,11 +6,27 @@ interface ProvidersSettingsViewProps {
   isAdmin: boolean;
 }
 
+function resolveAuthType(p: MetadataProviderConfig): 'none' | 'api_key' | 'basic' {
+  return p.auth_type ?? (p.id === 'comicvine' ? 'api_key' : 'none');
+}
+
+function isMissingCredentials(p: MetadataProviderConfig, pendingSecret = ''): boolean {
+  const authType = resolveAuthType(p);
+  const requiresAuth = p.requires_auth ?? authType !== 'none';
+  if (!requiresAuth) return false;
+  if (authType === 'basic' && !(p.username ?? '').trim()) return true;
+  return !p.has_api_key && !pendingSecret.trim();
+}
+
 export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
   const [providers, setProviders] = useState<MetadataProviderConfig[]>([]);
-  const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [loading, setLoading] = useState(true);
+
+  const [editing, setEditing] = useState<MetadataProviderConfig | null>(null);
+  const [draftSecret, setDraftSecret] = useState('');
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const loadProviders = useCallback(async () => {
     setLoading(true);
@@ -26,28 +42,71 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
     void loadProviders();
   }, [loadProviders]);
 
-  function updateLocal(id: string, patch: Partial<MetadataProviderConfig>) {
-    setProviders((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  function openConfigure(p: MetadataProviderConfig, forceEnabled?: boolean) {
+    setEditing({ ...p, enabled: forceEnabled ?? p.enabled });
+    setDraftSecret('');
+    setModalError(null);
   }
 
-  async function handleSave(p: MetadataProviderConfig) {
+  function closeConfigure() {
+    if (savingId) return;
+    setEditing(null);
+    setDraftSecret('');
+    setModalError(null);
+  }
+
+  async function handleQuickToggle(p: MetadataProviderConfig, nextEnabled: boolean) {
+    if (!isAdmin) return;
+    if (nextEnabled && isMissingCredentials(p)) {
+      openConfigure(p, true);
+      return;
+    }
+    setSavingId(p.id);
     try {
       const updated = await api.updateProvider(p.id, {
-        enabled: p.enabled,
+        enabled: nextEnabled,
         base_url: p.base_url,
         username: p.username,
-        api_key: apiKeys[p.id] || undefined,
         rate_limit_rpm: p.rate_limit_rpm,
         default_language_iso: p.default_language_iso,
       });
       setProviders((prev) => prev.map((x) => (x.id === p.id ? updated : x)));
-      setApiKeys((prev) => ({ ...prev, [p.id]: '' }));
-      setFeedback((prev) => ({ ...prev, [p.id]: { ok: true, text: 'Saved.' } }));
+      setFeedback((prev) => ({
+        ...prev,
+        [p.id]: { ok: true, text: nextEnabled ? 'Enabled.' : 'Disabled.' },
+      }));
     } catch (err) {
       setFeedback((prev) => ({
         ...prev,
-        [p.id]: { ok: false, text: err instanceof Error ? err.message : 'Save failed' },
+        [p.id]: { ok: false, text: err instanceof Error ? err.message : 'Update failed' },
       }));
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  async function handleSaveModal(e: FormEvent) {
+    e.preventDefault();
+    if (!editing) return;
+    setSavingId(editing.id);
+    setModalError(null);
+    try {
+      const updated = await api.updateProvider(editing.id, {
+        enabled: editing.enabled,
+        base_url: editing.base_url,
+        username: editing.username,
+        api_key: draftSecret || undefined,
+        rate_limit_rpm: editing.rate_limit_rpm,
+        default_language_iso: editing.default_language_iso,
+      });
+      setProviders((prev) => prev.map((x) => (x.id === editing.id ? updated : x)));
+      setFeedback((prev) => ({ ...prev, [editing.id]: { ok: true, text: 'Saved.' } }));
+      setEditing(null);
+      setDraftSecret('');
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Save failed');
+    } finally {
+      setSavingId(null);
     }
   }
 
@@ -66,222 +125,324 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
     }
   }
 
-  if (loading) return <p className="text-sm text-zinc-500">Loading metadata providers…</p>;
+  if (loading) return <p className="text-xs text-zinc-500">Loading metadata providers…</p>;
+
+  const enabledCount = providers.filter((p) => p.enabled).length;
 
   return (
-    <div className="max-w-4xl space-y-5">
+    <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
       <div>
-        <h1 className="text-xl font-bold tracking-tight text-white">Metadata Providers</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-sm font-semibold text-white">Metadata Providers</h2>
+          <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[10.5px] text-zinc-300">
+            {enabledCount}/{providers.length} enabled
+          </span>
+        </div>
         <p className="mt-1 text-xs text-zinc-400">
-          Configure scrapers and API clients. Each series binds to a primary metadata provider and
-          can link secondary external IDs.
+          Enable scrapers and API clients. Each series binds to a primary provider and can link
+          secondary external IDs.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {providers.map((p) => {
-          const authType = p.auth_type ?? (p.id === 'comicvine' ? 'api_key' : 'none');
+          const authType = resolveAuthType(p);
           const requiresAuth = p.requires_auth ?? authType !== 'none';
-          const missingCreds =
-            requiresAuth &&
-            ((authType === 'basic' && !(p.username ?? '').trim()) ||
-              (!p.has_api_key && !(apiKeys[p.id] ?? '').trim()));
+          const missingCreds = isMissingCredentials(p);
+          const lang = (p.default_language_iso ?? (p.id === 'bedetheque' ? 'fr' : 'en')).toUpperCase();
+
           return (
-          <div
-            key={p.id}
-            className={`space-y-4 rounded-2xl border p-5 transition-colors ${
-              p.enabled
-                ? 'border-zinc-800 bg-zinc-900/70'
-                : 'border-zinc-800/60 bg-zinc-900/35 opacity-85'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-sm font-semibold text-white">{p.display_name}</h2>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                      p.enabled
-                        ? 'bg-emerald-500/15 text-emerald-300'
-                        : 'bg-zinc-800 text-zinc-400'
-                    }`}
-                  >
-                    {p.enabled ? 'Enabled' : 'Disabled'}
-                  </span>
-                  {!requiresAuth && (
-                    <span className="rounded-full bg-zinc-800/90 px-2 py-0.5 text-[10px] text-zinc-400">
-                      No credentials
+            <div
+              key={p.id}
+              className={`flex flex-col gap-3 rounded-xl border p-4 transition-colors ${
+                p.enabled
+                  ? 'border-zinc-800 bg-zinc-950/60'
+                  : 'border-zinc-800/70 bg-zinc-950/35 opacity-75'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h3 className="text-sm font-semibold text-white">{p.display_name}</h3>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                        p.enabled
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-zinc-800 text-zinc-400'
+                      }`}
+                    >
+                      {p.enabled ? 'Enabled' : 'Disabled'}
                     </span>
-                  )}
+                    {!requiresAuth ? (
+                      <span className="rounded-full bg-zinc-800/90 px-2 py-0.5 text-[10px] text-zinc-400">
+                        No credentials
+                      </span>
+                    ) : missingCreds ? (
+                      <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-amber-300">
+                        {authType === 'basic' ? 'Credentials required' : 'API key required'}
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] text-sky-300">
+                        {authType === 'basic' ? 'Credentials set' : 'API key set'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-zinc-400">
+                    <span>
+                      Lang: <strong className="font-mono text-zinc-200">{lang}</strong>
+                    </span>
+                    <span className="text-zinc-600">·</span>
+                    <span>{p.rate_limit_rpm} req/min</span>
+                  </div>
                 </div>
-                <p className="font-mono text-xs text-zinc-500">{p.id}</p>
+
+                <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-xs">
+                  <input
+                    type="checkbox"
+                    aria-label={`Enable ${p.display_name}`}
+                    disabled={!isAdmin || savingId === p.id}
+                    checked={p.enabled}
+                    onChange={(e) => void handleQuickToggle(p, e.target.checked)}
+                    className="h-4 w-4 accent-amber-500"
+                  />
+                </label>
               </div>
-              <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-xs">
-                <input
-                  type="checkbox"
-                  aria-label={`Enable ${p.display_name}`}
-                  disabled={!isAdmin}
-                  checked={p.enabled}
-                  onChange={(e) => updateLocal(p.id, { enabled: e.target.checked })}
-                  className="accent-amber-500"
-                />
-                <span className="text-zinc-200">Enabled</span>
-              </label>
+
+              <div className="truncate font-mono text-[11px] text-zinc-500">{p.base_url}</div>
+
+              {p.enabled && missingCreds && (
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300">
+                  Credentials are required before searching or refreshing metadata with{' '}
+                  {p.display_name}.
+                </p>
+              )}
+
+              {feedback[p.id] && (
+                <p
+                  className={`text-xs font-medium ${
+                    feedback[p.id].ok ? 'text-emerald-400' : 'text-red-400'
+                  }`}
+                >
+                  {feedback[p.id].text}
+                </p>
+              )}
+
+              {isAdmin && (
+                <div className="mt-auto flex items-center justify-between border-t border-zinc-800/80 pt-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleTest(p.id)}
+                    className="cursor-pointer rounded-lg border border-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                  >
+                    Test
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Configure ${p.display_name}`}
+                    onClick={() => openConfigure(p)}
+                    className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                  >
+                    Configure
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {editing && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeConfigure();
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Configure ${editing.display_name}`}
+            className="max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-white">
+                Configure {editing.display_name}
+              </h3>
+              <button
+                type="button"
+                onClick={closeConfigure}
+                className="cursor-pointer text-xs text-zinc-400 hover:text-white"
+              >
+                Close ✕
+              </button>
             </div>
 
-            {p.enabled && missingCreds && (
-              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300">
-                Credentials are required before searching or refreshing metadata with {p.display_name}.
-              </p>
+            {modalError && (
+              <div role="alert" className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                {modalError}
+              </div>
             )}
 
-            <div className="space-y-2.5 text-xs">
+            <form onSubmit={handleSaveModal} className="space-y-3 text-xs">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={editing.enabled}
+                  onChange={(e) => setEditing({ ...editing, enabled: e.target.checked })}
+                  className="h-4 w-4 accent-amber-500"
+                />
+                <span className="font-medium">Enabled</span>
+              </label>
+
               <div>
                 <label className="mb-1 block text-zinc-400">Base URL</label>
                 <input
                   type="url"
-                  disabled={!isAdmin}
-                  value={p.base_url}
-                  onChange={(e) => updateLocal(p.id, { base_url: e.target.value })}
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-white"
+                  value={editing.base_url}
+                  onChange={(e) => setEditing({ ...editing, base_url: e.target.value })}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
                 />
               </div>
 
-              {authType === 'basic' && (
+              {resolveAuthType(editing) === 'basic' && (
                 <>
                   <div>
-                    <label htmlFor={`prov-user-${p.id}`} className="mb-1 block text-zinc-400">
+                    <label htmlFor={`prov-user-${editing.id}`} className="mb-1 block text-zinc-400">
                       Username
                     </label>
                     <input
-                      id={`prov-user-${p.id}`}
-                      aria-label={`${p.display_name} username`}
+                      id={`prov-user-${editing.id}`}
+                      aria-label={`${editing.display_name} username`}
                       type="text"
-                      disabled={!isAdmin}
-                      value={p.username ?? ''}
-                      onChange={(e) => updateLocal(p.id, { username: e.target.value })}
-                      placeholder={`Enter ${p.display_name} username`}
-                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-white"
+                      value={editing.username ?? ''}
+                      onChange={(e) => setEditing({ ...editing, username: e.target.value })}
+                      placeholder={`Enter ${editing.display_name} username`}
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
                     />
                   </div>
                   <div>
-                    <label htmlFor={`prov-pass-${p.id}`} className="mb-1 block text-zinc-400">
-                      Password {p.has_api_key ? '(stored — leave blank to keep)' : ''}
+                    <label htmlFor={`prov-pass-${editing.id}`} className="mb-1 block text-zinc-400">
+                      Password {editing.has_api_key ? '(stored — leave blank to keep)' : ''}
                     </label>
                     <input
-                      id={`prov-pass-${p.id}`}
-                      aria-label={`${p.display_name} password`}
+                      id={`prov-pass-${editing.id}`}
+                      aria-label={`${editing.display_name} password`}
                       type="password"
-                      disabled={!isAdmin}
-                      value={apiKeys[p.id] ?? ''}
-                      onChange={(e) => setApiKeys((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                      value={draftSecret}
+                      onChange={(e) => setDraftSecret(e.target.value)}
                       placeholder={
-                        p.has_api_key ? '••••••••••••••••' : `Enter ${p.display_name} password`
+                        editing.has_api_key
+                          ? '••••••••••••••••'
+                          : `Enter ${editing.display_name} password`
                       }
-                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-white"
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
                     />
                   </div>
                 </>
               )}
 
-              {authType === 'api_key' && (
+              {resolveAuthType(editing) === 'api_key' && (
                 <div>
-                  <label htmlFor={`prov-key-${p.id}`} className="mb-1 block text-zinc-400">
-                    API Key {p.has_api_key ? '(stored — leave blank to keep)' : ''}
+                  <label htmlFor={`prov-key-${editing.id}`} className="mb-1 block text-zinc-400">
+                    API Key {editing.has_api_key ? '(stored — leave blank to keep)' : ''}
                   </label>
                   <input
-                    id={`prov-key-${p.id}`}
-                    aria-label={`${p.display_name} API key`}
+                    id={`prov-key-${editing.id}`}
+                    aria-label={`${editing.display_name} API key`}
                     type="password"
-                    disabled={!isAdmin}
-                    value={apiKeys[p.id] ?? ''}
-                    onChange={(e) => setApiKeys((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                    value={draftSecret}
+                    onChange={(e) => setDraftSecret(e.target.value)}
                     placeholder={
-                      p.has_api_key ? '••••••••••••••••' : `Enter ${p.display_name} API key`
+                      editing.has_api_key
+                        ? '••••••••••••••••'
+                        : `Enter ${editing.display_name} API key`
                     }
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-white"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
                   />
                 </div>
               )}
 
-              <div>
-                <label className="mb-1 block text-zinc-400">Rate Limit (requests / min)</label>
-                <input
-                  type="number"
-                  min={1}
-                  disabled={!isAdmin}
-                  value={p.rate_limit_rpm}
-                  onChange={(e) => updateLocal(p.id, { rate_limit_rpm: Number(e.target.value) })}
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-white"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor={`prov-lang-${editing.id}`} className="mb-1 block text-zinc-400">
+                    Default Language (ISO 639-1)
+                  </label>
+                  <select
+                    id={`prov-lang-${editing.id}`}
+                    aria-label={`${editing.display_name} default language`}
+                    value={
+                      editing.default_language_iso ?? (editing.id === 'bedetheque' ? 'fr' : 'en')
+                    }
+                    onChange={(e) =>
+                      setEditing({
+                        ...editing,
+                        default_language_iso: e.target.value.toLowerCase(),
+                      })
+                    }
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
+                  >
+                    {LANGUAGE_ISO_OPTIONS.map((opt) => (
+                      <option key={opt.code} value={opt.code}>
+                        {opt.label}
+                      </option>
+                    ))}
+                    {editing.default_language_iso &&
+                      !LANGUAGE_ISO_OPTIONS.some((opt) => opt.code === editing.default_language_iso) && (
+                        <option value={editing.default_language_iso}>
+                          {editing.default_language_iso}
+                        </option>
+                      )}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-zinc-400">Rate Limit (req / min)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={editing.rate_limit_rpm}
+                    onChange={(e) =>
+                      setEditing({ ...editing, rate_limit_rpm: Number(e.target.value) })
+                    }
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
+                  />
+                </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor={`prov-lang-${p.id}`}
-                  className="mb-1 block text-zinc-400"
-                >
-                  Default Language (ISO 639-1)
-                </label>
-                <select
-                  id={`prov-lang-${p.id}`}
-                  aria-label={`${p.display_name} default language`}
-                  disabled={!isAdmin}
-                  value={p.default_language_iso ?? (p.id === 'bedetheque' ? 'fr' : 'en')}
-                  onChange={(e) =>
-                    updateLocal(p.id, { default_language_iso: e.target.value.toLowerCase() })
-                  }
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-white"
-                >
-                  {LANGUAGE_ISO_OPTIONS.map((opt) => (
-                    <option key={opt.code} value={opt.code}>
-                      {opt.label}
-                    </option>
-                  ))}
-                  {p.default_language_iso &&
-                    !LANGUAGE_ISO_OPTIONS.some((opt) => opt.code === p.default_language_iso) && (
-                      <option value={p.default_language_iso}>{p.default_language_iso}</option>
-                    )}
-                </select>
-                <p className="mt-1 text-[11px] text-zinc-500">
-                  Written as <code>&lt;LanguageISO&gt;</code> in ComicInfo.xml when a series has no
-                  override.
-                </p>
-              </div>
-            </div>
-
-            {feedback[p.id] && (
-              <p
-                className={`text-xs font-medium ${
-                  feedback[p.id].ok ? 'text-emerald-400' : 'text-red-400'
-                }`}
-              >
-                {feedback[p.id].text}
+              <p className="text-[11px] text-zinc-500">
+                Written as <code>&lt;LanguageISO&gt;</code> in ComicInfo.xml when a series has no
+                override.
               </p>
-            )}
 
-            {isAdmin && (
               <div className="flex items-center justify-between border-t border-zinc-800 pt-3">
                 <button
                   type="button"
-                  onClick={() => void handleTest(p.id)}
+                  onClick={() => void handleTest(editing.id)}
                   className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
                 >
                   Test Connection
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void handleSave(p)}
-                  className="cursor-pointer rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
-                >
-                  Save
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={closeConfigure}
+                    className="cursor-pointer rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingId === editing.id}
+                    className="cursor-pointer rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+                  >
+                    {savingId === editing.id ? 'Saving…' : 'Save'}
+                  </button>
+                </div>
               </div>
-            )}
+            </form>
           </div>
-          );
-        })}
-      </div>
-    </div>
+        </div>
+      )}
+    </section>
   );
 }

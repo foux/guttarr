@@ -1,23 +1,23 @@
 import { useCallback, useEffect, useState, type MouseEvent } from 'react';
 import { api, type AuthStatus } from './lib/api';
-import { parseRoute, routeTitle, routeToPath, type AppRoute, type Section } from './lib/router';
+import {
+  parseRoute,
+  routeTitle,
+  routeToPath,
+  type AppRoute,
+  type Section,
+  type SettingsTab,
+} from './lib/router';
 import { LoginScreen, SetupScreen } from './components/AuthScreens';
-import { RootFoldersView } from './components/RootFoldersView';
-import { AuthSettingsView } from './components/AuthSettingsView';
 import { LibraryView } from './components/LibraryView';
 import { SeriesDetailView } from './components/SeriesDetailView';
 import { AddSeriesView } from './components/AddSeriesView';
 import { ImportLibraryView } from './components/ImportLibraryView';
-import { ProvidersSettingsView } from './components/ProvidersSettingsView';
-import { FileManagementSettingsView } from './components/FileManagementSettingsView';
 import { ReadingListsView } from './components/ReadingListsView';
-import { IndexersSettingsView } from './components/IndexersSettingsView';
-import { DownloadClientsSettingsView } from './components/DownloadClientsSettingsView';
 import { ActivityQueueView } from './components/ActivityQueueView';
 import { WantedView } from './components/WantedView';
 import { CalendarView } from './components/CalendarView';
-import { AutomationSettingsView } from './components/AutomationSettingsView';
-import { NotificationsSettingsView } from './components/NotificationsSettingsView';
+import { SettingsView } from './components/SettingsView';
 import { JobProgressToast } from './components/JobProgressToast';
 import { GuttarrIcon } from './components/GuttarrIcon';
 
@@ -32,12 +32,12 @@ export function App() {
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [route, setRoute] = useState<AppRoute>(currentBrowserRoute);
-  const [rfCount, setRfCount] = useState<number | null>(null);
   const [wantedCount, setWantedCount] = useState<number | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const section = route.section;
   const selectedSeriesId = route.seriesId ?? null;
+  const activeSettingsTab: SettingsTab = route.settingsTab ?? 'libraries';
 
   const oidcError =
     typeof window !== 'undefined'
@@ -97,7 +97,18 @@ export function App() {
 
   const selectSection = useCallback(
     (next: Exclude<Section, 'series-detail'>) => {
+      if (next === 'settings') {
+        navigate({ section: 'settings', settingsTab: 'libraries' });
+        return;
+      }
       navigate({ section: next });
+    },
+    [navigate],
+  );
+
+  const selectSettingsTab = useCallback(
+    (tab: SettingsTab) => {
+      navigate({ section: 'settings', settingsTab: tab });
     },
     [navigate],
   );
@@ -287,87 +298,30 @@ export function App() {
           </ul>
         </div>
 
-        <div className="space-y-2 border-t border-zinc-800 pt-4">
-          <div className="px-2 text-xs font-semibold uppercase tracking-wider text-zinc-500">
-            Settings
-          </div>
+        <div className="border-t border-zinc-800 pt-4">
           <ul className="space-y-1 text-sm">
             <li>
               <a
-                href={routeToPath({ section: 'root-folders' })}
-                onClick={(e) => handleNavClick(e, 'root-folders')}
-                className={navLinkClass(section === 'root-folders')}
+                href={routeToPath({ section: 'settings', settingsTab: 'libraries' })}
+                onClick={(e) => handleNavClick(e, 'settings')}
+                className={navLinkClass(section === 'settings')}
               >
-                <span>Root Folders</span>
-                {rfCount !== null && (
-                  <span className="rounded bg-zinc-700 px-1.5 py-0.5 font-mono text-xs text-zinc-200">
-                    {rfCount}
-                  </span>
-                )}
-              </a>
-            </li>
-            <li>
-              <a
-                href={routeToPath({ section: 'providers' })}
-                onClick={(e) => handleNavClick(e, 'providers')}
-                className={navLinkClass(section === 'providers')}
-              >
-                <span>Metadata Providers</span>
-              </a>
-            </li>
-            <li>
-              <a
-                href={routeToPath({ section: 'file-management' })}
-                onClick={(e) => handleNavClick(e, 'file-management')}
-                className={navLinkClass(section === 'file-management')}
-              >
-                <span>File Management</span>
-              </a>
-            </li>
-            <li>
-              <a
-                href={routeToPath({ section: 'indexers' })}
-                onClick={(e) => handleNavClick(e, 'indexers')}
-                className={navLinkClass(section === 'indexers')}
-              >
-                <span>Indexers &amp; Prowlarr</span>
-              </a>
-            </li>
-            <li>
-              <a
-                href={routeToPath({ section: 'download-clients' })}
-                onClick={(e) => handleNavClick(e, 'download-clients')}
-                className={navLinkClass(section === 'download-clients')}
-              >
-                <span>Download Clients</span>
-              </a>
-            </li>
-            <li>
-              <a
-                href={routeToPath({ section: 'automation' })}
-                onClick={(e) => handleNavClick(e, 'automation')}
-                className={navLinkClass(section === 'automation')}
-              >
-                <span>Automation &amp; Tasks</span>
-              </a>
-            </li>
-            <li>
-              <a
-                href={routeToPath({ section: 'notifications' })}
-                onClick={(e) => handleNavClick(e, 'notifications')}
-                className={navLinkClass(section === 'notifications')}
-              >
-                <span>Notifications</span>
-              </a>
-            </li>
-            <li>
-              <a
-                href={routeToPath({ section: 'auth-settings' })}
-                onClick={(e) => handleNavClick(e, 'auth-settings')}
-                className={navLinkClass(section === 'auth-settings')}
-              >
-                <span>Auth &amp; OIDC</span>
-                {status.oidc_enabled && <span className="h-2 w-2 rounded-full bg-emerald-400" />}
+                <span className="flex items-center gap-2">
+                  <svg
+                    className="h-4 w-4 shrink-0"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                  </svg>
+                  <span>Settings</span>
+                </span>
               </a>
             </li>
           </ul>
@@ -468,16 +422,13 @@ export function App() {
         {section === 'calendar' && <CalendarView onOpenSeries={openSeries} />}
         {section === 'reading-lists' && <ReadingListsView isAdmin={isAdmin} />}
         {section === 'activity' && <ActivityQueueView isAdmin={isAdmin} />}
-        {section === 'root-folders' && (
-          <RootFoldersView isAdmin={isAdmin} onCountChange={setRfCount} />
+        {section === 'settings' && (
+          <SettingsView
+            isAdmin={isAdmin}
+            activeTab={activeSettingsTab}
+            onSelectTab={selectSettingsTab}
+          />
         )}
-        {section === 'providers' && <ProvidersSettingsView isAdmin={isAdmin} />}
-        {section === 'file-management' && <FileManagementSettingsView isAdmin={isAdmin} />}
-        {section === 'indexers' && <IndexersSettingsView isAdmin={isAdmin} />}
-        {section === 'download-clients' && <DownloadClientsSettingsView isAdmin={isAdmin} />}
-        {section === 'automation' && <AutomationSettingsView isAdmin={isAdmin} />}
-        {section === 'notifications' && <NotificationsSettingsView isAdmin={isAdmin} />}
-        {section === 'auth-settings' && <AuthSettingsView isAdmin={isAdmin} />}
       </main>
       <JobProgressToast />
     </div>
