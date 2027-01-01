@@ -184,10 +184,12 @@ describe('Unified Settings page and router', () => {
     expect(screen.getByRole('heading', { name: 'File & Folder Naming' })).toBeInTheDocument();
 
     // Switch to Downloads tab: contains Search Sources, Download Clients, and collapsible Remote Path Mappings.
-    fireEvent.click(screen.getByRole('tab', { name: 'Downloads' }));
+    const downloadsLink = screen.getByRole('link', { name: 'Downloads' });
+    fireEvent.click(downloadsLink);
     await waitFor(() => {
       expect(window.location.pathname).toBe('/settings/downloads');
     });
+    expect(downloadsLink).toHaveAttribute('aria-current', 'page');
     expect(await screen.findByRole('heading', { name: 'Search Sources & Indexers' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Download Clients' })).toBeInTheDocument();
     const rpmToggle = screen.getByRole('button', { name: /Remote Path Mappings/i });
@@ -196,7 +198,7 @@ describe('Unified Settings page and router', () => {
     expect(rpmToggle).toHaveAttribute('aria-expanded', 'true');
 
     // Switch to Automation tab: contains Scheduled Tasks (with single contextual Preview button on RSS Sync row) and Notifications.
-    fireEvent.click(screen.getByRole('tab', { name: 'Automation' }));
+    fireEvent.click(screen.getByRole('link', { name: 'Automation' }));
     await waitFor(() => {
       expect(window.location.pathname).toBe('/settings/automation');
     });
@@ -205,7 +207,7 @@ describe('Unified Settings page and router', () => {
     expect(screen.getAllByRole('button', { name: /Preview/i })).toHaveLength(1);
 
     // Switch to Security tab.
-    fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+    fireEvent.click(screen.getByRole('link', { name: 'Security' }));
     await waitFor(() => {
       expect(window.location.pathname).toBe('/settings/security');
     });

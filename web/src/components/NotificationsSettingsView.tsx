@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, type NotificationChannel, type NotificationCoverStyle } from '../lib/api';
+import { ModalDialog } from './ModalDialog';
 
 interface Props {
   isAdmin?: boolean;
@@ -336,32 +337,25 @@ export function NotificationsSettingsView({ isAdmin = true }: Props) {
         </div>
       )}
 
-      {showModal && isAdmin && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeModal();
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={editingId ? 'Edit Notification Channel' : 'Add Notification Channel'}
-            className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
+      <ModalDialog
+        open={showModal && isAdmin}
+        onClose={closeModal}
+        ariaLabel={editingId ? 'Edit Notification Channel' : 'Add Notification Channel'}
+        maxWidthClass="max-w-lg"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-base font-semibold text-white">
+            {editingId ? `Edit Channel — ${name || 'Notification'}` : 'Add Notification Channel'}
+          </h3>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={closeModal}
+            className="cursor-pointer text-xs text-zinc-400 hover:text-white"
           >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-base font-semibold text-white">
-                {editingId ? `Edit Channel — ${name || 'Notification'}` : 'Add Notification Channel'}
-              </h3>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={closeModal}
-                className="cursor-pointer text-xs text-zinc-400 hover:text-white"
-              >
-                Close ✕
-              </button>
-            </div>
+            Close ✕
+          </button>
+        </div>
 
             {formError && (
               <div role="alert" className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">
@@ -546,9 +540,7 @@ export function NotificationsSettingsView({ isAdmin = true }: Props) {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </ModalDialog>
     </section>
   );
 }

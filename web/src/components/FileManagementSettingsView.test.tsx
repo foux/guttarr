@@ -119,4 +119,42 @@ describe('FileManagementSettingsView', () => {
     });
     expect(await screen.findByText(/Emptied Recycle Bin \(2 file\(s\) freed/)).toBeInTheDocument();
   });
+
+  it('filters naming tokens per active field and rejects blank Recycle Bin path when enabled', async () => {
+    vi.spyOn(api, 'getFileSettings').mockResolvedValue({
+      series_folder_template: '{Series Title}',
+      file_naming_template: '{Series Title} - T{Issue:00}.{Ext}',
+      oneshot_naming_template: '{Series Title} ({Year}).{Ext}',
+      use_hardlinks: true,
+      auto_convert_mode: 'cbr_to_cbz',
+      embed_comicinfo: true,
+      auto_sync_comicinfo: true,
+      embed_comicinfo_pages: false,
+      recycle_bin_path: '',
+      recycle_bin_cleanup_days: 7,
+      updated_at: '2026-12-31T00:00:00Z',
+    });
+    const updateSpy = vi.spyOn(api, 'updateFileSettings');
+
+    render(<FileManagementSettingsView isAdmin={true} />);
+
+    await screen.findByLabelText('Series folder template');
+    // Series folder field hides issue-only tokens like {Ext} and T{Issue:00}.
+    expect(screen.queryByRole('button', { name: '{Ext}' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'T{Issue:00}' })).not.toBeInTheDocument();
+
+    // Focusing Issue file naming template reveals issue tokens.
+    fireEvent.focus(screen.getByLabelText('Issue file naming template'));
+    expect(screen.getByRole('button', { name: '{Ext}' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'T{Issue:00}' })).toBeInTheDocument();
+
+    // Enabling Recycle Bin without entering a folder path blocks submission.
+    fireEvent.click(screen.getByLabelText('Enable Recycle Bin'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save File Management Settings' }));
+
+    expect(
+      await screen.findByText(/Enter a Recycle Bin folder path before enabling/i),
+    ).toBeInTheDocument();
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
 });

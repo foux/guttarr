@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api, type MetadataProviderConfig } from '../lib/api';
 import { LANGUAGE_ISO_OPTIONS } from '../lib/languages';
+import { ModalDialog } from './ModalDialog';
 
 interface ProvidersSettingsViewProps {
   isAdmin: boolean;
@@ -25,7 +26,7 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
 
   const [editing, setEditing] = useState<MetadataProviderConfig | null>(null);
   const [draftSecret, setDraftSecret] = useState('');
-  const [savingId, setSavingId] = useState<string | null>(null);
+  const [pendingIds, setPendingIds] = useState<Record<string, boolean>>({});
   const [modalError, setModalError] = useState<string | null>(null);
 
   const loadProviders = useCallback(async () => {
@@ -42,26 +43,35 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
     void loadProviders();
   }, [loadProviders]);
 
+  function setPending(id: string, active: boolean) {
+    setPendingIds((prev) => {
+      if (active) return { ...prev, [id]: true };
+      const { [id]: _removed, ...rest } = prev;
+      return rest;
+    });
+  }
+
   function openConfigure(p: MetadataProviderConfig, forceEnabled?: boolean) {
+    if (pendingIds[p.id]) return;
     setEditing({ ...p, enabled: forceEnabled ?? p.enabled });
     setDraftSecret('');
     setModalError(null);
   }
 
   function closeConfigure() {
-    if (savingId) return;
+    if (editing && pendingIds[editing.id]) return;
     setEditing(null);
     setDraftSecret('');
     setModalError(null);
   }
 
   async function handleQuickToggle(p: MetadataProviderConfig, nextEnabled: boolean) {
-    if (!isAdmin) return;
+    if (!isAdmin || pendingIds[p.id]) return;
     if (nextEnabled && isMissingCredentials(p)) {
       openConfigure(p, true);
       return;
     }
-    setSavingId(p.id);
+    setPending(p.id, true);
     try {
       const updated = await api.updateProvider(p.id, {
         enabled: nextEnabled,
@@ -81,14 +91,14 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
         [p.id]: { ok: false, text: err instanceof Error ? err.message : 'Update failed' },
       }));
     } finally {
-      setSavingId(null);
+      setPending(p.id, false);
     }
   }
 
   async function handleSaveModal(e: FormEvent) {
     e.preventDefault();
-    if (!editing) return;
-    setSavingId(editing.id);
+    if (!editing || pendingIds[editing.id]) return;
+    setPending(editing.id, true);
     setModalError(null);
     try {
       const updated = await api.updateProvider(editing.id, {
@@ -106,7 +116,7 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Save failed');
     } finally {
-      setSavingId(null);
+      setPending(editing.id, false);
     }
   }
 
@@ -200,7 +210,7 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
                   <input
                     type="checkbox"
                     aria-label={`Enable ${p.display_name}`}
-                    disabled={!isAdmin || savingId === p.id}
+                    disabled={!isAdmin || Boolean(pendingIds[p.id])}
                     checked={p.enabled}
                     onChange={(e) => void handleQuickToggle(p, e.target.checked)}
                     className="h-4 w-4 accent-amber-500"
@@ -239,8 +249,9 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
                   <button
                     type="button"
                     aria-label={`Configure ${p.display_name}`}
+                    disabled={Boolean(pendingIds[p.id])}
                     onClick={() => openConfigure(p)}
-                    className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                    className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Configure
                   </button>
@@ -251,19 +262,14 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
         })}
       </div>
 
-      {editing && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeConfigure();
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Configure ${editing.display_name}`}
-            className="max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
-          >
+      <ModalDialog
+        open={Boolean(editing)}
+        onClose={closeConfigure}
+        ariaLabel={editing ? `Configure ${editing.display_name}` : undefined}
+        maxWidthClass="max-w-md"
+      >
+        {editing && (
+          <>
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-white">
                 Configure {editing.display_name}
@@ -414,6 +420,16 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
                 override.
               </p>
 
+              {feedback[editing.id] && (
+                <p
+                  className={`text-xs font-medium ${
+                    feedback[editing.id].ok ? 'text-emerald-400' : 'text-red-400'
+                  }`}
+                >
+                  {feedback[editing.id].text}
+                </p>
+              )}
+
               <div className="flex items-center justify-between border-t border-zinc-800 pt-3">
                 <button
                   type="button"
@@ -432,17 +448,17 @@ export function ProvidersSettingsView({ isAdmin }: ProvidersSettingsViewProps) {
                   </button>
                   <button
                     type="submit"
-                    disabled={savingId === editing.id}
+                    disabled={Boolean(pendingIds[editing.id])}
                     className="cursor-pointer rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
                   >
-                    {savingId === editing.id ? 'Saving…' : 'Save'}
+                    {pendingIds[editing.id] ? 'Saving…' : 'Save'}
                   </button>
                 </div>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalDialog>
     </section>
   );
 }

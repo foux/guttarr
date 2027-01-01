@@ -3,9 +3,13 @@ import { api, type DownloadClientInfo } from '../lib/api';
 
 interface DownloadClientsSettingsViewProps {
   isAdmin: boolean;
+  onClientsChange?: () => void;
 }
 
-export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettingsViewProps) {
+export function DownloadClientsSettingsView({
+  isAdmin,
+  onClientsChange,
+}: DownloadClientsSettingsViewProps) {
   const [clients, setClients] = useState<DownloadClientInfo[]>([]);
   const [testMsg, setTestMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [showModal, setShowModal] = useState(false);
@@ -148,6 +152,7 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
       setEditingClient(null);
       setPassword('');
       setApiKey('');
+      onClientsChange?.();
       try {
         await load();
       } catch (refreshErr) {
@@ -181,6 +186,7 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
 
   async function handleDelete(id: string) {
     await api.deleteDownloadClient(id);
+    onClientsChange?.();
     await load();
   }
 

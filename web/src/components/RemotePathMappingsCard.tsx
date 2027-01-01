@@ -3,9 +3,13 @@ import { api, type DownloadClientInfo, type RemotePathMapping } from '../lib/api
 
 interface RemotePathMappingsCardProps {
   isAdmin: boolean;
+  clientsVersion?: number;
 }
 
-export function RemotePathMappingsCard({ isAdmin }: RemotePathMappingsCardProps) {
+export function RemotePathMappingsCard({
+  isAdmin,
+  clientsVersion = 0,
+}: RemotePathMappingsCardProps) {
   const [mappings, setMappings] = useState<RemotePathMapping[]>([]);
   const [clients, setClients] = useState<DownloadClientInfo[]>([]);
   const [expanded, setExpanded] = useState(false);
@@ -25,7 +29,9 @@ export function RemotePathMappingsCard({ isAdmin }: RemotePathMappingsCardProps)
       const nextClients = cRes.clients ?? [];
       setMappings(nextMappings);
       setClients(nextClients);
-      setClientId((prev) => prev || nextClients[0]?.id || '');
+      setClientId((prev) =>
+        nextClients.some((c) => c.id === prev) ? prev : (nextClients[0]?.id ?? ''),
+      );
       if (!initialized) {
         setExpanded(nextMappings.length > 0);
         setInitialized(true);
@@ -37,7 +43,17 @@ export function RemotePathMappingsCard({ isAdmin }: RemotePathMappingsCardProps)
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, clientsVersion]);
+
+  function handleToggleExpand() {
+    setExpanded((prev) => {
+      const next = !prev;
+      if (next) {
+        void load();
+      }
+      return next;
+    });
+  }
 
   async function handleAddMapping(e: FormEvent) {
     e.preventDefault();
@@ -75,7 +91,7 @@ export function RemotePathMappingsCard({ isAdmin }: RemotePathMappingsCardProps)
       <button
         type="button"
         aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={handleToggleExpand}
         className="flex w-full cursor-pointer items-start justify-between gap-3 text-left"
       >
         <div>

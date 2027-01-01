@@ -642,8 +642,9 @@ export function AutomationSettingsView({ isAdmin }: Props) {
                 {previewResult && previewResult.grab_count > 0 && (
                   <button
                     type="button"
+                    disabled={runningId === 'rss_sync' || previewLoading}
                     onClick={() => void handleRunRSSFromModal()}
-                    className="cursor-pointer rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
+                    className="cursor-pointer rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     ▶ Run RSS Sync Now
                   </button>

@@ -6,6 +6,7 @@ import {
   type ProwlarrConfig,
 } from '../lib/api';
 import { FolderBrowserModal } from './FolderBrowserModal';
+import { ModalDialog } from './ModalDialog';
 
 interface IndexersSettingsViewProps {
   isAdmin: boolean;
@@ -423,19 +424,14 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
       )}
 
       {/* Prowlarr Configure Modal */}
-      {prowlarrModalOpen && prowlarrDraft && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setProwlarrModalOpen(false);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Configure Prowlarr"
-            className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
-          >
+      <ModalDialog
+        open={prowlarrModalOpen && Boolean(prowlarrDraft)}
+        onClose={() => setProwlarrModalOpen(false)}
+        ariaLabel="Configure Prowlarr"
+        maxWidthClass="max-w-md"
+      >
+        {prowlarrDraft && (
+          <>
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-white">Configure Prowlarr</h3>
               <button
@@ -528,24 +524,19 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalDialog>
 
       {/* GetComics Configure Modal */}
-      {gcModalOpen && gcDraft && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setGcModalOpen(false);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Configure GetComics"
-            className="max-h-[90vh] w-full max-w-xl space-y-4 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
-          >
+      <ModalDialog
+        open={gcModalOpen && Boolean(gcDraft)}
+        onClose={() => setGcModalOpen(false)}
+        ariaLabel="Configure GetComics"
+        maxWidthClass="max-w-xl"
+      >
+        {gcDraft && (
+          <>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <h3 className="text-base font-semibold text-white">Configure GetComics</h3>
@@ -798,9 +789,9 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
                 </div>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalDialog>
 
       {gcBrowseOpen && gcDraft && (
         <FolderBrowserModal
@@ -816,87 +807,78 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
       )}
 
       {/* Add Manual Indexer Modal */}
-      {showAdd && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowAdd(false);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Add Manual Indexer"
-            className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
+      <ModalDialog
+        open={showAdd}
+        onClose={() => setShowAdd(false)}
+        ariaLabel="Add Manual Indexer"
+        maxWidthClass="max-w-md"
+      >
+        <div className="flex items-center justify-between">
+          <h3 className="text-base font-semibold text-white">Add Manual Indexer</h3>
+          <button
+            type="button"
+            onClick={() => setShowAdd(false)}
+            className="cursor-pointer text-xs text-zinc-400 hover:text-white"
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-white">Add Manual Indexer</h3>
-              <button
-                type="button"
-                onClick={() => setShowAdd(false)}
-                className="cursor-pointer text-xs text-zinc-400 hover:text-white"
-              >
-                Close ✕
-              </button>
-            </div>
-            <form onSubmit={handleCreateIndexer} className="space-y-3 text-xs">
-              <input
-                type="text"
-                required
-                placeholder="Indexer Name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
-              />
-              <select
-                value={protocol}
-                onChange={(e) => setProtocol(e.target.value as 'torznab' | 'newznab')}
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
-              >
-                <option value="torznab">Torznab (Torrent)</option>
-                <option value="newznab">Newznab (Usenet)</option>
-              </select>
-              <input
-                type="url"
-                required
-                placeholder="https://indexer.example/api"
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
-              />
-              <input
-                type="password"
-                placeholder="API Key"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
-              />
-              <input
-                type="text"
-                placeholder="Categories (7030,7020)"
-                value={categories}
-                onChange={(e) => setCategories(e.target.value)}
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
-              />
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAdd(false)}
-                  className="cursor-pointer rounded-lg border border-zinc-700 px-3 py-1.5 text-zinc-300"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="cursor-pointer rounded-lg bg-amber-500 px-4 py-1.5 font-semibold text-zinc-950"
-                >
-                  Add Indexer
-                </button>
-              </div>
-            </form>
-          </div>
+            Close ✕
+          </button>
         </div>
-      )}
+        <form onSubmit={handleCreateIndexer} className="space-y-3 text-xs">
+          <input
+            type="text"
+            required
+            placeholder="Indexer Name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+          />
+          <select
+            value={protocol}
+            onChange={(e) => setProtocol(e.target.value as 'torznab' | 'newznab')}
+            className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+          >
+            <option value="torznab">Torznab (Torrent)</option>
+            <option value="newznab">Newznab (Usenet)</option>
+          </select>
+          <input
+            type="url"
+            required
+            placeholder="https://indexer.example/api"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
+          />
+          <input
+            type="password"
+            placeholder="API Key"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
+          />
+          <input
+            type="text"
+            placeholder="Categories (7030,7020)"
+            value={categories}
+            onChange={(e) => setCategories(e.target.value)}
+            className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowAdd(false)}
+              className="cursor-pointer rounded-lg border border-zinc-700 px-3 py-1.5 text-zinc-300"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="cursor-pointer rounded-lg bg-amber-500 px-4 py-1.5 font-semibold text-zinc-950"
+            >
+              Add Indexer
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
     </section>
   );
 }

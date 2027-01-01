@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api, type APIKeyInfo, type OIDCConfig, type SessionInfo, type User } from '../lib/api';
+import { ModalDialog } from './ModalDialog';
 
 interface AuthSettingsViewProps {
   isAdmin?: boolean;
@@ -10,6 +11,7 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
   const [statusError, setStatusError] = useState<string | null>(null);
 
   const [oidc, setOIDC] = useState<OIDCConfig | null>(null);
+  const [oidcDraft, setOIDCDraft] = useState<OIDCConfig | null>(null);
   const [oidcModalOpen, setOIDCModalOpen] = useState(false);
   const [clientSecret, setClientSecret] = useState('');
   const [redirectURI, setRedirectURI] = useState('');
@@ -63,6 +65,7 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
     ]);
     setKeys(keysRes.keys);
     setOIDC(oidcRes.config);
+    setOIDCDraft(oidcRes.config);
     setRedirectURI(oidcRes.redirect_uri);
   }, [refreshAccountAndSessions]);
 
@@ -72,21 +75,22 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
 
   async function handleSaveOIDC(e: FormEvent) {
     e.preventDefault();
-    if (!oidc) return;
+    if (!oidcDraft) return;
     setOIDCMessage(null);
     setOIDCError(null);
     try {
       const res = await api.updateOIDCConfig({
-        enabled: oidc.enabled,
-        display_name: oidc.display_name,
-        issuer_url: oidc.issuer_url,
-        client_id: oidc.client_id,
+        enabled: oidcDraft.enabled,
+        display_name: oidcDraft.display_name,
+        issuer_url: oidcDraft.issuer_url,
+        client_id: oidcDraft.client_id,
         client_secret: clientSecret || undefined,
-        scopes: oidc.scopes,
-        admin_group: oidc.admin_group,
-        auto_register: oidc.auto_register,
+        scopes: oidcDraft.scopes,
+        admin_group: oidcDraft.admin_group,
+        auto_register: oidcDraft.auto_register,
       });
       setOIDC(res.config);
+      setOIDCDraft(res.config);
       setClientSecret('');
       setOIDCMessage('OIDC configuration saved.');
       setOIDCModalOpen(false);
@@ -96,11 +100,12 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
   }
 
   async function handleTestOIDC() {
-    if (!oidc?.issuer_url) return;
+    const issuer = (oidcModalOpen ? oidcDraft?.issuer_url : oidc?.issuer_url) ?? '';
+    if (!issuer) return;
     setOIDCMessage(null);
     setOIDCError(null);
     try {
-      const res = await api.testOIDC(oidc.issuer_url);
+      const res = await api.testOIDC(issuer);
       setOIDCMessage(`Discovery OK (${res.authorization_endpoint})`);
     } catch (err) {
       setOIDCError(err instanceof Error ? err.message : 'OIDC discovery failed');
@@ -471,19 +476,14 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
       </section>
 
       {/* Configure OIDC Modal */}
-      {oidcModalOpen && oidc && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setOIDCModalOpen(false);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Configure OpenID Connect"
-            className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
-          >
+      <ModalDialog
+        open={oidcModalOpen && Boolean(oidcDraft)}
+        onClose={() => setOIDCModalOpen(false)}
+        ariaLabel="Configure OpenID Connect"
+        maxWidthClass="max-w-lg"
+      >
+        {oidcDraft && (
+          <>
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-white">Configure OpenID Connect (OIDC)</h3>
               <button
@@ -499,8 +499,8 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
               <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-200">
                 <input
                   type="checkbox"
-                  checked={oidc.enabled}
-                  onChange={(e) => setOIDC({ ...oidc, enabled: e.target.checked })}
+                  checked={oidcDraft.enabled}
+                  onChange={(e) => setOIDCDraft({ ...oidcDraft, enabled: e.target.checked })}
                   className="h-4 w-4 accent-amber-500"
                 />
                 <span className="font-medium">Enable OIDC SSO</span>
@@ -511,8 +511,8 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
                   <label className="block font-medium text-zinc-400">Display Name</label>
                   <input
                     type="text"
-                    value={oidc.display_name}
-                    onChange={(e) => setOIDC({ ...oidc, display_name: e.target.value })}
+                    value={oidcDraft.display_name}
+                    onChange={(e) => setOIDCDraft({ ...oidcDraft, display_name: e.target.value })}
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
                   />
                 </div>
@@ -520,8 +520,8 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
                   <label className="block font-medium text-zinc-400">Client ID</label>
                   <input
                     type="text"
-                    value={oidc.client_id}
-                    onChange={(e) => setOIDC({ ...oidc, client_id: e.target.value })}
+                    value={oidcDraft.client_id}
+                    onChange={(e) => setOIDCDraft({ ...oidcDraft, client_id: e.target.value })}
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-sm text-white"
                   />
                 </div>
@@ -529,8 +529,8 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
                   <label className="block font-medium text-zinc-400">Issuer URL</label>
                   <input
                     type="url"
-                    value={oidc.issuer_url}
-                    onChange={(e) => setOIDC({ ...oidc, issuer_url: e.target.value })}
+                    value={oidcDraft.issuer_url}
+                    onChange={(e) => setOIDCDraft({ ...oidcDraft, issuer_url: e.target.value })}
                     placeholder="https://auth.example.com/application/o/guttarr/"
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-sm text-white"
                   />
@@ -538,13 +538,13 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
                 <div className="space-y-1 sm:col-span-2">
                   <label className="block font-medium text-zinc-400">
                     Client Secret{' '}
-                    {oidc.has_secret ? '(stored — leave blank to keep)' : '(optional with PKCE)'}
+                    {oidcDraft.has_secret ? '(stored — leave blank to keep)' : '(optional with PKCE)'}
                   </label>
                   <input
                     type="password"
                     value={clientSecret}
                     onChange={(e) => setClientSecret(e.target.value)}
-                    placeholder={oidc.has_secret ? '••••••••••••••••' : ''}
+                    placeholder={oidcDraft.has_secret ? '••••••••••••••••' : ''}
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-sm text-white"
                   />
                 </div>
@@ -561,8 +561,8 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
                   <label className="block font-medium text-zinc-400">Scopes</label>
                   <input
                     type="text"
-                    value={oidc.scopes}
-                    onChange={(e) => setOIDC({ ...oidc, scopes: e.target.value })}
+                    value={oidcDraft.scopes}
+                    onChange={(e) => setOIDCDraft({ ...oidcDraft, scopes: e.target.value })}
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-white"
                   />
                 </div>
@@ -572,8 +572,8 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
                   </label>
                   <input
                     type="text"
-                    value={oidc.admin_group}
-                    onChange={(e) => setOIDC({ ...oidc, admin_group: e.target.value })}
+                    value={oidcDraft.admin_group}
+                    onChange={(e) => setOIDCDraft({ ...oidcDraft, admin_group: e.target.value })}
                     placeholder="guttarr-admins"
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-white"
                   />
@@ -582,8 +582,10 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
                   <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-200">
                     <input
                       type="checkbox"
-                      checked={oidc.auto_register}
-                      onChange={(e) => setOIDC({ ...oidc, auto_register: e.target.checked })}
+                      checked={oidcDraft.auto_register}
+                      onChange={(e) =>
+                        setOIDCDraft({ ...oidcDraft, auto_register: e.target.checked })
+                      }
                       className="accent-amber-500"
                     />
                     <span className="font-medium">Auto-register new OIDC users</span>
@@ -627,9 +629,9 @@ export function AuthSettingsView(_props: AuthSettingsViewProps = {}) {
                 </div>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalDialog>
     </div>
   );
 }

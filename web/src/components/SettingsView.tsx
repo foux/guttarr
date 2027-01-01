@@ -1,4 +1,4 @@
-import type { MouseEvent } from 'react';
+import { useCallback, useState, type MouseEvent } from 'react';
 import { routeToPath, type SettingsTab } from '../lib/router';
 import { AuthSettingsView } from './AuthSettingsView';
 import { AutomationSettingsView } from './AutomationSettingsView';
@@ -25,6 +25,12 @@ const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
 ];
 
 export function SettingsView({ isAdmin, activeTab, onSelectTab }: SettingsViewProps) {
+  const [clientsVersion, setClientsVersion] = useState(0);
+
+  const handleClientsChange = useCallback(() => {
+    setClientsVersion((v) => v + 1);
+  }, []);
+
   function handleTabClick(e: MouseEvent<HTMLAnchorElement>, tab: SettingsTab) {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
       return;
@@ -46,14 +52,13 @@ export function SettingsView({ isAdmin, activeTab, onSelectTab }: SettingsViewPr
         aria-label="Settings sections"
         className="overflow-x-auto overflow-y-hidden border-b border-zinc-800 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        <div role="tablist" aria-label="Settings tabs" className="flex min-w-max gap-1">
+        <div className="flex min-w-max gap-1">
           {SETTINGS_TABS.map((tab) => {
             const active = activeTab === tab.id;
             return (
               <a
                 key={tab.id}
-                role="tab"
-                aria-selected={active}
+                aria-current={active ? 'page' : undefined}
                 href={routeToPath({ section: 'settings', settingsTab: tab.id })}
                 onClick={(e) => handleTabClick(e, tab.id)}
                 className={`relative shrink-0 cursor-pointer border-b-2 px-3.5 py-2.5 text-sm transition ${
@@ -69,7 +74,7 @@ export function SettingsView({ isAdmin, activeTab, onSelectTab }: SettingsViewPr
         </div>
       </nav>
 
-      <div role="tabpanel" className="space-y-6">
+      <div className="space-y-6">
         {activeTab === 'libraries' && (
           <>
             <RootFoldersView isAdmin={isAdmin} />
@@ -82,8 +87,8 @@ export function SettingsView({ isAdmin, activeTab, onSelectTab }: SettingsViewPr
         {activeTab === 'downloads' && (
           <>
             <IndexersSettingsView isAdmin={isAdmin} />
-            <DownloadClientsSettingsView isAdmin={isAdmin} />
-            <RemotePathMappingsCard isAdmin={isAdmin} />
+            <DownloadClientsSettingsView isAdmin={isAdmin} onClientsChange={handleClientsChange} />
+            <RemotePathMappingsCard isAdmin={isAdmin} clientsVersion={clientsVersion} />
           </>
         )}
 

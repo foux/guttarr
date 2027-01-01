@@ -229,6 +229,8 @@ describe('AuthSettingsView security hardening (#52)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Update Password/i }));
 
     await screen.findByText(/Password updated/i);
+    // Summary still reflects the saved enabled OIDC status even if draft was edited and canceled.
+    expect(screen.getByText('Enabled')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Configure OIDC' }));
     expect((screen.getByLabelText(/Auto-register new OIDC users/i) as HTMLInputElement).checked).toBe(true);
   });

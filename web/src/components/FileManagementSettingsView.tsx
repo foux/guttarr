@@ -36,15 +36,19 @@ function previewFile(
 
 const DEFAULT_ONESHOT_TEMPLATE = '{Series Title} ({Year}).{Ext}';
 
-const NAMING_TOKENS = [
-  '{Series Title}',
-  '{Year}',
-  '{Publisher}',
-  'T{Issue:00}',
-  '#{Issue:000}',
-  '{Issue Title}',
-  '{Ext}',
-];
+const NAMING_TOKENS_BY_FIELD: Record<NamingField, string[]> = {
+  series_folder_template: ['{Series Title}', '{Year}', '{Publisher}'],
+  file_naming_template: [
+    '{Series Title}',
+    '{Year}',
+    '{Publisher}',
+    'T{Issue:00}',
+    '#{Issue:000}',
+    '{Issue Title}',
+    '{Ext}',
+  ],
+  oneshot_naming_template: ['{Series Title}', '{Year}', '{Publisher}', '{Issue Title}', '{Ext}'],
+};
 
 export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsViewProps) {
   const [cfg, setCfg] = useState<FileManagementSettings | null>(null);
@@ -124,19 +128,22 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
 
   function handleToggleRecycleBin(checked: boolean) {
     setRbEnabled(checked);
-    if (!checked && cfg) {
-      setCfg({ ...cfg, recycle_bin_path: '' });
-    }
+    setError(null);
   }
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
     if (!cfg) return;
-    setSaving(true);
     setMessage(null);
     setError(null);
+    const trimmedRbPath = (cfg.recycle_bin_path ?? '').trim();
+    if (rbEnabled && trimmedRbPath === '') {
+      setError('Enter a Recycle Bin folder path before enabling the Recycle Bin.');
+      return;
+    }
+    setSaving(true);
     try {
-      const effectiveRbPath = rbEnabled ? (cfg.recycle_bin_path ?? '') : '';
+      const effectiveRbPath = rbEnabled ? trimmedRbPath : '';
       const updated = await api.updateFileSettings({
         series_folder_template: cfg.series_folder_template,
         file_naming_template: cfg.file_naming_template,
@@ -204,7 +211,7 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
               </p>
             </div>
             <div className="flex flex-wrap gap-1.5 text-xs">
-              {NAMING_TOKENS.map((tok) => (
+              {NAMING_TOKENS_BY_FIELD[activeField].map((tok) => (
                 <button
                   key={tok}
                   type="button"
