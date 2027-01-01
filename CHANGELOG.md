@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2](https://github.com/guttarr/guttarr/compare/v0.7.1...v0.7.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **files:** preserve recycle bin path when disabling recycle bin ([#130](https://github.com/guttarr/guttarr/issues/130)) ([12eeb2f](https://github.com/guttarr/guttarr/commit/12eeb2f851797c7ca06ba48c6cb906ffad4562d1))
+
 ## [0.7.1](https://github.com/guttarr/guttarr/compare/v0.7.0...v0.7.1) (2027-01-01)
 
 
