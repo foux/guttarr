@@ -34,10 +34,17 @@ func TestRecycleBinMoveStatsCleanupAndEmpty(t *testing.T) {
 
 	cfg, err := svc.GetSettings(ctx)
 	require.NoError(t, err)
+	assert.False(t, cfg.RecycleBinEnabled)
 	assert.Equal(t, "", cfg.RecycleBinPath)
 	assert.Equal(t, 7, cfg.RecycleBinCleanupDays)
 
+	// Reject enabling recycle bin without a path.
+	cfg.RecycleBinEnabled = true
+	_, err = svc.UpdateSettings(ctx, *cfg)
+	require.ErrorIs(t, err, files.ErrValidation)
+
 	// Reject recycle bin enclosing a root folder.
+	cfg.RecycleBinEnabled = true
 	cfg.RecycleBinPath = tmp
 	_, err = svc.UpdateSettings(ctx, *cfg)
 	require.ErrorIs(t, err, files.ErrValidation)
@@ -48,10 +55,12 @@ func TestRecycleBinMoveStatsCleanupAndEmpty(t *testing.T) {
 	require.ErrorIs(t, err, files.ErrValidation)
 
 	// Valid sibling recycle bin path.
+	cfg.RecycleBinEnabled = true
 	cfg.RecycleBinPath = binDir
 	cfg.RecycleBinCleanupDays = 7
 	cfg, err = svc.UpdateSettings(ctx, *cfg)
 	require.NoError(t, err)
+	assert.True(t, cfg.RecycleBinEnabled)
 	assert.Equal(t, binDir, cfg.RecycleBinPath)
 	assert.Equal(t, 7, cfg.RecycleBinCleanupDays)
 
@@ -175,4 +184,64 @@ func TestRecycleBinMoveStatsCleanupAndEmpty(t *testing.T) {
 	// Marker file is preserved after EmptyRecycleBin and excluded from stats.
 	_, err = os.Stat(filepath.Join(binDir, files.RecycleBinMarkerFile))
 	require.NoError(t, err)
+}
+
+func TestRecycleBinDisablePreservesPath(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "guttarr.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	svc := files.NewService(db)
+	binDir := filepath.Join(tmp, "trash")
+	libDir := filepath.Join(tmp, "library", "Saga (2012)")
+	require.NoError(t, os.MkdirAll(libDir, 0o755))
+
+	// 1. Enable Recycle Bin with a folder path.
+	cfg, err := svc.GetSettings(ctx)
+	require.NoError(t, err)
+	cfg.RecycleBinEnabled = true
+	cfg.RecycleBinPath = binDir
+	cfg.RecycleBinCleanupDays = 14
+	cfg, err = svc.UpdateSettings(ctx, *cfg)
+	require.NoError(t, err)
+	assert.True(t, cfg.RecycleBinEnabled)
+	assert.Equal(t, binDir, cfg.RecycleBinPath)
+
+	// 2. Disable Recycle Bin and save -> path must be preserved, but bin is inactive.
+	cfg.RecycleBinEnabled = false
+	cfg, err = svc.UpdateSettings(ctx, *cfg)
+	require.NoError(t, err)
+	assert.False(t, cfg.RecycleBinEnabled)
+	assert.Equal(t, binDir, cfg.RecycleBinPath)
+	assert.Equal(t, 14, cfg.RecycleBinCleanupDays)
+
+	activePath, days, err := files.LoadRecycleBinConfig(ctx, db)
+	require.NoError(t, err)
+	assert.Equal(t, "", activePath)
+	assert.Equal(t, 14, days)
+
+	stats, err := svc.GetRecycleBinStats(ctx)
+	require.NoError(t, err)
+	assert.False(t, stats.Enabled)
+	assert.Equal(t, "", stats.Path)
+
+	src := filepath.Join(libDir, "Saga #001.cbz")
+	require.NoError(t, os.WriteFile(src, []byte("comic"), 0o644))
+	recycled, _, err := files.MoveFileToRecycleBin(ctx, db, src, "Saga (2012)", "Saga #001.cbz")
+	require.NoError(t, err)
+	assert.False(t, recycled)
+
+	// 3. Re-enable Recycle Bin without re-entering path -> uses preserved path again.
+	cfg.RecycleBinEnabled = true
+	cfg, err = svc.UpdateSettings(ctx, *cfg)
+	require.NoError(t, err)
+	assert.True(t, cfg.RecycleBinEnabled)
+	assert.Equal(t, binDir, cfg.RecycleBinPath)
+
+	recycled, dst, err := files.MoveFileToRecycleBin(ctx, db, src, "Saga (2012)", "Saga #001.cbz")
+	require.NoError(t, err)
+	assert.True(t, recycled)
+	assert.Equal(t, filepath.Join(binDir, "Saga (2012)", "Saga #001.cbz"), dst)
 }

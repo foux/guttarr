@@ -106,13 +106,15 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
     try {
       const res = await api.getFileSettings();
       const rbPath = res.recycle_bin_path ?? '';
+      const rbOn = res.recycle_bin_enabled ?? rbPath.trim() !== '';
       setCfg({
         ...res,
+        recycle_bin_enabled: rbOn,
         recycle_bin_path: rbPath,
         recycle_bin_cleanup_days: res.recycle_bin_cleanup_days ?? 7,
       });
-      setRbEnabled(rbPath.trim() !== '');
-      if (rbPath.trim() !== '') {
+      setRbEnabled(rbOn);
+      if (rbOn && rbPath.trim() !== '') {
         void loadRecycleStats();
       } else {
         setRbStats(null);
@@ -143,7 +145,6 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
     }
     setSaving(true);
     try {
-      const effectiveRbPath = rbEnabled ? trimmedRbPath : '';
       const updated = await api.updateFileSettings({
         series_folder_template: cfg.series_folder_template,
         file_naming_template: cfg.file_naming_template,
@@ -153,17 +154,20 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
         embed_comicinfo: cfg.embed_comicinfo,
         auto_sync_comicinfo: cfg.auto_sync_comicinfo,
         embed_comicinfo_pages: Boolean(cfg.embed_comicinfo_pages),
-        recycle_bin_path: effectiveRbPath,
+        recycle_bin_enabled: rbEnabled,
+        recycle_bin_path: trimmedRbPath,
         recycle_bin_cleanup_days: cfg.recycle_bin_cleanup_days ?? 7,
       });
       const updatedRbPath = updated.recycle_bin_path ?? '';
+      const updatedRbOn = updated.recycle_bin_enabled ?? updatedRbPath.trim() !== '';
       setCfg({
         ...updated,
+        recycle_bin_enabled: updatedRbOn,
         recycle_bin_path: updatedRbPath,
         recycle_bin_cleanup_days: updated.recycle_bin_cleanup_days ?? 7,
       });
-      setRbEnabled(updatedRbPath.trim() !== '');
-      if (updatedRbPath.trim() !== '') {
+      setRbEnabled(updatedRbOn);
+      if (updatedRbOn && updatedRbPath.trim() !== '') {
         void loadRecycleStats();
       } else {
         setRbStats(null);
@@ -429,6 +433,13 @@ export function FileManagementSettingsView({ isAdmin }: FileManagementSettingsVi
                 Move replaced or deleted library files to a safety folder instead of erasing them
                 permanently.
               </p>
+              {!rbEnabled && (cfg.recycle_bin_path ?? '').trim() !== '' && (
+                <p className="mt-1 text-[11px] text-zinc-500">
+                  Saved folder:{' '}
+                  <code className="font-mono text-zinc-400">{cfg.recycle_bin_path}</code>{' '}
+                  (preserved while disabled)
+                </p>
+              )}
             </div>
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
               <input

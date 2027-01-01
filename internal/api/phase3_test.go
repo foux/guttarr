@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -68,4 +69,87 @@ func TestPhase3FileSettingsAndCBLAPI(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `<Name>Test Event</Name>`)
+}
+
+func TestRecycleBinEnabledTogglePreservesPathAPI(t *testing.T) {
+	srv := newTestServer(t)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"foux","password":"strong-password-123"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	cookie := rec.Result().Cookies()[0]
+
+	binDir := filepath.Join(t.TempDir(), "trash")
+
+	putSettings := func(payload map[string]any) *httptest.ResponseRecorder {
+		raw, err := json.Marshal(payload)
+		require.NoError(t, err)
+		r := httptest.NewRequest(http.MethodPut, "/api/v1/settings/file-management", bytes.NewReader(raw))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Guttarr-Request", "1")
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, r)
+		return w
+	}
+
+	// 1. Enable Recycle Bin with path.
+	w := putSettings(map[string]any{
+		"series_folder_template": "{Series Title}",
+		"file_naming_template":   "{Series Title} - T{Issue:00}.{Ext}",
+		"use_hardlinks":          true,
+		"auto_convert_mode":      "cbr_to_cbz",
+		"embed_comicinfo":        true,
+		"auto_sync_comicinfo":    true,
+		"recycle_bin_enabled":    true,
+		"recycle_bin_path":       binDir,
+	})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var resp struct {
+		RecycleBinEnabled bool   `json:"recycle_bin_enabled"`
+		RecycleBinPath    string `json:"recycle_bin_path"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.True(t, resp.RecycleBinEnabled)
+	assert.Equal(t, binDir, resp.RecycleBinPath)
+
+	// 2. Disable Recycle Bin -> path is preserved, stats report disabled.
+	w = putSettings(map[string]any{
+		"series_folder_template": "{Series Title}",
+		"file_naming_template":   "{Series Title} - T{Issue:00}.{Ext}",
+		"use_hardlinks":          true,
+		"auto_convert_mode":      "cbr_to_cbz",
+		"embed_comicinfo":        true,
+		"auto_sync_comicinfo":    true,
+		"recycle_bin_enabled":    false,
+		"recycle_bin_path":       binDir,
+	})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.False(t, resp.RecycleBinEnabled)
+	assert.Equal(t, binDir, resp.RecycleBinPath)
+
+	statsReq := httptest.NewRequest(http.MethodGet, "/api/v1/settings/file-management/recycle-bin", nil)
+	statsReq.AddCookie(cookie)
+	statsRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(statsRec, statsReq)
+	require.Equal(t, http.StatusOK, statsRec.Code)
+	assert.Contains(t, statsRec.Body.String(), `"enabled":false`)
+
+	// 3. Re-enable without resending path -> uses preserved path.
+	w = putSettings(map[string]any{
+		"series_folder_template": "{Series Title}",
+		"file_naming_template":   "{Series Title} - T{Issue:00}.{Ext}",
+		"use_hardlinks":          true,
+		"auto_convert_mode":      "cbr_to_cbz",
+		"embed_comicinfo":        true,
+		"auto_sync_comicinfo":    true,
+		"recycle_bin_enabled":    true,
+	})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.True(t, resp.RecycleBinEnabled)
+	assert.Equal(t, binDir, resp.RecycleBinPath)
 }

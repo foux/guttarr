@@ -216,6 +216,7 @@ func TestRecycleBinIntegrationAcrossReplaceAndDelete(t *testing.T) {
 	cfg.FileNamingTemplate = "{Series Title} #{Issue:000}.{Ext}"
 	cfg.EmbedComicInfo = false
 	cfg.UseHardlinks = false
+	cfg.RecycleBinEnabled = true
 	cfg.RecycleBinPath = binDir
 	cfg.RecycleBinCleanupDays = 7
 	_, err = fileSvc.UpdateSettings(ctx, *cfg)

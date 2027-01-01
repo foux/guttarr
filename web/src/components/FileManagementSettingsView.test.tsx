@@ -157,4 +157,70 @@ describe('FileManagementSettingsView', () => {
     ).toBeInTheDocument();
     expect(updateSpy).not.toHaveBeenCalled();
   });
+
+  it('preserves configured Recycle Bin folder path across disable, save, and re-enable', async () => {
+    vi.spyOn(api, 'getFileSettings').mockResolvedValue({
+      series_folder_template: '{Series Title}',
+      file_naming_template: '{Series Title} - T{Issue:00}.{Ext}',
+      oneshot_naming_template: '{Series Title} ({Year}).{Ext}',
+      use_hardlinks: true,
+      auto_convert_mode: 'cbr_to_cbz',
+      embed_comicinfo: true,
+      auto_sync_comicinfo: true,
+      embed_comicinfo_pages: false,
+      recycle_bin_enabled: true,
+      recycle_bin_path: '/datas/medias/.guttarr-recycle',
+      recycle_bin_cleanup_days: 7,
+      updated_at: '2027-01-01T00:00:00Z',
+    });
+    vi.spyOn(api, 'getRecycleBinStats').mockResolvedValue({
+      enabled: true,
+      path: '/datas/medias/.guttarr-recycle',
+      cleanup_days: 7,
+      file_count: 0,
+      total_bytes: 0,
+    });
+    const updateSpy = vi.spyOn(api, 'updateFileSettings').mockResolvedValue({
+      series_folder_template: '{Series Title}',
+      file_naming_template: '{Series Title} - T{Issue:00}.{Ext}',
+      oneshot_naming_template: '{Series Title} ({Year}).{Ext}',
+      use_hardlinks: true,
+      auto_convert_mode: 'cbr_to_cbz',
+      embed_comicinfo: true,
+      auto_sync_comicinfo: true,
+      embed_comicinfo_pages: false,
+      recycle_bin_enabled: false,
+      recycle_bin_path: '/datas/medias/.guttarr-recycle',
+      recycle_bin_cleanup_days: 7,
+      updated_at: '2027-01-01T00:01:00Z',
+    });
+
+    render(<FileManagementSettingsView isAdmin={true} />);
+
+    const toggle = (await screen.findByLabelText('Enable Recycle Bin')) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    expect(screen.getByLabelText('Recycle Bin Folder')).toHaveValue(
+      '/datas/medias/.guttarr-recycle',
+    );
+
+    // Disable and save -> sends recycle_bin_enabled: false while keeping recycle_bin_path intact.
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: 'Save File Management Settings' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recycle_bin_enabled: false,
+          recycle_bin_path: '/datas/medias/.guttarr-recycle',
+        }),
+      );
+    });
+    expect(await screen.findByText(/preserved while disabled/i)).toBeInTheDocument();
+
+    // Re-enabling immediately restores the saved Recycle Bin folder input value.
+    fireEvent.click(screen.getByLabelText('Enable Recycle Bin'));
+    expect(screen.getByLabelText('Recycle Bin Folder')).toHaveValue(
+      '/datas/medias/.guttarr-recycle',
+    );
+  });
 });

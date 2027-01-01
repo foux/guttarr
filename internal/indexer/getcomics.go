@@ -277,7 +277,7 @@ func (s *Service) UpdateGetComicsConfig(ctx context.Context, cfg GetComicsConfig
 		}
 		dlDir = filepath.Clean(dlDir)
 		var rbPath string
-		if rbErr := s.db.QueryRowContext(ctx, "SELECT COALESCE(recycle_bin_path, '') FROM file_management_settings WHERE id = 1").Scan(&rbPath); rbErr == nil {
+		if rbErr := s.db.QueryRowContext(ctx, "SELECT COALESCE(recycle_bin_path, '') FROM file_management_settings WHERE id = 1 AND COALESCE(recycle_bin_enabled, 0) = 1").Scan(&rbPath); rbErr == nil {
 			rbPath = strings.TrimSpace(rbPath)
 			if rbPath != "" && filepath.IsAbs(rbPath) {
 				cleanRB := filepath.Clean(rbPath)
