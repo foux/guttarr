@@ -85,6 +85,7 @@ describe('ComicInfo v2.0/v2.1 UI', () => {
     });
 
     render(<ProvidersSettingsView isAdmin={true} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Configure Bedetheque' }));
     const langInput = (await screen.findByLabelText(
       'Bedetheque default language',
     )) as HTMLInputElement;

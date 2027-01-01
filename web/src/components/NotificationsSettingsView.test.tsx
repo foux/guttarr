@@ -116,7 +116,7 @@ describe('NotificationsSettingsView', () => {
     render(<NotificationsSettingsView isAdmin={true} />);
 
     await screen.findByText('No notification channels configured yet.');
-    fireEvent.click(screen.getByRole('button', { name: '+ Add Notification' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Channel' }));
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Comics Alerts' } });
     fireEvent.change(screen.getByLabelText('Webhook / Server URL'), {
@@ -169,7 +169,7 @@ describe('NotificationsSettingsView', () => {
     render(<NotificationsSettingsView isAdmin={true} />);
 
     await screen.findByText('No notification channels configured yet.');
-    fireEvent.click(screen.getByRole('button', { name: '+ Add Notification' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Channel' }));
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Gotify Alerts' } });
     fireEvent.change(screen.getByLabelText('Webhook / Server URL'), {

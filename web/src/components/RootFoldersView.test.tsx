@@ -68,7 +68,7 @@ describe('RootFoldersView with Folder Browser and Edit support', () => {
     render(<RootFoldersView isAdmin={true} />);
     expect(await screen.findByText('Existing BD')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '+ Add Root Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Library' }));
     fireEvent.click(screen.getByRole('button', { name: /Browse/i }));
 
     fireEvent.click(await screen.findByRole('button', { name: /Mangas/i }));
@@ -206,7 +206,7 @@ describe('RootFoldersView with Folder Browser and Edit support', () => {
     render(<RootFoldersView isAdmin={true} />);
     expect(await screen.findByText(/Main \+ HS/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '+ Add Root Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Library' }));
     fireEvent.change(screen.getByLabelText('Library Name'), { target: { value: 'Mangas' } });
     fireEvent.change(screen.getByLabelText('Filesystem Path'), { target: { value: '/datas/medias/Mangas' } });
     fireEvent.change(screen.getByLabelText('Monitoring Preset'), { target: { value: 'future' } });

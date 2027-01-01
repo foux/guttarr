@@ -2,8 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   api,
   formatBytes,
-  type DownloadClientInfo,
-  type RemotePathMapping,
   type RSSPackPolicy,
   type RSSSyncResult,
   type ScheduledTask,
@@ -53,8 +51,6 @@ function packPolicyLabel(policy: RSSPackPolicy): string {
 
 export function AutomationSettingsView({ isAdmin }: Props) {
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
-  const [mappings, setMappings] = useState<RemotePathMapping[]>([]);
-  const [clients, setClients] = useState<DownloadClientInfo[]>([]);
   const [packPolicy, setPackPolicy] = useState<RSSPackPolicy>('skip');
   const [minSeeders, setMinSeeders] = useState<number>(0);
   const [savingRSS, setSavingRSS] = useState(false);
@@ -70,27 +66,12 @@ export function AutomationSettingsView({ isAdmin }: Props) {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [clientId, setClientId] = useState('');
-  const [remotePath, setRemotePath] = useState('');
-  const [localPath, setLocalPath] = useState('');
-
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [tRes, mRes, cRes, rssRes] = await Promise.all([
-        api.listTasks(),
-        api.listPathMappings(),
-        api.listDownloadClients(),
-        api.getRSSSettings(),
-      ]);
+      const [tRes, rssRes] = await Promise.all([api.listTasks(), api.getRSSSettings()]);
       setTasks(tRes.items ?? []);
-      setMappings(mRes.items ?? []);
-      const cList = cRes.clients ?? [];
-      setClients(cList);
-      if (cList.length > 0 && !clientId) {
-        setClientId(cList[0].id);
-      }
       if (rssRes) {
         setPackPolicy(rssRes.pack_policy || 'skip');
         setMinSeeders(rssRes.min_seeders ?? 0);
@@ -100,7 +81,7 @@ export function AutomationSettingsView({ isAdmin }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [clientId]);
+  }, []);
 
   useEffect(() => {
     void load();
@@ -193,36 +174,8 @@ export function AutomationSettingsView({ isAdmin }: Props) {
     }
   }
 
-  async function handleAddMapping(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    try {
-      await api.createPathMapping({
-        client_id: clientId,
-        remote_path: remotePath,
-        local_path: localPath,
-      });
-      setRemotePath('');
-      setLocalPath('');
-      setFeedback('Remote path mapping added');
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to add mapping');
-    }
-  }
-
-  async function handleDeleteMapping(id: string) {
-    setError(null);
-    try {
-      await api.deletePathMapping(id);
-      setMappings((prev) => prev.filter((m) => m.id !== id));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete mapping');
-    }
-  }
-
   if (loading) {
-    return <div className="text-sm text-zinc-500">Loading automation settings…</div>;
+    return <div className="text-xs text-zinc-500">Loading automation settings…</div>;
   }
 
   const matchedPreviewItems = (previewResult?.items ?? []).filter(
@@ -232,17 +185,7 @@ export function AutomationSettingsView({ isAdmin }: Props) {
     previewTab === 'matched' ? matchedPreviewItems : (previewResult?.items ?? []);
 
   return (
-    <div className="w-full space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-white">
-          Automation &amp; Scheduled Tasks
-        </h1>
-        <p className="mt-1 text-sm text-zinc-400">
-          Background jobs for RSS Sync, completed download importing, metadata refresh, and manual
-          wanted search.
-        </p>
-      </div>
-
+    <div className="space-y-5">
       {feedback && (
         <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-300">
           <span>{feedback}</span>
@@ -261,31 +204,20 @@ export function AutomationSettingsView({ isAdmin }: Props) {
         </div>
       )}
 
-      {/* Scheduled Jobs */}
-      <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/60">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-5 py-3.5">
-          <div>
-            <h2 className="text-sm font-semibold text-white">Scheduled Jobs</h2>
-            <p className="mt-0.5 text-xs text-zinc-400">
-              RSS Sync polls recent indexer feeds automatically; Search Wanted stays available for
-              manual backfills.
-            </p>
-          </div>
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => void handleOpenPreview()}
-              className="cursor-pointer rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25"
-            >
-              👁 Preview RSS Feed (Dry-Run)
-            </button>
-          )}
+      {/* Scheduled Tasks */}
+      <section className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70">
+        <div className="border-b border-zinc-800 px-5 py-4">
+          <h2 className="text-sm font-semibold text-white">Scheduled Tasks</h2>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Background jobs for RSS Sync, completed download importing, metadata refresh, and manual
+            wanted search.
+          </p>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-zinc-800 bg-zinc-950/60 text-zinc-400">
               <tr>
-                <th className="px-4 py-2.5 font-medium">Enabled</th>
+                <th className="px-4 py-2.5 font-medium">On</th>
                 <th className="px-4 py-2.5 font-medium">Task</th>
                 <th className="px-4 py-2.5 font-medium">Interval</th>
                 <th className="px-4 py-2.5 font-medium">Last Run</th>
@@ -372,8 +304,9 @@ export function AutomationSettingsView({ isAdmin }: Props) {
                           {isRSS && (
                             <button
                               type="button"
+                              aria-label="Preview RSS Feed"
                               onClick={() => void handleOpenPreview()}
-                              className="cursor-pointer rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25"
+                              className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:border-amber-500/40 hover:text-amber-200"
                             >
                               👁 Preview
                             </button>
@@ -384,7 +317,7 @@ export function AutomationSettingsView({ isAdmin }: Props) {
                             onClick={() => void handleRunNow(t)}
                             className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
                           >
-                            {runningId === t.id ? 'Running…' : '▶ Run Now'}
+                            {runningId === t.id ? 'Running…' : '▶ Run'}
                           </button>
                         </div>
                       </td>
@@ -395,11 +328,11 @@ export function AutomationSettingsView({ isAdmin }: Props) {
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
 
-      {/* Auto-Grab & Pack Rules (RSS Sync & Auto-Search Wanted) */}
-      <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/60">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-5 py-3.5">
+      {/* Auto-Grab & Pack Rules */}
+      <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold text-white">Auto-Grab &amp; Pack Rules</h2>
@@ -408,9 +341,8 @@ export function AutomationSettingsView({ isAdmin }: Props) {
               </span>
             </div>
             <p className="mt-0.5 text-xs text-zinc-400">
-              Shared pack policy and seeder filter used by both RSS Sync and Auto-Search Wanted. In
-              Auto-Search Wanted, single-issue releases always take priority and packs are only
-              grabbed as a fallback (once per pack).
+              Shared pack policy and seeder threshold. Single-issue releases always take priority
+              over packs.
             </p>
           </div>
           {isAdmin && (
@@ -425,168 +357,67 @@ export function AutomationSettingsView({ isAdmin }: Props) {
           )}
         </div>
 
-        <div className="grid gap-5 p-5 md:grid-cols-2">
-          <div className="space-y-2">
-            <div className="text-xs font-semibold text-zinc-200">
-              Multi-volume pack policy (e.g. T01–T05)
-            </div>
-            <div className="space-y-2">
-              {PACK_POLICY_OPTIONS.map((opt) => {
-                const active = packPolicy === opt.value;
-                return (
-                  <label
-                    key={opt.value}
-                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition ${
-                      active
-                        ? 'border-amber-500/50 bg-amber-500/10'
-                        : 'border-zinc-800 bg-zinc-950/60 hover:border-zinc-700'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="rss_pack_policy"
-                      disabled={!isAdmin}
-                      value={opt.value}
-                      checked={active}
-                      onChange={() => setPackPolicy(opt.value)}
-                      className="mt-0.5 accent-amber-500"
-                    />
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-white">
-                        <span>{opt.title}</span>
-                        {opt.badge && (
-                          <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-400">
-                            {opt.badge}
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-zinc-400">{opt.description}</p>
-                    </div>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <div className="space-y-1.5">
-              <label htmlFor="rss-min-seeders" className="block text-xs font-semibold text-zinc-200">
-                Minimum seeders (torrents)
-              </label>
-              <div className="flex flex-wrap items-center gap-2.5">
-                <input
-                  id="rss-min-seeders"
-                  type="number"
-                  min={0}
-                  max={100}
-                  disabled={!isAdmin}
-                  value={minSeeders}
-                  onChange={(e) => setMinSeeders(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-24 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-white focus:border-amber-500 focus:outline-none"
-                />
-                <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-[11px] text-sky-300">
-                  0 = allow brand-new uploads
-                </span>
-              </div>
-              <p className="text-[11px] text-zinc-400">
-                Keep at <strong className="text-zinc-200">0</strong> (recommended) so freshly pushed
-                RSS releases are grabbed before the tracker updates its seeder count. When multiple
-                releases match the same issue, Guttarr prefers better formats (
-                <code className="text-amber-300">CBZ &gt; CBR &gt; PDF</code>) and higher seeders.
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-dashed border-zinc-700 bg-zinc-950/50 p-3 text-[11px] text-zinc-400">
-              <strong className="text-zinc-200">Automatic per-series language filter:</strong>{' '}
-              Releases with a detected language different from the series&apos;s effective language
-              (set in Series Detail or inherited from its metadata provider, e.g.{' '}
-              <code className="text-zinc-300">FR</code> vs{' '}
-              <code className="text-zinc-300">DE</code>/<code className="text-zinc-300">JA</code>/
-              <code className="text-zinc-300">EN</code>) are automatically rejected. Untagged
-              releases are allowed.
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Remote Path Mappings */}
-      <div className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5">
-        <div>
-          <h2 className="text-sm font-semibold text-white">Remote Path Mappings</h2>
-          <p className="mt-0.5 text-xs text-zinc-400">
-            Translate download paths reported by qBittorrent / SABnzbd / NZBGet (e.g.{' '}
-            <code className="text-zinc-300">/downloads</code>) to local paths inside the Guttarr
-            container (e.g. <code className="text-zinc-300">/datas/downloads</code>).
-          </p>
-        </div>
-
-        {mappings.length > 0 && (
-          <div className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-950/60 text-xs">
-            {mappings.map((m) => (
-              <div
-                key={m.id}
-                className="flex flex-wrap items-center justify-between gap-2 px-4 py-3"
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+          {PACK_POLICY_OPTIONS.map((opt) => {
+            const active = packPolicy === opt.value;
+            return (
+              <label
+                key={opt.value}
+                className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition ${
+                  active
+                    ? 'border-amber-500/50 bg-amber-500/10'
+                    : 'border-zinc-800 bg-zinc-950/60 hover:border-zinc-700'
+                }`}
               >
-                <div className="space-y-0.5">
-                  <div className="font-semibold text-white">{m.client_name || m.client_id}</div>
-                  <div className="font-mono text-zinc-400">
-                    {m.remote_path} <span className="text-amber-400">→</span> {m.local_path}
+                <input
+                  type="radio"
+                  name="rss_pack_policy"
+                  disabled={!isAdmin}
+                  value={opt.value}
+                  checked={active}
+                  onChange={() => setPackPolicy(opt.value)}
+                  className="mt-0.5 accent-amber-500"
+                />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-white">
+                    <span>{opt.title}</span>
+                    {opt.badge && (
+                      <span className="rounded-full bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
+                        {opt.badge}
+                      </span>
+                    )}
                   </div>
+                  <p className="mt-0.5 text-[11px] text-zinc-400">{opt.description}</p>
                 </div>
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteMapping(m.id)}
-                    className="cursor-pointer rounded-lg border border-zinc-700 px-2.5 py-1 text-xs text-red-300 hover:bg-red-500/10"
-                  >
-                    Delete
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
+              </label>
+            );
+          })}
+        </div>
 
-        {isAdmin && (
-          <form onSubmit={handleAddMapping} className="grid gap-3 sm:grid-cols-4">
-            <select
-              value={clientId}
-              onChange={(e) => setClientId(e.target.value)}
-              className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-200"
-            >
-              {clients.length === 0 && <option value="">No download clients</option>}
-              {clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.client_type})
-                </option>
-              ))}
-            </select>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800/80 pt-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label htmlFor="rss-min-seeders" className="font-semibold text-zinc-200">
+              Minimum seeders (torrents)
+            </label>
             <input
-              type="text"
-              required
-              placeholder="Remote path (e.g. /downloads)"
-              value={remotePath}
-              onChange={(e) => setRemotePath(e.target.value)}
-              className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-white"
+              id="rss-min-seeders"
+              type="number"
+              min={0}
+              max={100}
+              disabled={!isAdmin}
+              value={minSeeders}
+              onChange={(e) => setMinSeeders(Math.max(0, Number(e.target.value) || 0))}
+              className="w-20 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 font-mono text-xs text-white focus:border-amber-500 focus:outline-none"
             />
-            <input
-              type="text"
-              required
-              placeholder="Local path (e.g. /datas/downloads)"
-              value={localPath}
-              onChange={(e) => setLocalPath(e.target.value)}
-              className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-white"
-            />
-            <button
-              type="submit"
-              disabled={!clientId}
-              className="cursor-pointer rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
-            >
-              + Add Mapping
-            </button>
-          </form>
-        )}
-      </div>
+            <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-[11px] text-sky-300">
+              0 = allow brand-new uploads
+            </span>
+          </div>
+          <span className="text-[11px] text-zinc-500">
+            Per-series language filter &amp; <code className="text-amber-300">CBZ &gt; CBR &gt; PDF</code> preference active automatically.
+          </span>
+        </div>
+      </section>
 
       {/* RSS Sync Dry-Run Preview Modal */}
       {previewOpen && (
@@ -693,8 +524,8 @@ export function AutomationSettingsView({ isAdmin }: Props) {
                           <thead className="border-b border-zinc-800 bg-zinc-950 text-zinc-400">
                             <tr>
                               <th className="px-3.5 py-2.5 font-medium">RSS Release</th>
-                              <th className="px-3 py-2.5 font-medium">Target Match</th>
-                              <th className="px-3 py-2.5 font-medium">Quality / Peers</th>
+                              <th className="px-3.5 py-2.5 font-medium">Target Match</th>
+                              <th className="px-3.5 py-2.5 font-medium">Quality / Peers</th>
                               <th className="px-3.5 py-2.5 font-medium">Decision</th>
                             </tr>
                           </thead>
@@ -721,7 +552,7 @@ export function AutomationSettingsView({ isAdmin }: Props) {
                                     )}
                                   </div>
                                 </td>
-                                <td className="px-3 py-2.5">
+                                <td className="px-3.5 py-2.5">
                                   {it.series_title ? (
                                     <div>
                                       <div className="flex items-center gap-1.5 font-semibold text-white">
@@ -742,7 +573,7 @@ export function AutomationSettingsView({ isAdmin }: Props) {
                                     <span className="text-zinc-600">—</span>
                                   )}
                                 </td>
-                                <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px]">
+                                <td className="whitespace-nowrap px-3.5 py-2.5 font-mono text-[11px]">
                                   <div>
                                     {it.parsed.format && it.parsed.format !== 'unknown' ? (
                                       <span className="text-amber-300">
@@ -804,18 +635,20 @@ export function AutomationSettingsView({ isAdmin }: Props) {
                 <button
                   type="button"
                   onClick={() => setPreviewOpen(false)}
-                  className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700"
+                  className="cursor-pointer rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
                 >
                   Close
                 </button>
-                <button
-                  type="button"
-                  disabled={previewLoading || runningId === 'rss_sync'}
-                  onClick={() => void handleRunRSSFromModal()}
-                  className="cursor-pointer rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
-                >
-                  ⚡ Run RSS Sync Now
-                </button>
+                {previewResult && previewResult.grab_count > 0 && (
+                  <button
+                    type="button"
+                    disabled={runningId === 'rss_sync' || previewLoading}
+                    onClick={() => void handleRunRSSFromModal()}
+                    className="cursor-pointer rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    ▶ Run RSS Sync Now
+                  </button>
+                )}
               </div>
             </div>
           </div>

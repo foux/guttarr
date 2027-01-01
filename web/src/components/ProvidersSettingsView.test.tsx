@@ -62,16 +62,20 @@ describe('ProvidersSettingsView & AddSeriesView enabled filtering', () => {
 
     expect(await screen.findByText('Bedetheque')).toBeInTheDocument();
     expect(screen.getByText('No credentials')).toBeInTheDocument();
+
+    // Opening Comic Vine modal exposes API key field.
+    fireEvent.click(screen.getByRole('button', { name: 'Configure Comic Vine' }));
     expect(screen.getByLabelText('Comic Vine API key')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Enabling Metron without stored credentials opens its Configure modal directly with basic auth fields.
+    fireEvent.click(screen.getByLabelText('Enable Metron'));
     expect(screen.getByLabelText('Metron username')).toBeInTheDocument();
     expect(screen.getByLabelText('Metron password')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByLabelText('Enable Metron'));
     fireEvent.change(screen.getByLabelText('Metron username'), { target: { value: 'alice' } });
     fireEvent.change(screen.getByLabelText('Metron password'), { target: { value: 's3cret' } });
-
-    const saveButtons = screen.getAllByRole('button', { name: 'Save' });
-    fireEvent.click(saveButtons[2]);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => {
       expect(updateSpy).toHaveBeenCalledWith(

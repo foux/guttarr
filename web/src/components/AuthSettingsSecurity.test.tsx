@@ -106,7 +106,8 @@ describe('AuthSettingsView security hardening (#52)', () => {
 
     render(<AuthSettingsView />);
 
-    // 1. OIDC Auto-Register checkbox starts false and can be toggled & saved.
+    // 1. OIDC Auto-Register checkbox starts false inside the Configure OIDC modal and can be toggled & saved.
+    fireEvent.click(await screen.findByRole('button', { name: 'Configure OIDC' }));
     const autoRegToggle = (await screen.findByLabelText(/Auto-register new OIDC users/i)) as HTMLInputElement;
     expect(autoRegToggle.checked).toBe(false);
     fireEvent.click(autoRegToggle);
@@ -213,12 +214,14 @@ describe('AuthSettingsView security hardening (#52)', () => {
     failStatus = false;
     fireEvent.click(retryBtn);
 
-    const autoRegToggle = (await screen.findByLabelText(/Auto-register new OIDC users/i)) as HTMLInputElement;
     await screen.findByRole('button', { name: /Update Password/i });
+    fireEvent.click(await screen.findByRole('button', { name: 'Configure OIDC' }));
+    const autoRegToggle = (await screen.findByLabelText(/Auto-register new OIDC users/i)) as HTMLInputElement;
 
-    // Edit OIDC draft without saving, then rotate password: OIDC draft must stay dirty!
+    // Edit OIDC draft without saving, close modal, then rotate password: OIDC draft must stay dirty!
     fireEvent.click(autoRegToggle);
     expect(autoRegToggle.checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
     fireEvent.change(screen.getByLabelText(/Current Password/i), { target: { value: 'old-pass-123' } });
     fireEvent.change(screen.getByLabelText(/^New Password/i), { target: { value: 'new-pass-456' } });
@@ -226,6 +229,9 @@ describe('AuthSettingsView security hardening (#52)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Update Password/i }));
 
     await screen.findByText(/Password updated/i);
+    // Summary still reflects the saved enabled OIDC status even if draft was edited and canceled.
+    expect(screen.getByText('Enabled')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Configure OIDC' }));
     expect((screen.getByLabelText(/Auto-register new OIDC users/i) as HTMLInputElement).checked).toBe(true);
   });
 });

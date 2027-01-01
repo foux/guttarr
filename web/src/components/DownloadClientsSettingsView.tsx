@@ -3,9 +3,13 @@ import { api, type DownloadClientInfo } from '../lib/api';
 
 interface DownloadClientsSettingsViewProps {
   isAdmin: boolean;
+  onClientsChange?: () => void;
 }
 
-export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettingsViewProps) {
+export function DownloadClientsSettingsView({
+  isAdmin,
+  onClientsChange,
+}: DownloadClientsSettingsViewProps) {
   const [clients, setClients] = useState<DownloadClientInfo[]>([]);
   const [testMsg, setTestMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [showModal, setShowModal] = useState(false);
@@ -148,6 +152,7 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
       setEditingClient(null);
       setPassword('');
       setApiKey('');
+      onClientsChange?.();
       try {
         await load();
       } catch (refreshErr) {
@@ -181,16 +186,22 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
 
   async function handleDelete(id: string) {
     await api.deleteDownloadClient(id);
+    onClientsChange?.();
     await load();
   }
 
   return (
-    <div className="w-full space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-white">Download Clients</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold text-white">Download Clients</h2>
+            <span className="rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[10.5px] text-zinc-300">
+              {clients.length}
+            </span>
+          </div>
           <p className="mt-1 text-xs text-zinc-400">
-            Configure qBittorrent, SABnzbd, and NZBGet on your Docker network, including post-import handling.
+            Configure qBittorrent, SABnzbd, and NZBGet connections with post-import handling.
           </p>
         </div>
         {isAdmin && (
@@ -198,9 +209,9 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
             type="button"
             disabled={saving}
             onClick={openAddModal}
-            className="cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
+            className="cursor-pointer rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            + Add Download Client
+            + Add Client
           </button>
         )}
       </div>
@@ -212,16 +223,19 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
       )}
 
       {clients.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 p-10 text-center text-xs text-zinc-400">
+        <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 p-8 text-center text-xs text-zinc-400">
           No download clients configured yet. Add qBittorrent, SABnzbd, or NZBGet.
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {clients.map((c) => (
-            <div key={c.id} className="flex flex-col space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 text-xs">
+            <div
+              key={c.id}
+              className="flex flex-col space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4 text-xs"
+            >
               <div className="flex items-center justify-between gap-2">
-                <h2 className="truncate text-sm font-semibold text-white">{c.name}</h2>
-                <span className="shrink-0 rounded-full bg-zinc-800 px-2 py-0.5 font-mono uppercase text-amber-400">
+                <h3 className="truncate text-sm font-semibold text-white">{c.name}</h3>
+                <span className="shrink-0 rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[10.5px] uppercase text-amber-400">
                   {c.client_type}
                 </span>
               </div>
@@ -234,7 +248,8 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
                 {c.client_type === 'qbittorrent' ? (
                   c.post_import_category ? (
                     <span className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-300">
-                      Post-import → <code className="font-mono text-sky-200">{c.post_import_category}</code>
+                      Post-import →{' '}
+                      <code className="font-mono text-sky-200">{c.post_import_category}</code>
                     </span>
                   ) : (
                     <span className="inline-flex items-center rounded-lg border border-zinc-700 bg-zinc-800/70 px-2.5 py-1 text-[11px] text-zinc-400">
@@ -261,23 +276,23 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
                   <button
                     type="button"
                     onClick={() => void handleTest(c.id)}
-                    className="cursor-pointer text-amber-400 hover:underline"
+                    className="cursor-pointer rounded-lg border border-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white"
                   >
-                    Test Connection
+                    Test
                   </button>
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       disabled={saving}
                       onClick={() => openEditModal(c)}
-                      className="cursor-pointer text-zinc-300 hover:text-white hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+                      className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       Edit
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleDelete(c.id)}
-                      className="cursor-pointer text-red-400 hover:underline"
+                      className="cursor-pointer rounded-lg border border-zinc-800 px-2.5 py-1 text-xs text-red-400 hover:bg-red-500/10"
                     >
                       Delete
                     </button>
@@ -290,12 +305,21 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
       )}
 
       {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div role="dialog" aria-modal="true" className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-6">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeModal();
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
+          >
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-white">
+              <h3 className="text-base font-semibold text-white">
                 {editingClient ? `Edit ${editingClient.name}` : 'Add Download Client'}
-              </h2>
+              </h3>
               <button
                 type="button"
                 disabled={saving}
@@ -401,7 +425,8 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
                       className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-white"
                     />
                     <p className="text-[11px] text-zinc-500">
-                      Moves completed torrents to this qBittorrent category after a clean import so they keep seeding outside Guttarr&apos;s queue.
+                      Moves completed torrents to this qBittorrent category after a clean import so
+                      they keep seeding outside Guttarr&apos;s queue.
                     </p>
                   </div>
                 ) : (
@@ -417,7 +442,8 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
                         Remove completed downloads after import
                       </div>
                       <p className="mt-0.5 text-[11px] text-zinc-500">
-                        Deletes the downloaded NZB folder on disk and removes the entry from client history once all comic files are imported cleanly.
+                        Deletes the downloaded NZB folder on disk and removes the entry from client
+                        history once all comic files are imported cleanly.
                       </p>
                     </div>
                   </label>
@@ -445,6 +471,6 @@ export function DownloadClientsSettingsView({ isAdmin }: DownloadClientsSettings
           </div>
         </div>
       )}
-    </div>
+    </section>
   );
 }

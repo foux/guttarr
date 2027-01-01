@@ -1,3 +1,10 @@
+export type SettingsTab =
+  | 'libraries'
+  | 'metadata'
+  | 'downloads'
+  | 'automation'
+  | 'security';
+
 export type Section =
   | 'library'
   | 'wanted'
@@ -7,21 +14,15 @@ export type Section =
   | 'calendar'
   | 'reading-lists'
   | 'activity'
-  | 'root-folders'
-  | 'providers'
-  | 'file-management'
-  | 'indexers'
-  | 'download-clients'
-  | 'automation'
-  | 'notifications'
-  | 'auth-settings';
+  | 'settings';
 
 export interface AppRoute {
   section: Section;
   seriesId?: string;
+  settingsTab?: SettingsTab;
 }
 
-const SECTION_TO_PATH: Record<Exclude<Section, 'series-detail'>, string> = {
+const SECTION_TO_PATH: Record<Exclude<Section, 'series-detail' | 'settings'>, string> = {
   library: '/series',
   wanted: '/wanted',
   'add-series': '/add-series',
@@ -29,17 +30,9 @@ const SECTION_TO_PATH: Record<Exclude<Section, 'series-detail'>, string> = {
   calendar: '/calendar',
   'reading-lists': '/reading-lists',
   activity: '/activity',
-  'root-folders': '/settings/root-folders',
-  providers: '/settings/providers',
-  'file-management': '/settings/file-management',
-  indexers: '/settings/indexers',
-  'download-clients': '/settings/download-clients',
-  automation: '/settings/automation',
-  notifications: '/settings/notifications',
-  'auth-settings': '/settings/auth',
 };
 
-const PATH_TO_SECTION: Record<string, Exclude<Section, 'series-detail'>> = {
+const PATH_TO_SECTION: Record<string, Exclude<Section, 'series-detail' | 'settings'>> = {
   '/': 'library',
   '/series': 'library',
   '/wanted': 'wanted',
@@ -48,17 +41,26 @@ const PATH_TO_SECTION: Record<string, Exclude<Section, 'series-detail'>> = {
   '/calendar': 'calendar',
   '/reading-lists': 'reading-lists',
   '/activity': 'activity',
-  '/settings/root-folders': 'root-folders',
-  '/settings/providers': 'providers',
-  '/settings/file-management': 'file-management',
-  '/settings/indexers': 'indexers',
-  '/settings/download-clients': 'download-clients',
-  '/settings/automation': 'automation',
-  '/settings/notifications': 'notifications',
-  '/settings/auth': 'auth-settings',
 };
 
-const SECTION_TITLES: Record<Section, string> = {
+const PATH_TO_SETTINGS_TAB: Record<string, SettingsTab> = {
+  '/settings': 'libraries',
+  '/settings/libraries': 'libraries',
+  '/settings/metadata': 'metadata',
+  '/settings/downloads': 'downloads',
+  '/settings/automation': 'automation',
+  '/settings/security': 'security',
+  // Legacy settings URLs mapped to their consolidated tab for bookmarks/history.
+  '/settings/root-folders': 'libraries',
+  '/settings/file-management': 'libraries',
+  '/settings/providers': 'metadata',
+  '/settings/indexers': 'downloads',
+  '/settings/download-clients': 'downloads',
+  '/settings/notifications': 'automation',
+  '/settings/auth': 'security',
+};
+
+const SECTION_TITLES: Record<Exclude<Section, 'settings'>, string> = {
   library: 'Library',
   wanted: 'Wanted',
   'series-detail': 'Series',
@@ -67,14 +69,14 @@ const SECTION_TITLES: Record<Section, string> = {
   calendar: 'Calendar',
   'reading-lists': 'Reading Lists',
   activity: 'Activity & Queue',
-  'root-folders': 'Root Folders',
-  providers: 'Metadata Providers',
-  'file-management': 'File Management',
-  indexers: 'Indexers & Prowlarr',
-  'download-clients': 'Download Clients',
-  automation: 'Automation & Tasks',
-  notifications: 'Notifications',
-  'auth-settings': 'Auth & OIDC',
+};
+
+const SETTINGS_TAB_TITLES: Record<SettingsTab, string> = {
+  libraries: 'Libraries & Files',
+  metadata: 'Metadata',
+  downloads: 'Downloads',
+  automation: 'Automation',
+  security: 'Security',
 };
 
 export function parseRoute(pathname: string): AppRoute {
@@ -91,6 +93,11 @@ export function parseRoute(pathname: string): AppRoute {
     }
   }
 
+  const settingsTab = PATH_TO_SETTINGS_TAB[normalized];
+  if (settingsTab) {
+    return { section: 'settings', settingsTab };
+  }
+
   const matched = PATH_TO_SECTION[normalized];
   if (matched) {
     return { section: matched };
@@ -105,9 +112,16 @@ export function routeToPath(route: AppRoute): string {
   if (route.section === 'series-detail') {
     return '/series';
   }
+  if (route.section === 'settings') {
+    return `/settings/${route.settingsTab ?? 'libraries'}`;
+  }
   return SECTION_TO_PATH[route.section];
 }
 
 export function routeTitle(route: AppRoute): string {
+  if (route.section === 'settings') {
+    const tab = route.settingsTab ?? 'libraries';
+    return `${SETTINGS_TAB_TITLES[tab]} — Settings — Guttarr`;
+  }
   return `${SECTION_TITLES[route.section]} — Guttarr`;
 }
