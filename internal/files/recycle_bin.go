@@ -45,26 +45,31 @@ type EmptyRecycleBinResult struct {
 	FreedBytes   int64 `json:"freed_bytes"`
 }
 
-// LoadRecycleBinConfig reads recycle_bin_path and recycle_bin_cleanup_days from file_management_settings.
+// LoadRecycleBinConfig reads recycle_bin_enabled, recycle_bin_path, and recycle_bin_cleanup_days
+// from file_management_settings. It returns an empty path when the Recycle Bin is disabled.
 func LoadRecycleBinConfig(ctx context.Context, db *sql.DB) (string, int, error) {
+	var enabled int
 	var binPath string
 	var days int
 	err := db.QueryRowContext(ctx, `
-		SELECT COALESCE(recycle_bin_path, ''), COALESCE(recycle_bin_cleanup_days, 7)
+		SELECT COALESCE(recycle_bin_enabled, 0), COALESCE(recycle_bin_path, ''), COALESCE(recycle_bin_cleanup_days, 7)
 		FROM file_management_settings WHERE id = 1`,
-	).Scan(&binPath, &days)
+	).Scan(&enabled, &binPath, &days)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 7, nil
 	}
 	if err != nil {
 		return "", 0, err
 	}
-	binPath = strings.TrimSpace(binPath)
 	if days < 0 {
 		days = 0
 	} else if days > MaxRecycleBinCleanupDays {
 		days = MaxRecycleBinCleanupDays
 	}
+	if enabled != 1 {
+		return "", days, nil
+	}
+	binPath = strings.TrimSpace(binPath)
 	return binPath, days, nil
 }
 

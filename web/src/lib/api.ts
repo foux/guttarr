@@ -238,6 +238,7 @@ export interface FileManagementSettings {
   embed_comicinfo: boolean;
   auto_sync_comicinfo: boolean;
   embed_comicinfo_pages?: boolean;
+  recycle_bin_enabled?: boolean;
   recycle_bin_path?: string;
   recycle_bin_cleanup_days?: number;
   updated_at: string;

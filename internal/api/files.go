@@ -33,6 +33,7 @@ type UpdateFileSettingsInput struct {
 		EmbedComicInfo        bool    `json:"embed_comicinfo"`
 		AutoSyncComicInfo     bool    `json:"auto_sync_comicinfo"`
 		EmbedComicInfoPages   bool    `json:"embed_comicinfo_pages,omitempty"`
+		RecycleBinEnabled     *bool   `json:"recycle_bin_enabled,omitempty"`
 		RecycleBinPath        *string `json:"recycle_bin_path,omitempty"`
 		RecycleBinCleanupDays *int    `json:"recycle_bin_cleanup_days,omitempty"`
 	}
@@ -88,16 +89,23 @@ func (s *Server) registerFileRoutes() {
 		rbPath := existing.RecycleBinPath
 		if in.Body.RecycleBinPath != nil {
 			rbPath = strings.TrimSpace(*in.Body.RecycleBinPath)
-			if rbPath != "" {
-				validated, valErr := s.fsBrowser.ValidateConfiguredPath(rbPath)
-				if valErr != nil {
-					if errors.Is(valErr, filesystem.ErrForbidden) {
-						return nil, huma.Error403Forbidden(valErr.Error())
-					}
-					return nil, huma.Error400BadRequest(valErr.Error())
+		}
+		rbEnabled := existing.RecycleBinEnabled
+		if in.Body.RecycleBinEnabled != nil {
+			rbEnabled = *in.Body.RecycleBinEnabled
+		} else if in.Body.RecycleBinPath != nil {
+			// Legacy API callers omitting recycle_bin_enabled infer enabled from a non-empty path.
+			rbEnabled = rbPath != ""
+		}
+		if rbEnabled && rbPath != "" {
+			validated, valErr := s.fsBrowser.ValidateConfiguredPath(rbPath)
+			if valErr != nil {
+				if errors.Is(valErr, filesystem.ErrForbidden) {
+					return nil, huma.Error403Forbidden(valErr.Error())
 				}
-				rbPath = validated
+				return nil, huma.Error400BadRequest(valErr.Error())
 			}
+			rbPath = validated
 		}
 		rbDays := existing.RecycleBinCleanupDays
 		if in.Body.RecycleBinCleanupDays != nil {
@@ -113,6 +121,7 @@ func (s *Server) registerFileRoutes() {
 			EmbedComicInfo:        in.Body.EmbedComicInfo,
 			AutoSyncComicInfo:     in.Body.AutoSyncComicInfo,
 			EmbedComicInfoPages:   in.Body.EmbedComicInfoPages,
+			RecycleBinEnabled:     rbEnabled,
 			RecycleBinPath:        rbPath,
 			RecycleBinCleanupDays: rbDays,
 		})

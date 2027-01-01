@@ -1285,7 +1285,7 @@ func (s *Service) ExecuteManualImport(ctx context.Context, req ManualImportReque
 				}
 			}
 		}
-		recycleEnabled := strings.TrimSpace(settings.RecycleBinPath) != ""
+		recycleEnabled := settings.RecycleBinEnabled && strings.TrimSpace(settings.RecycleBinPath) != ""
 		if existingAbs != "" && recycleEnabled && filepath.Clean(cleanPath) != filepath.Clean(existingAbs) {
 			if fi, stErr := os.Lstat(existingAbs); stErr == nil && fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
 				bak := filepath.Join(filepath.Dir(existingAbs), ".guttarr-bak-"+uuid.NewString()[:8])
