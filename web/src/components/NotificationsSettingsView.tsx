@@ -370,6 +370,16 @@ export function NotificationsSettingsView({ isAdmin = true }: Props) {
             )}
 
             <form noValidate onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={enabled}
+                  onChange={(e) => setEnabled(e.target.checked)}
+                  className="h-4 w-4 accent-amber-500"
+                />
+                <span className="font-medium">Enabled</span>
+              </label>
+
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs text-zinc-400">
                   <span>Name</span>
@@ -476,58 +486,46 @@ export function NotificationsSettingsView({ isAdmin = true }: Props) {
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="space-y-1.5">
-                  <div className="text-xs text-zinc-400">Trigger Events</div>
-                  <div className="flex flex-wrap gap-4 text-xs text-zinc-200">
-                    <label className="flex items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={onGrab}
-                        onChange={(e) => setOnGrab(e.target.checked)}
-                        className="accent-amber-500"
-                      />
-                      On Grab
-                    </label>
-                    <label className="flex items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={onImport}
-                        onChange={(e) => setOnImport(e.target.checked)}
-                        className="accent-amber-500"
-                      />
-                      On Import
-                    </label>
-                    <label className="flex items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={onNewIssue}
-                        onChange={(e) => setOnNewIssue(e.target.checked)}
-                        className="accent-amber-500"
-                      />
-                      On New Issue
-                    </label>
-                    <label className="flex items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={onError}
-                        onChange={(e) => setOnError(e.target.checked)}
-                        className="accent-amber-500"
-                      />
-                      On Error
-                    </label>
-                  </div>
+              <div className="space-y-1.5">
+                <div className="text-xs text-zinc-400">Trigger Events</div>
+                <div className="flex flex-wrap gap-4 text-xs text-zinc-200">
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={onGrab}
+                      onChange={(e) => setOnGrab(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    On Grab
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={onImport}
+                      onChange={(e) => setOnImport(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    On Import
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={onNewIssue}
+                      onChange={(e) => setOnNewIssue(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    On New Issue
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={onError}
+                      onChange={(e) => setOnError(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    On Error
+                  </label>
                 </div>
-
-                <label className="flex items-center gap-2 text-xs text-zinc-200">
-                  <input
-                    type="checkbox"
-                    checked={enabled}
-                    onChange={(e) => setEnabled(e.target.checked)}
-                    className="accent-amber-500"
-                  />
-                  Enabled
-                </label>
               </div>
 
               <div className="flex justify-end gap-2 border-t border-zinc-800 pt-3">
