@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/guttarr/guttarr/compare/v0.7.0...v0.7.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/nwaples/rardecode/v2 to v2.4.8 ([#125](https://github.com/guttarr/guttarr/issues/125)) ([c10f1df](https://github.com/guttarr/guttarr/commit/c10f1df4715930dd256cc1e2871824262a8d70b1))
+
 ## [0.7.0](https://github.com/guttarr/guttarr/compare/v0.6.0...v0.7.0) (2026-12-31)
 
 
