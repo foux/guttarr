@@ -44,7 +44,7 @@ export function SettingsView({ isAdmin, activeTab, onSelectTab }: SettingsViewPr
 
       <nav
         aria-label="Settings sections"
-        className="-mx-1 flex gap-1 overflow-x-auto border-b border-zinc-800 px-1"
+        className="overflow-x-auto overflow-y-hidden border-b border-zinc-800 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         <div role="tablist" aria-label="Settings tabs" className="flex min-w-max gap-1">
           {SETTINGS_TABS.map((tab) => {
@@ -56,7 +56,7 @@ export function SettingsView({ isAdmin, activeTab, onSelectTab }: SettingsViewPr
                 aria-selected={active}
                 href={routeToPath({ section: 'settings', settingsTab: tab.id })}
                 onClick={(e) => handleTabClick(e, tab.id)}
-                className={`relative -mb-px shrink-0 cursor-pointer border-b-2 px-3.5 py-2.5 text-sm transition ${
+                className={`relative shrink-0 cursor-pointer border-b-2 px-3.5 py-2.5 text-sm transition ${
                   active
                     ? 'border-amber-500 font-semibold text-white'
                     : 'border-transparent font-medium text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
