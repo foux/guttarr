@@ -441,4 +441,158 @@ func (s *Server) registerLibraryRoutes() {
 			Body *library.BulkDeleteFilesResult
 		}{Body: res}, nil
 	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "match-book-file",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/book-files/{id}/match",
+		Summary:     "Manually match an unmatched book file to an issue in the same series (admin)",
+		Tags:        []string{"Library"},
+	}, func(ctx context.Context, in *struct {
+		ID   string `path:"id"`
+		Body struct {
+			IssueID         string `json:"issue_id" minLength:"1"`
+			ReplaceExisting bool   `json:"replace_existing,omitempty"`
+			RenameAndSync   bool   `json:"rename_and_sync,omitempty"`
+		}
+	}) (*struct {
+		Body *library.MatchBookFileResult
+	}, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		res, err := s.library.MatchBookFile(ctx, in.ID, library.MatchBookFileInput{
+			IssueID:         in.Body.IssueID,
+			ReplaceExisting: in.Body.ReplaceExisting,
+		})
+		if errors.Is(err, library.ErrNotFound) {
+			return nil, huma.Error404NotFound(err.Error())
+		}
+		if errors.Is(err, library.ErrValidation) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if errors.Is(err, library.ErrConflict) {
+			return nil, huma.Error409Conflict(err.Error())
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to match book file", err)
+		}
+		if in.Body.RenameAndSync {
+			rs, rsErr := s.files.RenameAndSyncBookFile(ctx, in.ID)
+			if rsErr != nil {
+				res.Warnings = append(res.Warnings, rsErr.Error())
+			} else if rs != nil {
+				res.Renamed = rs.Renamed
+				res.ComicInfoSync = rs.ComicInfoSynced
+				res.Warnings = append(res.Warnings, rs.Warnings...)
+				if updatedBF, bfErr := s.library.GetBookFile(ctx, in.ID); bfErr == nil && updatedBF != nil {
+					res.BookFile = *updatedBF
+					if res.Issue.File != nil && res.Issue.File.ID == updatedBF.ID {
+						bfCopy := *updatedBF
+						res.Issue.File = &bfCopy
+					}
+					for i := range res.Issue.Files {
+						if res.Issue.Files[i].ID == updatedBF.ID {
+							res.Issue.Files[i] = *updatedBF
+						}
+					}
+				}
+			}
+		}
+		return &struct {
+			Body *library.MatchBookFileResult
+		}{Body: res}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "unmatch-book-file",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/book-files/{id}/unmatch",
+		Summary:     "Detach a matched book file from its issue without deleting it from disk (admin)",
+		Tags:        []string{"Library"},
+	}, func(ctx context.Context, in *struct {
+		ID string `path:"id"`
+	}) (*struct {
+		Body *library.UnmatchBookFileResult
+	}, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		res, err := s.library.UnmatchBookFile(ctx, in.ID)
+		if errors.Is(err, library.ErrNotFound) {
+			return nil, huma.Error404NotFound("book file not found")
+		}
+		if errors.Is(err, library.ErrValidation) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to unmatch book file", err)
+		}
+		return &struct {
+			Body *library.UnmatchBookFileResult
+		}{Body: res}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "delete-unmatched-book-file",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/book-files/{id}",
+		Summary:     "Delete an unmatched book file from disk (via Recycle Bin if enabled) (admin)",
+		Tags:        []string{"Library"},
+	}, func(ctx context.Context, in *struct {
+		ID string `path:"id"`
+	}) (*struct {
+		Body struct {
+			Deleted bool `json:"deleted"`
+		}
+	}, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		err := s.library.DeleteUnmatchedBookFile(ctx, in.ID)
+		if errors.Is(err, library.ErrNotFound) {
+			return nil, huma.Error404NotFound("book file not found")
+		}
+		if errors.Is(err, library.ErrValidation) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if errors.Is(err, library.ErrConflict) {
+			return nil, huma.Error409Conflict(err.Error())
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to delete unmatched book file", err)
+		}
+		out := &struct {
+			Body struct {
+				Deleted bool `json:"deleted"`
+			}
+		}{}
+		out.Body.Deleted = true
+		return out, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "bulk-delete-unmatched-book-files",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/book-files/delete",
+		Summary:     "Delete multiple unmatched book files from disk (via Recycle Bin if enabled) (admin)",
+		Tags:        []string{"Library"},
+	}, func(ctx context.Context, in *struct {
+		Body struct {
+			BookFileIDs []string `json:"book_file_ids"`
+		}
+	}) (*struct {
+		Body *library.BulkDeleteFilesResult
+	}, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		res, err := s.library.DeleteUnmatchedBookFiles(ctx, in.Body.BookFileIDs)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to delete unmatched book files", err)
+		}
+		return &struct {
+			Body *library.BulkDeleteFilesResult
+		}{Body: res}, nil
+	})
 }

@@ -505,6 +505,162 @@ func (s *Service) BuildAndEmbedIssueComicInfo(ctx context.Context, seriesID, iss
 	return ComputeMetadataHash(info, settings.EmbedComicInfoPages), pageCount, nil
 }
 
+// RenameAndSyncBookFileResult summarizes a single-file rename and ComicInfo.xml sync operation.
+type RenameAndSyncBookFileResult struct {
+	Renamed         bool
+	ComicInfoSynced bool
+	RelativePath    string
+	PageCount       int
+	Warnings        []string
+}
+
+// RenameAndSyncBookFile renames a single matched book_file according to the series/global naming
+// template and embeds updated ComicInfo.xml (hardlink-safe) if the file is a CBZ archive.
+func (s *Service) RenameAndSyncBookFile(ctx context.Context, bookFileID string) (*RenameAndSyncBookFileResult, error) {
+	var seriesID, issueID string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT series_id, COALESCE(issue_id, '')
+		FROM book_files
+		WHERE id = ?`, bookFileID,
+	).Scan(&seriesID, &issueID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if issueID == "" {
+		return nil, fmt.Errorf("%w: book file is not matched to an issue", ErrValidation)
+	}
+
+	sc, err := s.loadSeriesHeader(ctx, seriesID)
+	if err != nil {
+		return nil, err
+	}
+
+	var r seriesFileRow
+	err = s.db.QueryRowContext(ctx, `
+		SELECT bf.id, i.id, bf.relative_path, bf.format, bf.metadata_hash,
+		       i.number, i.title, i.summary, COALESCE(ie.external_url, ''),
+		       i.release_date, i.issue_type, i.writers, i.artists, i.inkers, i.colorists,
+		       i.letterers, i.cover_artists, i.editors, i.translators, i.imprint, i.genres,
+		       i.tags, i.age_rating, i.characters, i.teams, i.locations, i.story_arc,
+		       i.story_arc_number, i.community_rating, i.isbn
+		FROM book_files bf
+		JOIN issues i ON i.id = bf.issue_id
+		LEFT JOIN issue_external_ids ie ON ie.issue_id = i.id AND ie.provider = ?
+		WHERE bf.id = ?`, sc.primaryProvider, bookFileID,
+	).Scan(
+		&r.bookFileID, &r.issueID, &r.relativePath, &r.format, &r.metadataHash,
+		&r.issueNumber, &r.issueTitle, &r.issueSummary, &r.issueExtURL,
+		&r.releaseDate, &r.issueType, &r.writers, &r.artists, &r.inkers, &r.colorists,
+		&r.letterers, &r.coverArtists, &r.editors, &r.translators, &r.imprint, &r.genres,
+		&r.tags, &r.ageRating, &r.characters, &r.teams, &r.locations, &r.storyArc,
+		&r.storyArcNumber, &r.communityRating, &r.isbn,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	settings, err := s.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	seriesDir := filepath.Join(sc.rootFolderPath, sc.folderName)
+	currentRel := r.relativePath
+	res := &RenameAndSyncBookFileResult{RelativePath: currentRel}
+
+	// 1. Rename according to template if needed.
+	fileExt := strings.TrimPrefix(strings.ToLower(filepath.Ext(currentRel)), ".")
+	if fileExt == "" {
+		fileExt = r.format
+	}
+	tpl := SelectIssueNamingTemplate(r.issueType, sc.namingTemplate, settings.FileNamingTemplate, settings.OneShotNamingTemplate)
+	newName := FormatIssueFilename(tpl,
+		SeriesNamingInfo{Title: sc.title, StartYear: sc.startYear, Publisher: sc.publisher},
+		IssueNamingInfo{Number: r.issueNumber, Title: r.issueTitle, ReleaseDate: r.releaseDate, IssueType: r.issueType},
+		fileExt,
+	)
+	if currentRel != newName {
+		oldAbs := filepath.Join(seriesDir, filepath.FromSlash(currentRel))
+		newAbs := filepath.Join(seriesDir, filepath.FromSlash(newName))
+		if confErr := EnsurePathConfined(seriesDir, oldAbs, false); confErr != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("rename skipped: %v", confErr))
+		} else if confErr := EnsurePathConfined(seriesDir, newAbs, false); confErr != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("rename skipped: %v", confErr))
+		} else {
+			collision := false
+			if filepath.Clean(oldAbs) != filepath.Clean(newAbs) {
+				if newInfo, statErr := os.Lstat(newAbs); statErr == nil {
+					oldInfo, oldErr := os.Lstat(oldAbs)
+					if oldErr != nil || !os.SameFile(oldInfo, newInfo) {
+						collision = true
+						res.Warnings = append(res.Warnings, fmt.Sprintf("rename skipped: target file already exists (%s)", newName))
+					}
+				}
+			}
+			if !collision {
+				if mkErr := os.MkdirAll(filepath.Dir(newAbs), 0o750); mkErr != nil {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("rename failed: %v", mkErr))
+				} else if renErr := os.Rename(oldAbs, newAbs); renErr != nil {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("rename failed: %v", renErr))
+				} else if _, dbErr := s.db.ExecContext(ctx, "UPDATE book_files SET relative_path = ? WHERE id = ?", newName, r.bookFileID); dbErr != nil {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("rename db update failed: %v", dbErr))
+				} else {
+					currentRel = newName
+					res.RelativePath = currentRel
+					res.Renamed = true
+				}
+			}
+		}
+	}
+
+	// 2. Hardlink-safe ComicInfo.xml sync for CBZ archives.
+	if r.format != "cbz" {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("ComicInfo.xml sync skipped: format is %s (convert to CBZ first)", strings.ToUpper(r.format)))
+		return res, nil
+	}
+
+	absPath := filepath.Join(seriesDir, filepath.FromSlash(currentRel))
+	if confErr := EnsurePathConfined(seriesDir, absPath, false); confErr != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("ComicInfo.xml sync skipped: %v", confErr))
+		return res, nil
+	}
+
+	info := buildComicInfoFromRow(sc, r)
+	pageCount, pages, inspectErr := InspectCBZPages(absPath, settings.EmbedComicInfoPages)
+	if inspectErr != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("ComicInfo.xml sync failed: %v", inspectErr))
+		return res, nil
+	}
+	info.PageCount = pageCount
+	if settings.EmbedComicInfoPages && len(pages) > 0 {
+		info.Pages = &ComicPages{Pages: pages}
+	}
+
+	if embedErr := EmbedComicInfoInCBZ(absPath, info); embedErr != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("ComicInfo.xml sync failed: %v", embedErr))
+		return res, nil
+	}
+	hash := ComputeMetadataHash(info, settings.EmbedComicInfoPages)
+	now := time.Now().UTC()
+	if _, dbErr := s.db.ExecContext(ctx,
+		"UPDATE book_files SET metadata_hash = ?, comicinfo_synced_at = ?, page_count = ?, is_hardlinked = 0 WHERE id = ?",
+		hash, now, pageCount, r.bookFileID,
+	); dbErr != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("ComicInfo.xml db update failed: %v", dbErr))
+		return res, nil
+	}
+
+	res.ComicInfoSynced = true
+	res.PageCount = pageCount
+	return res, nil
+}
+
 // PreviewIssueComicInfo builds the ComicInfo v2.0/v2.1 structure and rendered XML for a single issue.
 func (s *Service) PreviewIssueComicInfo(ctx context.Context, issueID string, includePagesOverride *bool) (*IssueComicInfoPreview, error) {
 	var seriesID string

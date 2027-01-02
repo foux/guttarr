@@ -115,6 +115,7 @@ type Series struct {
 	MonitorPolicyInherited     bool         `json:"monitor_policy_inherited"`
 	HaveCount                  int          `json:"have_count"`
 	TotalCount                 int          `json:"total_count"`
+	UnmatchedFileCount         int          `json:"unmatched_file_count"`
 	IsOneShot                  bool         `json:"is_one_shot"`
 	SearchAliases              []string     `json:"search_aliases"`
 	ExternalIDs                []ExternalID `json:"external_ids"`
@@ -128,9 +129,10 @@ type SeriesDetail struct {
 	RootFolderMonitorPolicy    string  `json:"root_folder_monitor_policy"`
 	RootFolderMonitorSpecials  bool    `json:"root_folder_monitor_specials"`
 	RootFolderMonitorOmnibuses bool    `json:"root_folder_monitor_omnibuses"`
-	TrackedFileCount           int     `json:"tracked_file_count"`
-	TrackedFileBytes           int64   `json:"tracked_file_bytes"`
-	Issues                     []Issue `json:"issues"`
+	TrackedFileCount           int        `json:"tracked_file_count"`
+	TrackedFileBytes           int64      `json:"tracked_file_bytes"`
+	Issues                     []Issue    `json:"issues"`
+	UnmatchedFiles             []BookFile `json:"unmatched_files"`
 }
 
 // AddSeriesInput defines parameters to add a series from a metadata provider.
@@ -354,6 +356,7 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 		       s.created_at, s.updated_at,
 		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id AND i.status = 'downloaded') AS have_count,
 		       (SELECT COUNT(*) FROM issues i WHERE i.series_id = s.id AND (i.monitored = 1 OR i.status = 'downloaded')) AS total_count,
+		       (SELECT COUNT(*) FROM book_files bf WHERE bf.series_id = s.id AND bf.issue_id IS NULL) AS unmatched_file_count,
 		       (CASE WHEN EXISTS (SELECT 1 FROM issues i WHERE i.series_id = s.id AND i.issue_type = 'oneshot')
 		              AND NOT EXISTS (SELECT 1 FROM issues i WHERE i.series_id = s.id AND i.issue_type IN ('volume', 'issue'))
 		             THEN 1 ELSE 0 END) AS is_one_shot
@@ -400,7 +403,7 @@ func (s *Service) ListSeries(ctx context.Context, filter ListFilter) ([]Series, 
 			&mon,
 			&sPolicy, &sSpec, &sOmni, &aliasesRaw, &rfPolicy, &rfSpec, &rfOmni,
 			&sr.CreatedAt, &sr.UpdatedAt,
-			&sr.HaveCount, &sr.TotalCount, &isOneShot,
+			&sr.HaveCount, &sr.TotalCount, &sr.UnmatchedFileCount, &isOneShot,
 		); err != nil {
 			return nil, err
 		}
@@ -488,6 +491,7 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 
 	// Load all book files for the series (ordered deterministically) and group by issue_id.
 	filesByIssue := make(map[string][]BookFile)
+	detail.UnmatchedFiles = make([]BookFile, 0)
 	fRows, err := s.db.QueryContext(ctx, `
 		SELECT id, series_id, COALESCE(issue_id, ''), relative_path, format, size_bytes, page_count, is_hardlinked, created_at
 		FROM book_files WHERE series_id = ?
@@ -507,8 +511,11 @@ func (s *Service) GetSeries(ctx context.Context, id string) (*SeriesDetail, erro
 		detail.TrackedFileBytes += bf.SizeBytes
 		if bf.IssueID != "" {
 			filesByIssue[bf.IssueID] = append(filesByIssue[bf.IssueID], bf)
+		} else {
+			detail.UnmatchedFiles = append(detail.UnmatchedFiles, bf)
 		}
 	}
+	detail.UnmatchedFileCount = len(detail.UnmatchedFiles)
 	if err := fRows.Err(); err != nil {
 		_ = fRows.Close()
 		return nil, err
