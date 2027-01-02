@@ -270,13 +270,37 @@ func queueItemCoversIssue(
 	historyStatusFilter string,
 	getSeriesIssues func(seriesID string) []issueCandidateRow,
 ) bool {
-	// 1. Check download_history entries covering this issue whose release_title overlaps the queue item title.
+	// 1. Check download_history entries covering this issue whose release_title matches the queue item title.
+	// If the queue item's normalized title exactly matches one or more history rows (without a parsed
+	// structural conflict), trust only those exact-title rows rather than letting a fuzzy overlap bind
+	// this download to a sibling issue.
+	hasExactHistoryTitle := false
 	for _, h := range history {
-		if historyStatusFilter != "" && h.status != historyStatusFilter {
+		if !releaseTitlesExactMatch(h.releaseTitle, pq.item.Title) {
 			continue
 		}
-		if historyRowCoversIssue(h, iss) && titlesOverlap(h.releaseTitle, pq.item.Title) {
+		if historyStatusFilter != "" && h.status != historyStatusFilter {
+			// A status-excluded exact-title row for another issue still proves this download
+			// belongs to that sibling, so keep blocking fuzzy matches. Ignore excluded rows
+			// for the same issue so an older 'imported' entry does not hide a newer fuzzy grab.
+			if !historyRowCoversIssue(h, iss) {
+				hasExactHistoryTitle = true
+			}
+			continue
+		}
+		hasExactHistoryTitle = true
+		if historyRowCoversIssue(h, iss) {
 			return true
+		}
+	}
+	if !hasExactHistoryTitle {
+		for _, h := range history {
+			if historyStatusFilter != "" && h.status != historyStatusFilter {
+				continue
+			}
+			if historyRowCoversIssue(h, iss) && titlesOverlap(h.releaseTitle, pq.item.Title) {
+				return true
+			}
 		}
 	}
 
