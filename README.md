@@ -16,7 +16,7 @@
     <img src="https://img.shields.io/github/v/release/guttarr/guttarr?sort=semver" alt="Latest Release" />
   </a>
   <a href="https://github.com/guttarr/guttarr/pkgs/container/guttarr">
-    <img src="https://img.shields.io/badge/ghcr.io-guttarr%2Fguttarr-blue?logo=docker" alt="Docker Image" />
+    <img src="https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fgithub.com%2Fguttarr%2Fguttarr%2Fpkgs%2Fcontainer%2Fguttarr&amp;search=Total%20downloads%3C%2Fspan%3E%5Cs*%3Ch3%5B%5E%3E%5D*%3E(%5B%5E%3C%5D%2B)%3C%2Fh3%3E&amp;replace=%241&amp;label=docker%20pulls&amp;logo=docker&amp;color=blue" alt="Docker Pulls" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0" />
