@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   COVER_SPECS,
   DEMO_CALENDAR_ITEMS,
+  DEMO_DOWNLOAD_CLIENTS,
+  DEMO_EMULE_CONFIG,
+  DEMO_GETCOMICS_CONFIG,
+  DEMO_INDEXERS,
   DEMO_PROVIDERS,
+  DEMO_PROWLARR_CONFIG,
   DEMO_QUEUE_ITEMS,
   DEMO_RELEASES,
   DEMO_ROOT_FOLDERS,
@@ -49,6 +54,18 @@ describe('screenshot demo fixtures', () => {
     expect(DEMO_SERIES_DETAIL.issues.some((i) => i.issue_type === 'special')).toBe(true);
     expect(DEMO_SERIES_DETAIL.issues.some((i) => i.issue_type === 'omnibus')).toBe(true);
     expect(DEMO_RELEASES.length).toBeGreaterThanOrEqual(5);
+    expect(DEMO_RELEASES.some((r) => r.protocol === 'ed2k')).toBe(true);
     expect(DEMO_QUEUE_ITEMS.some((q) => q.import_state === 'importing')).toBe(true);
+    expect(DEMO_QUEUE_ITEMS.some((q) => q.client_type === 'amule')).toBe(true);
+    expect(DEMO_QUEUE_ITEMS.some((q) => q.client_type === 'direct')).toBe(true);
+    expect(DEMO_PROWLARR_CONFIG.enabled).toBe(true);
+    expect(DEMO_GETCOMICS_CONFIG.enabled).toBe(true);
+    expect(DEMO_INDEXERS.length).toBeGreaterThanOrEqual(2);
+    expect(DEMO_DOWNLOAD_CLIENTS.length).toBe(4);
+    expect(
+      DEMO_DOWNLOAD_CLIENTS.some(
+        (c) => c.id === DEMO_EMULE_CONFIG.client_id && c.client_type === 'amule' && c.enabled,
+      ),
+    ).toBe(true);
   });
 });
