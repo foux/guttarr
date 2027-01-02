@@ -33,11 +33,11 @@
 ## Highlights
 
 - **Multi-Provider Metadata Architecture**: Native support for **Bedetheque**, **Comic Vine**, **Metron**, and **MangaDex** — each individually toggleable, rate-limited, and configurable with default `ComicInfo.xml` languages and a built-in cover proxy.
-- **Native BD / Comics / Manga Model**: Root folders (libraries) with per-library defaults, series with custom titles and search aliases, separation of regular volumes/issues from **Specials (`HS`)** and **Omnibuses (`Intégrales`)**, existing library import, bulk actions, and `.cbl` reading lists.
-- **Indexers & Interactive Search**: Direct **Prowlarr** sync plus standalone Torznab/Newznab indexers, optional **GetComics** direct download source (with RSS feed support), and **eMule / aMule** (`amuleapi` v1) eD2k/Kad search with opt-in Auto-Search — paired with parallel smart multi-query release search, exact/pack matching, colored seeder/source health, release age, indexer flags, filtering, and sorting.
+- **Native BD / Comics / Manga Model**: Root folders (libraries) with per-library defaults, series with custom titles and search aliases, dedicated **One-Shot** support, separation of regular volumes/issues from **Specials (`HS`)** and **Omnibuses (`Intégrales`)**, existing library import, bulk actions, and `.cbl` reading lists.
+- **Indexers & Interactive Search**: Direct **Prowlarr** sync plus standalone Torznab/Newznab indexers, optional **GetComics** direct download source (with RSS feed support), and **eMule / aMule** (`amuleapi` v1) eD2k/Kad search with opt-in Auto-Search — paired with parallel smart multi-query release search, exact/pack matching, language-aware ranking, colored seeder/source health, release age, indexer flags, filtering, and sorting.
 - **Download Clients & Live Queue**: Native **qBittorrent** (VPN-safe `.torrent` fetching & post-import category tagging), **SABnzbd**, **NZBGet** (with optional post-import NZB cleanup), **aMule** (`amuleapi` v1 with hardlink-safe post-import `clear_completed` / `delete` / `keep`), and a **Built-in Direct Downloader** (for GetComics with Pixeldrain fallback, multi-part posts, auto-retries, and configurable speed limit) — with real-time queue monitoring via SSE, live importing status, automatic import, and an interactive manual import modal.
-- **Automation, Wanted & Calendar**: Scheduled RSS sync with pack policies and minimum seeder thresholds, automatic missing-issue search, per-series/library monitoring rules, dedicated **Wanted** tracker, and a monthly/agenda **Release Calendar**.
-- **Hardlink-Safe File Management & Tagging**: Configurable folder/file naming templates, atomic hardlink-safe operations (never mutates seeded files in place), automatic `CBR`/`RAR`/`PDF` → `CBZ` conversion (with parallel PDF rendering), and `ComicInfo.xml` v2 preview and embedding.
+- **Automation, Wanted & Calendar**: Scheduled RSS sync with pack policies and minimum seeder thresholds, automatic missing-issue search with pack fallback, per-series/library monitoring rules, dedicated **Wanted** tracker, and a monthly/agenda **Release Calendar**.
+- **Hardlink-Safe File Management & Tagging**: Configurable folder/file naming templates, atomic hardlink-safe operations (never mutates seeded files in place), automatic `CBR`/`RAR`/`PDF` → `CBZ` conversion (with parallel PDF rendering), configurable **Recycle Bin**, and `ComicInfo.xml` v2 preview and embedding.
 - **Rich Notifications**: **Discord** (with embedded covers and metadata provider links), **Gotify**, and generic **Webhook** alerts for grabs, imports, new issues, and errors.
 - **Security & Authentication**: Local auth (Argon2id + `HttpOnly` sessions), native **OIDC** (PKCE S256, Discovery, required group gating, env bootstrap), `X-Api-Key` API access, and AES-256-GCM encryption at rest for stored third-party secrets.
 - **Single Binary & Lightweight Docker Image**: Pure Go backend with embedded responsive React UI and SQLite (WAL mode), published for `linux/amd64` and `linux/arm64`.
@@ -76,7 +76,7 @@
     </td>
     <td width="50%">
       <strong>Interactive Release Search</strong><br />
-      Parallel multi-query search across Prowlarr &amp; indexers with colored peers, age, format/language badges, packs, and one-click grab.<br /><br />
+      Parallel multi-query search across Prowlarr, Torznab/Newznab, GetComics &amp; eMule with colored peers/sources, age, format/language badges, packs, and one-click grab.<br /><br />
       <img src="docs/screenshots/release-search.png" alt="Interactive Release Search Modal" width="100%" />
     </td>
   </tr>
@@ -93,10 +93,15 @@
     </td>
   </tr>
   <tr>
-    <td colspan="2" align="center">
-      <strong>Metadata Providers</strong><br />
-      Configure, rate-limit, test, and enable/disable Bedetheque, Comic Vine, Metron, and MangaDex.<br /><br />
-      <img src="docs/screenshots/providers.png" alt="Metadata Providers Settings" width="85%" />
+    <td width="50%">
+      <strong>Settings — Metadata Providers</strong><br />
+      Consolidated tabbed settings to enable, rate-limit, test, and configure Bedetheque, Comic Vine, Metron, and MangaDex.<br /><br />
+      <img src="docs/screenshots/providers.png" alt="Settings — Metadata Providers" width="100%" />
+    </td>
+    <td width="50%">
+      <strong>Settings — Downloads &amp; Indexers</strong><br />
+      Configure Prowlarr, GetComics, eMule (aMule), manual indexers, download clients (qBittorrent, SABnzbd, NZBGet, aMule), and remote path mappings.<br /><br />
+      <img src="docs/screenshots/settings-downloads.png" alt="Settings — Downloads and Indexers" width="100%" />
     </td>
   </tr>
 </table>
@@ -183,7 +188,7 @@ Guttarr is configured via environment variables:
 
 ### OIDC Bootstrap (Optional)
 
-OIDC can be configured in the UI under **Settings → Auth & OIDC** or bootstrapped on first start via environment variables (used only when no OIDC issuer is saved in SQLite yet; requires `GUTTARR_PUBLIC_URL`):
+OIDC can be configured in the UI under **Settings → Security** or bootstrapped on first start via environment variables (used only when no OIDC issuer is saved in SQLite yet; requires `GUTTARR_PUBLIC_URL`):
 
 | Variable | Default | Description |
 | --- | --- | --- |

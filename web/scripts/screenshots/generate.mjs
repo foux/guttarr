@@ -9,9 +9,15 @@ import {
   DEMO_AUTH_STATUS,
   DEMO_BULK_STATUS,
   DEMO_CALENDAR_ITEMS,
+  DEMO_DOWNLOAD_CLIENTS,
+  DEMO_EMULE_CONFIG,
+  DEMO_GETCOMICS_CONFIG,
+  DEMO_INDEXERS,
   DEMO_JOBS,
   DEMO_NOW_ISO,
+  DEMO_PATH_MAPPINGS,
   DEMO_PROVIDERS,
+  DEMO_PROWLARR_CONFIG,
   DEMO_QUEUE_ITEMS,
   DEMO_QUEUE_WATCHER,
   DEMO_RELEASES,
@@ -158,6 +164,24 @@ async function installMockRoutes(page) {
     if (p === '/api/v1/providers') {
       return route.fulfill(jsonResponse({ providers: DEMO_PROVIDERS }));
     }
+    if (p === '/api/v1/settings/prowlarr') {
+      return route.fulfill(jsonResponse(DEMO_PROWLARR_CONFIG));
+    }
+    if (p === '/api/v1/settings/getcomics') {
+      return route.fulfill(jsonResponse(DEMO_GETCOMICS_CONFIG));
+    }
+    if (p === '/api/v1/settings/emule') {
+      return route.fulfill(jsonResponse(DEMO_EMULE_CONFIG));
+    }
+    if (p === '/api/v1/indexers') {
+      return route.fulfill(jsonResponse({ indexers: DEMO_INDEXERS }));
+    }
+    if (p === '/api/v1/download-clients') {
+      return route.fulfill(jsonResponse({ clients: DEMO_DOWNLOAD_CLIENTS }));
+    }
+    if (p === '/api/v1/automation/mappings') {
+      return route.fulfill(jsonResponse({ items: DEMO_PATH_MAPPINGS }));
+    }
     if (method === 'POST' && p.startsWith('/api/v1/providers/') && p.endsWith('/test')) {
       const id = p.split('/')[4];
       const latencies = { bedetheque: 84, comicvine: 142, metron: 118, mangadex: 67 };
@@ -214,20 +238,34 @@ async function main() {
   const port = await findFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   console.log(`Starting Vite preview server on ${baseUrl}...`);
+  const viteBin = path.join(WEB_DIR, 'node_modules', '.bin', 'vite');
   const preview = spawn(
-    'pnpm',
-    ['exec', 'vite', 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+    fs.existsSync(viteBin) ? viteBin : 'pnpm',
+    fs.existsSync(viteBin)
+      ? ['preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort']
+      : ['exec', 'vite', 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
     {
       cwd: WEB_DIR,
       stdio: ['ignore', 'pipe', 'pipe'],
     },
   );
+  let previewStderr = '';
+  preview.stderr?.on('data', (chunk) => {
+    previewStderr += String(chunk);
+  });
 
   let browser;
   const pageErrors = [];
 
   try {
-    await waitForServer(baseUrl);
+    try {
+      await waitForServer(baseUrl);
+    } catch (err) {
+      if (previewStderr.trim()) {
+        throw new Error(`${err instanceof Error ? err.message : String(err)}\n${previewStderr.trim()}`);
+      }
+      throw err;
+    }
 
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({
@@ -277,20 +315,26 @@ async function main() {
     await page.getByText('Importing…', { exact: true }).waitFor({ state: 'visible' });
     await capture('activity-queue.png');
 
-    // 6. Metadata Providers (Bedetheque, Comic Vine, Metron, MangaDex)
-    await page.goto(`${baseUrl}/settings/providers`, { waitUntil: 'networkidle' });
+    // 6. Settings — Metadata Providers (Bedetheque, Comic Vine, Metron, MangaDex)
+    await page.goto(`${baseUrl}/settings/metadata`, { waitUntil: 'networkidle' });
     await page.getByRole('heading', { name: 'MangaDex' }).waitFor({ state: 'visible' });
     // Trigger two provider connection tests so success badges are visible.
-    const testButtons = page.getByRole('button', { name: /^Test/i });
+    const testButtons = page.getByRole('button', { name: /^Test$/i });
     await testButtons.nth(0).click();
     await testButtons.nth(3).click();
     await page.getByText('Connection OK (84ms)').waitFor({ state: 'visible' });
     await capture('providers.png', { fullPage: true });
 
+    // 7. Settings — Downloads (Prowlarr, GetComics, eMule, Indexers & Download Clients)
+    await page.goto(`${baseUrl}/settings/downloads`, { waitUntil: 'networkidle' });
+    await page.getByText('PanelTracker', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByRole('heading', { name: 'qBittorrent' }).waitFor({ state: 'visible' });
+    await capture('settings-downloads.png', { fullPage: true });
+
     if (pageErrors.length > 0) {
       throw new Error(`Page errors encountered during capture:\n${pageErrors.join('\n')}`);
     }
-    console.log('All 6 screenshots generated cleanly.');
+    console.log('All 7 screenshots generated cleanly.');
   } finally {
     if (browser) await browser.close();
     preview.kill('SIGTERM');
