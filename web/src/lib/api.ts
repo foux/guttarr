@@ -383,6 +383,7 @@ export interface EMuleConfig {
   enabled: boolean;
   client_id: string;
   search_type: 'all' | 'global' | 'kad' | 'local';
+  file_type: '' | 'archive' | 'text';
   search_timeout_seconds: number;
   min_complete_sources: number;
   allowed_extensions: string;
@@ -889,6 +890,7 @@ export const api = {
     enabled: boolean;
     client_id?: string;
     search_type?: 'all' | 'global' | 'kad' | 'local';
+    file_type?: '' | 'archive' | 'text';
     search_timeout_seconds?: number;
     min_complete_sources?: number;
     allowed_extensions?: string;

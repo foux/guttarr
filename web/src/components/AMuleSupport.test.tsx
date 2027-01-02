@@ -87,6 +87,7 @@ describe('eMule / aMule UI', () => {
       enabled: false,
       client_id: '',
       search_type: 'all',
+      file_type: 'archive',
       search_timeout_seconds: 12,
       min_complete_sources: 1,
       allowed_extensions: 'cbz,cbr',
@@ -132,6 +133,7 @@ describe('eMule / aMule UI', () => {
       enabled: false,
       client_id: '',
       search_type: 'all',
+      file_type: 'archive',
       search_timeout_seconds: 12,
       min_complete_sources: 1,
       allowed_extensions: 'cbz,cbr',
@@ -181,6 +183,7 @@ describe('eMule / aMule UI', () => {
       enabled: false,
       client_id: '',
       search_type: 'all',
+      file_type: 'archive',
       search_timeout_seconds: 12,
       min_complete_sources: 1,
       allowed_extensions: 'cbz,cbr,pdf',
@@ -192,6 +195,7 @@ describe('eMule / aMule UI', () => {
       enabled: true,
       client_id: 'amule-1',
       search_type: 'global',
+      file_type: '',
       search_timeout_seconds: 15,
       min_complete_sources: 2,
       allowed_extensions: 'cbz,cbr',
@@ -216,10 +220,13 @@ describe('eMule / aMule UI', () => {
     fireEvent.change(within(dialog).getByLabelText('Search Network'), {
       target: { value: 'global' },
     });
+    fireEvent.change(within(dialog).getByLabelText('File Type Filter'), {
+      target: { value: '' },
+    });
     fireEvent.change(within(dialog).getByLabelText('Search Timeout (sec)'), {
       target: { value: '15' },
     });
-    fireEvent.change(within(dialog).getByLabelText('Min Complete Sources'), {
+    fireEvent.change(within(dialog).getByLabelText('Min Sources'), {
       target: { value: '2' },
     });
     fireEvent.change(within(dialog).getByLabelText('Allowed File Extensions'), {
@@ -236,6 +243,7 @@ describe('eMule / aMule UI', () => {
         enabled: true,
         client_id: 'amule-1',
         search_type: 'global',
+        file_type: '',
         search_timeout_seconds: 15,
         min_complete_sources: 2,
         allowed_extensions: 'cbz,cbr',
@@ -266,8 +274,20 @@ describe('eMule / aMule UI', () => {
         score: 250,
       },
     };
+    const kadRel: ReleaseItem = {
+      ...ed2kRel,
+      guid: 'ed2k:cccccccccccccccccccccccccccccccc',
+      title: 'Asterix.T02.KadOnly.cbz',
+      seeders: 0,
+      peers: 3,
+      parsed: {
+        ...ed2kRel.parsed,
+        issue_number: '2',
+        score: 210,
+      },
+    };
     vi.spyOn(api, 'searchReleases').mockResolvedValue({
-      releases: [ed2kRel],
+      releases: [ed2kRel, kadRel],
       queries: [{ query: 'Asterix 01', reason: 'series + issue' }],
     });
     const grabSpy = vi.spyOn(api, 'grabRelease').mockResolvedValue({
@@ -288,9 +308,15 @@ describe('eMule / aMule UI', () => {
     ).toBeInTheDocument();
     expect(screen.getByTestId(`peers-badge-${ed2kRel.guid}`)).toHaveTextContent('ED2K');
     expect(screen.getByTestId(`peers-badge-${ed2kRel.guid}`)).toHaveTextContent('14 / 38');
-    expect(screen.getByRole('option', { name: 'eD2k (eMule) (1)' })).toBeInTheDocument();
+    expect(screen.getByTestId(`peers-badge-${kadRel.guid}`)).toHaveTextContent('3 src');
+    expect(screen.getByRole('option', { name: 'eD2k (eMule) (2)' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Grab/i }));
+    // Hide 0 seeders must keep Kad-only ed2k hits whose peers > 0.
+    fireEvent.click(screen.getByRole('button', { name: /Hide 0 seeders/i }));
+    expect(screen.getByText('Asterix.T02.KadOnly.cbz')).toBeInTheDocument();
+
+    const grabButtons = screen.getAllByRole('button', { name: /Grab/i });
+    fireEvent.click(grabButtons[0]);
     await waitFor(() =>
       expect(grabSpy).toHaveBeenCalledWith(
         expect.objectContaining({

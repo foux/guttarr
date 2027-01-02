@@ -251,6 +251,7 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
       enabled: cfg.enabled,
       client_id: cfg.client_id,
       search_type: cfg.search_type,
+      file_type: cfg.file_type,
       search_timeout_seconds: cfg.search_timeout_seconds,
       min_complete_sources: cfg.min_complete_sources,
       allowed_extensions: cfg.allowed_extensions,
@@ -521,7 +522,7 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
                         : undefined) ?? amuleClients[0].name}
                     </code>{' '}
                     · {EMULE_NETWORK_LABELS[emule.search_type]} · {emule.search_timeout_seconds}s
-                    timeout · Min {emule.min_complete_sources} complete ·{' '}
+                    timeout · Min {emule.min_complete_sources} src ·{' '}
                     {emule.include_in_auto_search ? 'Auto-Search ON' : 'Auto-Search OFF'}
                   </span>
                 ) : (
@@ -1074,6 +1075,29 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
                 </select>
               </div>
 
+              <div className="space-y-1">
+                <label htmlFor="emule-file-type" className="block font-medium text-zinc-300">
+                  File Type Filter
+                </label>
+                <select
+                  id="emule-file-type"
+                  value={emuleDraft.file_type}
+                  onChange={(e) =>
+                    setEmuleDraft({
+                      ...emuleDraft,
+                      file_type: e.target.value as EMuleConfig['file_type'],
+                    })
+                  }
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                >
+                  <option value="archive">
+                    Archives (.cbz, .cbr, .zip, .rar, .7z) — Recommended
+                  </option>
+                  <option value="">Any file type (includes .pdf)</option>
+                  <option value="text">Documents (.pdf, .epub)</option>
+                </select>
+              </div>
+
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="space-y-1">
                   <label htmlFor="emule-timeout" className="block font-medium text-zinc-300">
@@ -1096,7 +1120,7 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
                 </div>
                 <div className="space-y-1">
                   <label htmlFor="emule-min-sources" className="block font-medium text-zinc-300">
-                    Min Complete Sources
+                    Min Sources
                   </label>
                   <input
                     id="emule-min-sources"
@@ -1112,6 +1136,9 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
                     }
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
                   />
+                  <p className="text-[11px] text-zinc-500">
+                    Uses complete or total sources (Kad reports total only).
+                  </p>
                 </div>
               </div>
 

@@ -274,9 +274,13 @@ func TestSearchLifecycleAndBuildED2KLink(t *testing.T) {
 				"expires_at": time.Now().Add(time.Hour).Unix(),
 			})
 		case r.URL.Path == "/api/v1/search" && r.Method == http.MethodPost:
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.Equal(t, "archive", body["file_type"])
 			w.WriteHeader(http.StatusAccepted)
 			_ = json.NewEncoder(w).Encode(map[string]any{"search_id": 42, "state": "running"})
 		case r.URL.Path == "/api/v1/search/42/results" && r.Method == http.MethodGet:
+			assert.Equal(t, "300", r.URL.Query().Get("limit"))
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"search_id": 42,
 				"results": []map[string]any{
@@ -299,7 +303,7 @@ func TestSearchLifecycleAndBuildED2KLink(t *testing.T) {
 	defer srv.Close()
 
 	sess := amule.NewSessionManager(srv.Client()).Get("c1", srv.URL, "pw")
-	info, err := sess.StartSearch(context.Background(), amule.SearchRequest{Query: "Asterix", Type: "global", MinSourceCount: 1})
+	info, err := sess.StartSearch(context.Background(), amule.SearchRequest{Query: "Asterix", Type: "global", FileType: "archive", MinSourceCount: 1})
 	require.NoError(t, err)
 	assert.Equal(t, uint64(42), info.SearchID)
 

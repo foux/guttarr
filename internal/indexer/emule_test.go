@@ -51,6 +51,7 @@ func TestEMuleIndexerConfigAndSearch(t *testing.T) {
 			var req map[string]any
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 			lastSearchType.Store(req["type"])
+			assert.Equal(t, "archive", req["file_type"])
 			w.WriteHeader(http.StatusAccepted)
 			_ = json.NewEncoder(w).Encode(map[string]any{"search_id": n, "state": "running"})
 		case r.Method == http.MethodGet && len(r.URL.Path) > len("/api/v1/search/"):
@@ -68,10 +69,16 @@ func TestEMuleIndexerConfigAndSearch(t *testing.T) {
 						"sources":    map[string]int{"total": 20, "complete": 5},
 					},
 					{
+						"hash":       "cccccccccccccccccccccccccccccccc",
+						"name":       "Asterix.T02.KadOnly.cbz",
+						"size_bytes": 42000000,
+						"sources":    map[string]int{"total": 2, "complete": 0}, // Kad hit: kept via max(complete, total)
+					},
+					{
 						"hash":       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-						"name":       "Asterix.T01.LowSources.cbz",
+						"name":       "Asterix.T01.ZeroSources.cbz",
 						"size_bytes": 40000000,
-						"sources":    map[string]int{"total": 4, "complete": 0}, // filtered by min_complete_sources=1
+						"sources":    map[string]int{"total": 0, "complete": 0}, // filtered by min_complete_sources=1
 					},
 					{
 						"hash":       "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -106,11 +113,14 @@ func TestEMuleIndexerConfigAndSearch(t *testing.T) {
 	assert.False(t, cfg.Enabled)
 	assert.False(t, cfg.IncludeInAutoSearch)
 	assert.Equal(t, "all", cfg.SearchType)
+	assert.Equal(t, "archive", cfg.FileType)
 	assert.Equal(t, 12, cfg.SearchTimeoutSeconds)
 	assert.Equal(t, 1, cfg.MinCompleteSources)
 
-	// Validation rejects invalid search_type.
+	// Validation rejects invalid search_type and file_type.
 	_, err = svc.UpdateEMuleConfig(ctx, indexer.EMuleConfig{Enabled: true, SearchType: "bogus"})
+	require.Error(t, err)
+	_, err = svc.UpdateEMuleConfig(ctx, indexer.EMuleConfig{Enabled: true, SearchType: "all", FileType: "video"})
 	require.Error(t, err)
 
 	// Save valid config with extension normalization.
@@ -118,6 +128,7 @@ func TestEMuleIndexerConfigAndSearch(t *testing.T) {
 		Enabled:              true,
 		ClientID:             "amule-1",
 		SearchType:           "all",
+		FileType:             "archive",
 		SearchTimeoutSeconds: 5,
 		MinCompleteSources:   1,
 		AllowedExtensions:    ".CBZ, cbr , .PDF",
@@ -145,20 +156,21 @@ func TestEMuleIndexerConfigAndSearch(t *testing.T) {
 	assert.Empty(t, res.Releases)
 	assert.Equal(t, int32(0), searchStarts.Load())
 
-	// Interactive search falls back from "all" to "global", filters extensions & min sources, and cleans up search slot.
-	res, err = svc.SearchSmart(ctx, indexer.SearchOptions{Query: "Asterix 01", Smart: false})
+	// Interactive search falls back from "all" to "global", keeps Kad-only hits (complete=0, total=2),
+	// filters extensions & 0-source hits, and cleans up search slot.
+	res, err = svc.SearchSmart(ctx, indexer.SearchOptions{Query: "Asterix 01", Smart: true})
 	require.NoError(t, err)
 	assert.Equal(t, "global", lastSearchType.Load())
-	assert.Equal(t, int32(1), searchStarts.Load())
+	assert.Equal(t, int32(1), searchStarts.Load(), "SearchSmart must issue only one query to eMule")
 	assert.Equal(t, int32(1), searchDeletes.Load())
-	require.Len(t, res.Releases, 1)
-	r := res.Releases[0]
-	assert.Equal(t, "ed2k", r.Protocol)
-	assert.Equal(t, "eMule (aMule)", r.Indexer)
-	assert.Equal(t, "ed2k:0123456789abcdef0123456789abcdef", r.GUID)
-	assert.Equal(t, 5, r.Seeders)
-	assert.Equal(t, 20, r.Peers)
-	assert.Contains(t, r.DownloadURL, "ed2k://|file|")
+	require.Len(t, res.Releases, 2)
+	assert.Equal(t, "ed2k:0123456789abcdef0123456789abcdef", res.Releases[0].GUID)
+	assert.Equal(t, 5, res.Releases[0].Seeders)
+	assert.Equal(t, 20, res.Releases[0].Peers)
+	assert.Equal(t, "ed2k:cccccccccccccccccccccccccccccccc", res.Releases[1].GUID)
+	assert.Equal(t, 0, res.Releases[1].Seeders)
+	assert.Equal(t, 2, res.Releases[1].Peers)
+	assert.Contains(t, res.Releases[0].DownloadURL, "ed2k://|file|")
 
 	// Enable search_all_supported and verify "all" is used + partial hits returned on timeout with cleanup.
 	supportAll.Store(true)
@@ -170,5 +182,5 @@ func TestEMuleIndexerConfigAndSearch(t *testing.T) {
 	assert.Equal(t, "all", lastSearchType.Load())
 	assert.Equal(t, int32(2), searchStarts.Load())
 	assert.Equal(t, int32(2), searchDeletes.Load(), "search slot must be deleted even when context times out")
-	require.Len(t, res.Releases, 1)
+	require.Len(t, res.Releases, 2)
 }

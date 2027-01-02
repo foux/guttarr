@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -571,6 +572,18 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 	}
 	_ = rows.Close()
 
+	// Pick a single query for eMule so concurrent queries do not trigger Kad keyword collisions
+	// or eD2k server flood timeouts. Prefer the series-level query when running smart issue search.
+	emuleQueryIdx := 0
+	if opts.Smart && seriesTitle != "" {
+		for qi, sq := range queries {
+			if sq.Reason == "series" {
+				emuleQueryIdx = qi
+				break
+			}
+		}
+	}
+
 	// Execute all planned queries concurrently.
 	perQueryResults := make([][]Release, len(queries))
 	var wg sync.WaitGroup
@@ -594,8 +607,11 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 					batch = append(batch, gcRels...)
 				}
 			}
-			if emuleCfg != nil && emuleClient != nil && idx < maxEMuleQueriesPerRun {
-				if emRels, err := s.searchEMule(ctx, emuleCfg, emuleClient, qStr); err == nil {
+			if emuleCfg != nil && emuleClient != nil && idx == emuleQueryIdx {
+				emRels, err := s.searchEMule(ctx, emuleCfg, emuleClient, qStr)
+				if err != nil {
+					slog.Warn("emule query returned error", "query", qStr, "error", err)
+				} else {
 					batch = append(batch, emRels...)
 				}
 			}
@@ -708,7 +724,10 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 		if releases[i].Parsed.Score != releases[j].Parsed.Score {
 			return releases[i].Parsed.Score > releases[j].Parsed.Score
 		}
-		return releases[i].Seeders > releases[j].Seeders
+		if releases[i].Seeders != releases[j].Seeders {
+			return releases[i].Seeders > releases[j].Seeders
+		}
+		return releases[i].Peers > releases[j].Peers
 	})
 
 	return &SearchResult{

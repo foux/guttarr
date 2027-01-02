@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,8 +17,8 @@ const (
 	defaultEMuleExtensions = "cbz,cbr,cb7,pdf,zip,rar,7z,epub"
 	defaultEMuleTimeoutSec = 12
 	defaultEMuleMinSources = 1
-	maxEMuleConcurrent     = 2
-	maxEMuleQueriesPerRun  = 2
+	defaultEMuleFileType   = "archive"
+	maxEMuleConcurrent     = 1
 )
 
 // EMuleConfig stores settings for eMule / aMule search linked to a configured aMule download client.
@@ -25,6 +26,7 @@ type EMuleConfig struct {
 	Enabled              bool      `json:"enabled"`
 	ClientID             string    `json:"client_id"`
 	SearchType           string    `json:"search_type"` // all | global | kad | local
+	FileType             string    `json:"file_type"`   // "" | archive | text
 	SearchTimeoutSeconds int       `json:"search_timeout_seconds"`
 	MinCompleteSources   int       `json:"min_complete_sources"`
 	AllowedExtensions    string    `json:"allowed_extensions"`
@@ -79,14 +81,15 @@ func (s *Service) GetEMuleConfig(ctx context.Context) (*EMuleConfig, error) {
 	var cfg EMuleConfig
 	var enabled, includeAuto int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT enabled, client_id, search_type, search_timeout_seconds, min_complete_sources, allowed_extensions, include_in_auto_search, updated_at
+		SELECT enabled, client_id, search_type, file_type, search_timeout_seconds, min_complete_sources, allowed_extensions, include_in_auto_search, updated_at
 		FROM emule_config WHERE id = 1`,
-	).Scan(&enabled, &cfg.ClientID, &cfg.SearchType, &cfg.SearchTimeoutSeconds, &cfg.MinCompleteSources, &cfg.AllowedExtensions, &includeAuto, &cfg.UpdatedAt)
+	).Scan(&enabled, &cfg.ClientID, &cfg.SearchType, &cfg.FileType, &cfg.SearchTimeoutSeconds, &cfg.MinCompleteSources, &cfg.AllowedExtensions, &includeAuto, &cfg.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
 	cfg.Enabled = enabled == 1
 	cfg.IncludeInAutoSearch = includeAuto == 1
+	cfg.FileType = strings.ToLower(strings.TrimSpace(cfg.FileType))
 	if cfg.SearchType == "" {
 		cfg.SearchType = "all"
 	}
@@ -110,6 +113,12 @@ func (s *Service) UpdateEMuleConfig(ctx context.Context, cfg EMuleConfig) (*EMul
 	case "all", "global", "kad", "local":
 	default:
 		return nil, errors.New("search_type must be all, global, kad, or local")
+	}
+	cfg.FileType = strings.ToLower(strings.TrimSpace(cfg.FileType))
+	switch cfg.FileType {
+	case "", "archive", "text":
+	default:
+		return nil, errors.New("file_type must be empty, archive, or text")
 	}
 	if cfg.SearchTimeoutSeconds == 0 {
 		cfg.SearchTimeoutSeconds = defaultEMuleTimeoutSec
@@ -136,10 +145,10 @@ func (s *Service) UpdateEMuleConfig(ctx context.Context, cfg EMuleConfig) (*EMul
 
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE emule_config
-		SET enabled = ?, client_id = ?, search_type = ?, search_timeout_seconds = ?,
+		SET enabled = ?, client_id = ?, search_type = ?, file_type = ?, search_timeout_seconds = ?,
 		    min_complete_sources = ?, allowed_extensions = ?, include_in_auto_search = ?, updated_at = ?
 		WHERE id = 1`,
-		enInt, cfg.ClientID, cfg.SearchType, cfg.SearchTimeoutSeconds,
+		enInt, cfg.ClientID, cfg.SearchType, cfg.FileType, cfg.SearchTimeoutSeconds,
 		cfg.MinCompleteSources, cfg.AllowedExtensions, autoInt, time.Now().UTC(),
 	)
 	if err != nil {
@@ -235,12 +244,19 @@ func (s *Service) searchEMule(ctx context.Context, cfg *EMuleConfig, client *amu
 		}
 	}
 
+	// Avoid sending min_source_count=1 to Lugdunum/eD2k servers that may drop searches carrying it.
+	minSrcReq := 0
+	if cfg.MinCompleteSources >= 2 {
+		minSrcReq = cfg.MinCompleteSources
+	}
 	info, err := sess.StartSearch(ctx, amule.SearchRequest{
 		Query:          query,
 		Type:           effectiveType,
-		MinSourceCount: cfg.MinCompleteSources,
+		FileType:       cfg.FileType,
+		MinSourceCount: minSrcReq,
 	})
 	if err != nil {
+		slog.Warn("emule search failed", "query", query, "type", effectiveType, "file_type", cfg.FileType, "error", err)
 		return nil, err
 	}
 
@@ -295,7 +311,13 @@ done:
 		if hash == "" || name == "" || r.SizeBytes <= 0 {
 			continue
 		}
-		if r.Sources.Complete < cfg.MinCompleteSources {
+		// Kad hits always report sources.complete=0 with sources.total>=1, so compare against
+		// max(complete, total) to avoid discarding live Kad results.
+		effectiveSources := r.Sources.Complete
+		if r.Sources.Total > effectiveSources {
+			effectiveSources = r.Sources.Total
+		}
+		if effectiveSources < cfg.MinCompleteSources {
 			continue
 		}
 		if allowedExts != nil {

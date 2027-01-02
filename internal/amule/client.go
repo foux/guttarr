@@ -180,6 +180,7 @@ type SharedDetail struct {
 type SearchRequest struct {
 	Query          string `json:"query"`
 	Type           string `json:"type"`
+	FileType       string `json:"file_type,omitempty"`
 	MinSourceCount int    `json:"min_source_count,omitempty"`
 }
 
@@ -654,10 +655,10 @@ func (s *Session) StartSearch(ctx context.Context, req SearchRequest) (*SearchIn
 	return &out, nil
 }
 
-// GetSearchResults fetches GET /api/v1/search/{id}/results.
+// GetSearchResults fetches GET /api/v1/search/{id}/results?limit=300.
 func (s *Session) GetSearchResults(ctx context.Context, searchID uint64) (*SearchResultsResponse, error) {
 	var out SearchResultsResponse
-	path := fmt.Sprintf("/api/v1/search/%d/results", searchID)
+	path := fmt.Sprintf("/api/v1/search/%d/results?limit=300", searchID)
 	if _, _, err := s.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
 	}

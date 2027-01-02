@@ -96,10 +96,11 @@ func TestAMuleClientAndEMuleSettingsAPI(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"enabled":false`)
+	assert.Contains(t, rec.Body.String(), `"file_type":"archive"`)
 	assert.Contains(t, rec.Body.String(), `"include_in_auto_search":false`)
 
-	// PUT eMule settings.
-	emuleBody := `{"enabled":true,"client_id":"` + client.ID + `","search_type":"all","search_timeout_seconds":15,"min_complete_sources":2,"allowed_extensions":"cbz,cbr","include_in_auto_search":true}`
+	// PUT eMule settings (explicit empty file_type clears filter).
+	emuleBody := `{"enabled":true,"client_id":"` + client.ID + `","search_type":"all","file_type":"","search_timeout_seconds":15,"min_complete_sources":2,"allowed_extensions":"cbz,cbr","include_in_auto_search":true}`
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/emule", bytes.NewBufferString(emuleBody))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Guttarr-Request", "1")
@@ -108,6 +109,7 @@ func TestAMuleClientAndEMuleSettingsAPI(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"enabled":true`)
+	assert.Contains(t, rec.Body.String(), `"file_type":""`)
 	assert.Contains(t, rec.Body.String(), `"include_in_auto_search":true`)
 	assert.Contains(t, rec.Body.String(), `"search_timeout_seconds":15`)
 

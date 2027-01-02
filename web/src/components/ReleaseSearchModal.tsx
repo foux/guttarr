@@ -339,7 +339,11 @@ export function ReleaseSearchModal({
       if (protocolFilter && r.protocol !== protocolFilter) return false;
       if (formatFilter && (r.parsed.format || '').toLowerCase() !== formatFilter) return false;
       if (langFilter && r.parsed.language !== langFilter) return false;
-      if (hideDeadTorrents && (r.protocol === 'torrent' || r.protocol === 'ed2k') && r.seeders === 0)
+      if (
+        hideDeadTorrents &&
+        ((r.protocol === 'torrent' && r.seeders === 0) ||
+          (r.protocol === 'ed2k' && r.seeders === 0 && r.peers === 0))
+      )
         return false;
       if (qLower) {
         const hay = `${r.title} ${r.indexer} ${r.parsed.format} ${r.parsed.language}`.toLowerCase();
@@ -360,8 +364,22 @@ export function ReleaseSearchModal({
           return (a.seeders - b.seeders) * dir;
         }
         case 'seeders': {
-          const aVal = a.protocol === 'torrent' || a.protocol === 'ed2k' ? a.seeders : -1;
-          const bVal = b.protocol === 'torrent' || b.protocol === 'ed2k' ? b.seeders : -1;
+          const aVal =
+            a.protocol === 'torrent'
+              ? a.seeders
+              : a.protocol === 'ed2k'
+                ? a.seeders > 0
+                  ? a.seeders
+                  : a.peers
+                : -1;
+          const bVal =
+            b.protocol === 'torrent'
+              ? b.seeders
+              : b.protocol === 'ed2k'
+                ? b.seeders > 0
+                  ? b.seeders
+                  : b.peers
+                : -1;
           if (aVal !== bVal) return (aVal - bVal) * dir;
           return (a.peers - b.peers) * dir;
         }
@@ -455,15 +473,21 @@ export function ReleaseSearchModal({
       );
     }
     if (r.protocol === 'ed2k') {
-      const isDead = r.seeders === 0;
-      const isLow = r.seeders > 0 && r.seeders < 5;
+      const healthCount = r.seeders > 0 ? r.seeders : r.peers;
+      const isDead = healthCount === 0;
+      const isLow = healthCount > 0 && healthCount < 5;
       const pillClasses = isDead
         ? 'border-red-500/40 bg-red-500/15 text-red-400'
         : isLow
           ? 'border-amber-500/35 bg-amber-500/15 text-amber-300'
           : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300';
       const dotClasses = isDead ? 'bg-red-400' : isLow ? 'bg-amber-400' : 'bg-emerald-400';
-      const title = `${r.seeders} complete · ${r.peers} total sources`;
+      const label =
+        r.seeders > 0 ? `${r.seeders} / ${r.peers}` : r.peers > 0 ? `${r.peers} src` : '0';
+      const title =
+        r.seeders > 0
+          ? `${r.seeders} complete · ${r.peers} total sources`
+          : `${r.peers} total sources (Kad reports total only)`;
       return (
         <span
           data-testid={`peers-badge-${testId}`}
@@ -477,7 +501,7 @@ export function ReleaseSearchModal({
             className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold ${pillClasses}`}
           >
             <span className={`inline-block h-1.5 w-1.5 rounded-full ${dotClasses}`} />
-            {r.seeders} / {r.peers}
+            {label}
           </span>
         </span>
       );
@@ -1071,7 +1095,8 @@ export function ReleaseSearchModal({
                 {visibleReleases.map((r) => {
                   const key = releaseKey(r);
                   const isDead =
-                    (r.protocol === 'torrent' || r.protocol === 'ed2k') && r.seeders === 0;
+                    (r.protocol === 'torrent' && r.seeders === 0) ||
+                    (r.protocol === 'ed2k' && r.seeders === 0 && r.peers === 0);
                   const isGrabbed = grabbedKeys.has(key);
                   const infoHref = safeHttpUrl(r.info_url);
                   const age = formatReleaseAge(r.publish_date);

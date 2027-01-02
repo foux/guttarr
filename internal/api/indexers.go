@@ -26,13 +26,14 @@ type EMuleConfigOutput struct {
 
 type UpdateEMuleInput struct {
 	Body struct {
-		Enabled              bool   `json:"enabled"`
-		ClientID             string `json:"client_id,omitempty"`
-		SearchType           string `json:"search_type,omitempty" enum:"all,global,kad,local,"`
-		SearchTimeoutSeconds int    `json:"search_timeout_seconds,omitempty"`
-		MinCompleteSources   *int   `json:"min_complete_sources,omitempty"`
-		AllowedExtensions    string `json:"allowed_extensions,omitempty"`
-		IncludeInAutoSearch  *bool  `json:"include_in_auto_search,omitempty"`
+		Enabled              bool    `json:"enabled"`
+		ClientID             string  `json:"client_id,omitempty"`
+		SearchType           string  `json:"search_type,omitempty" enum:"all,global,kad,local,"`
+		FileType             *string `json:"file_type,omitempty"`
+		SearchTimeoutSeconds int     `json:"search_timeout_seconds,omitempty"`
+		MinCompleteSources   *int    `json:"min_complete_sources,omitempty"`
+		AllowedExtensions    string  `json:"allowed_extensions,omitempty"`
+		IncludeInAutoSearch  *bool   `json:"include_in_auto_search,omitempty"`
 	}
 }
 
@@ -415,6 +416,10 @@ func (s *Server) registerIndexerRoutes() {
 		if strings.TrimSpace(in.Body.SearchType) != "" {
 			searchType = in.Body.SearchType
 		}
+		fileType := existing.FileType
+		if in.Body.FileType != nil {
+			fileType = *in.Body.FileType
+		}
 		timeout := existing.SearchTimeoutSeconds
 		if in.Body.SearchTimeoutSeconds > 0 {
 			timeout = in.Body.SearchTimeoutSeconds
@@ -435,6 +440,7 @@ func (s *Server) registerIndexerRoutes() {
 			Enabled:              in.Body.Enabled,
 			ClientID:             in.Body.ClientID,
 			SearchType:           searchType,
+			FileType:             fileType,
 			SearchTimeoutSeconds: timeout,
 			MinCompleteSources:   minSources,
 			AllowedExtensions:    exts,
