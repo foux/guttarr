@@ -455,4 +455,170 @@ describe('eMule / aMule UI', () => {
       ),
     );
   });
+
+  it('shows client-list load error with Retry when listDownloadClients fails after getEMuleConfig succeeds', async () => {
+    vi.spyOn(api, 'getProwlarrConfig').mockResolvedValue({
+      enabled: false,
+      url: 'http://prowlarr:9696',
+      has_api_key: false,
+      categories: '7030,7020',
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    vi.spyOn(api, 'listIndexers').mockResolvedValue({ indexers: [] });
+    vi.spyOn(api, 'getGetComicsConfig').mockResolvedValue({
+      enabled: false,
+      base_url: 'https://getcomics.org',
+      download_dir: '',
+      remove_completed: true,
+      pixeldrain_enabled: true,
+      speed_limit_kbps: 0,
+      max_concurrent: 1,
+      max_retries: 3,
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    vi.spyOn(api, 'getEMuleConfig').mockResolvedValue({
+      enabled: false,
+      client_id: '',
+      search_type: 'all',
+      file_type: 'archive',
+      search_timeout_seconds: 12,
+      min_complete_sources: 1,
+      allowed_extensions: 'cbz,cbr',
+      include_in_auto_search: false,
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    vi.spyOn(api, 'listDownloadClients')
+      .mockRejectedValueOnce(new Error('clients endpoint down'))
+      .mockResolvedValueOnce({ clients: [amuleClient] });
+
+    render(<IndexersSettingsView isAdmin={true} />);
+
+    expect(
+      await screen.findByText(/Failed to load aMule download clients: clients endpoint down/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Configure eMule' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Configure eMule' })).toBeEnabled(),
+    );
+  });
+
+  it('ignores superseded availability loads when a newer clientsVersion refresh completes first', async () => {
+    vi.spyOn(api, 'getProwlarrConfig').mockResolvedValue({
+      enabled: false,
+      url: 'http://prowlarr:9696',
+      has_api_key: false,
+      categories: '7030,7020',
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    vi.spyOn(api, 'listIndexers').mockResolvedValue({ indexers: [] });
+    vi.spyOn(api, 'getGetComicsConfig').mockResolvedValue({
+      enabled: false,
+      base_url: 'https://getcomics.org',
+      download_dir: '',
+      remove_completed: true,
+      pixeldrain_enabled: true,
+      speed_limit_kbps: 0,
+      max_concurrent: 1,
+      max_retries: 3,
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    vi.spyOn(api, 'getEMuleConfig').mockResolvedValue({
+      enabled: false,
+      client_id: '',
+      search_type: 'all',
+      file_type: 'archive',
+      search_timeout_seconds: 12,
+      min_complete_sources: 1,
+      allowed_extensions: 'cbz,cbr',
+      include_in_auto_search: false,
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+
+    let resolveFirst!: (v: { clients: DownloadClientInfo[] }) => void;
+    const firstPromise = new Promise<{ clients: DownloadClientInfo[] }>((res) => {
+      resolveFirst = res;
+    });
+    vi.spyOn(api, 'listDownloadClients')
+      .mockReturnValueOnce(firstPromise)
+      .mockResolvedValueOnce({ clients: [amuleClient] });
+
+    const { rerender } = render(<IndexersSettingsView isAdmin={true} clientsVersion={0} />);
+
+    await waitFor(() => expect(api.listDownloadClients).toHaveBeenCalledTimes(1));
+
+    // Newer refresh runs and finishes with the added aMule client.
+    rerender(<IndexersSettingsView isAdmin={true} clientsVersion={1} />);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Configure eMule' })).toBeEnabled(),
+    );
+
+    // Older initial request resolves late with empty list — must be discarded.
+    resolveFirst({ clients: [] });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(screen.getByRole('button', { name: 'Configure eMule' })).toBeEnabled();
+  });
+
+  it('keeps eMule modal open and preserves newer draft edits made while Save is pending', async () => {
+    vi.spyOn(api, 'getProwlarrConfig').mockResolvedValue({
+      enabled: false,
+      url: 'http://prowlarr:9696',
+      has_api_key: false,
+      categories: '7030,7020',
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    vi.spyOn(api, 'listIndexers').mockResolvedValue({ indexers: [] });
+    vi.spyOn(api, 'getGetComicsConfig').mockResolvedValue({
+      enabled: false,
+      base_url: 'https://getcomics.org',
+      download_dir: '',
+      remove_completed: true,
+      pixeldrain_enabled: true,
+      speed_limit_kbps: 0,
+      max_concurrent: 1,
+      max_retries: 3,
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    const baseCfg = {
+      enabled: false,
+      client_id: 'amule-1',
+      search_type: 'all' as const,
+      file_type: 'archive' as const,
+      search_timeout_seconds: 12,
+      min_complete_sources: 1,
+      allowed_extensions: 'cbz,cbr',
+      include_in_auto_search: false,
+      updated_at: '2027-01-02T00:00:00Z',
+    };
+    vi.spyOn(api, 'getEMuleConfig').mockResolvedValue(baseCfg);
+    vi.spyOn(api, 'listDownloadClients').mockResolvedValue({ clients: [amuleClient] });
+
+    let resolveSave!: (v: typeof baseCfg) => void;
+    const savePromise = new Promise<typeof baseCfg>((res) => {
+      resolveSave = res;
+    });
+    vi.spyOn(api, 'updateEMuleConfig').mockReturnValueOnce(savePromise);
+
+    render(<IndexersSettingsView isAdmin={true} />);
+    expect(await screen.findByRole('button', { name: 'Configure eMule' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Configure eMule' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Configure eMule Search' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    // User edits timeout while Save is still in flight.
+    const timeoutInput = within(dialog).getByLabelText('Search Timeout (sec)');
+    fireEvent.change(timeoutInput, { target: { value: '30' } });
+
+    resolveSave({ ...baseCfg, search_timeout_seconds: 12 });
+
+    await waitFor(() =>
+      expect(within(dialog).getByText('eMule search settings saved.')).toBeInTheDocument(),
+    );
+    expect(screen.getByRole('dialog', { name: 'Configure eMule Search' })).toBeInTheDocument();
+    expect(timeoutInput).toHaveValue(30);
+  });
 });

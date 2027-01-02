@@ -326,3 +326,90 @@ func TestAMuleExplicitDefaultCategoryFiltersIndexZero(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "0", seenCatIdx.Load())
 }
+
+func TestAMuleQueueLeavesCompletedUnresolvedWhenDetailLookupFails(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "guttarr.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	hashFail := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	hashFallback := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/auth/login":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":      "tok",
+				"role":       "admin",
+				"expires_at": time.Now().Add(time.Hour).Unix(),
+			})
+		case r.URL.Path == "/api/v1/categories":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"categories": []map[string]any{{"index": 1, "name": "guttarr", "save_path": "/incoming"}},
+			})
+		case r.URL.Path == "/api/v1/downloads" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"downloads": []map[string]any{
+					{
+						"hash":           hashFail,
+						"name":           "Failing.T01.cbz",
+						"size_bytes":     1000,
+						"status":         "completed",
+						"category_index": 1,
+						"progress":       map[string]any{"percent": 100.0},
+					},
+					{
+						"hash":           hashFallback,
+						"name":           "EmptyDir.T02.cbz",
+						"size_bytes":     2000,
+						"status":         "completed",
+						"category_index": 1,
+						"progress":       map[string]any{"percent": 100.0},
+					},
+				},
+			})
+		case r.URL.Path == "/api/v1/downloads/"+hashFail && r.Method == http.MethodGet:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]string{"code": "unavailable", "message": "temporary 503"},
+			})
+		case r.URL.Path == "/api/v1/downloads/"+hashFallback && r.Method == http.MethodGet:
+			// Succeeds with empty directory -> keeps category fallback.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ecid":      uint32(12),
+				"hash":      hashFallback,
+				"name":      "EmptyDir.T02.cbz",
+				"directory": "",
+				"status":    "completed",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	svc := downloader.NewService(db, srv.Client())
+	_, err = svc.CreateClient(ctx, downloader.ClientConfig{
+		Name:       "aMule",
+		ClientType: "amule",
+		URL:        srv.URL,
+		Password:   "pw",
+		Category:   "guttarr",
+		Priority:   1,
+		Enabled:    true,
+	})
+	require.NoError(t, err)
+
+	items, err := svc.ListQueue(ctx)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	byID := make(map[string]downloader.QueueItem, len(items))
+	for _, it := range items {
+		byID[it.ID] = it
+	}
+	assert.Equal(t, "downloading", byID[hashFail].Status, "failed detail lookup must leave item unresolved until next poll")
+	assert.Empty(t, byID[hashFail].SavePath, "failed detail lookup must never guess category path")
+	assert.Equal(t, "completed", byID[hashFallback].Status)
+	assert.Equal(t, "/incoming/EmptyDir.T02.cbz", byID[hashFallback].SavePath)
+}

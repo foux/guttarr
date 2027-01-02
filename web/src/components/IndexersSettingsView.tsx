@@ -48,6 +48,7 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
   const [emule, setEmule] = useState<EMuleConfig | null>(null);
   const [emuleLoadErr, setEmuleLoadErr] = useState<string | null>(null);
   const [amuleClients, setAmuleClients] = useState<DownloadClientInfo[]>([]);
+  const [amuleClientsErr, setAmuleClientsErr] = useState<string | null>(null);
   const [emuleModalOpen, setEmuleModalOpen] = useState(false);
   const [emuleDraft, setEmuleDraft] = useState<EMuleConfig | null>(null);
   const [emuleMsg, setEmuleMsg] = useState<string | null>(null);
@@ -55,6 +56,7 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
   const [emuleTesting, setEmuleTesting] = useState(false);
   const emuleModalSessionRef = useRef(0);
   const emuleDraftRevRef = useRef(0);
+  const amuleLoadReqIdRef = useRef(0);
 
   const [indexers, setIndexers] = useState<IndexerInfo[]>([]);
   const [showAdd, setShowAdd] = useState(false);
@@ -76,11 +78,16 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
   }, []);
 
   const loadEMule = useCallback(async () => {
+    const reqId = ++amuleLoadReqIdRef.current;
     setEmuleLoadErr(null);
+    setAmuleClientsErr(null);
     const [emRes, dlRes] = await Promise.allSettled([
       api.getEMuleConfig(),
       api.listDownloadClients(),
     ]);
+    if (reqId !== amuleLoadReqIdRef.current) {
+      return;
+    }
     if (emRes.status === 'fulfilled') {
       setEmule(emRes.value);
     } else {
@@ -92,6 +99,12 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
     if (dlRes.status === 'fulfilled') {
       setAmuleClients(
         dlRes.value.clients.filter((c) => c.client_type === 'amule' && c.enabled),
+      );
+    } else {
+      setAmuleClientsErr(
+        dlRes.reason instanceof Error
+          ? dlRes.reason.message
+          : 'Failed to load aMule download clients',
       );
     }
   }, []);
@@ -305,10 +318,11 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
     setEmuleMsg(null);
     setEmuleErr(null);
     const session = emuleModalSessionRef.current;
+    const rev = emuleDraftRevRef.current;
     try {
       await persistEMule(emuleDraft);
       setEmuleMsg('eMule search settings saved.');
-      if (emuleModalSessionRef.current === session) {
+      if (emuleModalSessionRef.current === session && emuleDraftRevRef.current === rev) {
         closeEMuleModal();
       }
     } catch (err) {
@@ -567,7 +581,21 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
                     </span>
                   </div>
                   <div className="text-xs text-zinc-400">
-                    {amuleClients.length === 0 ? (
+                    {amuleClientsErr ? (
+                      <div
+                        role="alert"
+                        className="mt-1 flex flex-wrap items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-red-200"
+                      >
+                        <span>Failed to load aMule download clients: {amuleClientsErr}</span>
+                        <button
+                          type="button"
+                          onClick={() => void loadEMule()}
+                          className="cursor-pointer rounded border border-red-400/40 bg-red-500/20 px-2 py-0.5 text-[11px] font-semibold text-red-100 hover:bg-red-500/30"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    ) : amuleClients.length === 0 ? (
                       <span>
                         Optional eD2k / Kad search — add an aMule client in Download Clients to
                         enable.
@@ -605,14 +633,21 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
                         type="checkbox"
                         aria-label="Enable eMule Search"
                         title={
-                          amuleClients.length === 0
-                            ? 'Add an enabled aMule client in Download Clients first'
-                            : explicitMissing
-                              ? 'Select an available aMule client first'
-                              : undefined
+                          amuleClientsErr
+                            ? 'Retry loading aMule download clients first'
+                            : amuleClients.length === 0
+                              ? 'Add an enabled aMule client in Download Clients first'
+                              : explicitMissing
+                                ? 'Select an available aMule client first'
+                                : undefined
                         }
-                        disabled={amuleClients.length === 0 || explicitMissing}
-                        checked={amuleClients.length > 0 && emule.enabled && !explicitMissing}
+                        disabled={Boolean(amuleClientsErr) || amuleClients.length === 0 || explicitMissing}
+                        checked={
+                          !amuleClientsErr &&
+                          amuleClients.length > 0 &&
+                          emule.enabled &&
+                          !explicitMissing
+                        }
                         onChange={(e) => void handleQuickToggleEMule(e.target.checked)}
                         className="h-4 w-4 accent-amber-500 disabled:cursor-not-allowed disabled:opacity-40"
                       />
@@ -621,11 +656,13 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
                       type="button"
                       aria-label="Configure eMule"
                       title={
-                        amuleClients.length === 0
-                          ? 'Add an enabled aMule client in Download Clients first'
-                          : undefined
+                        amuleClientsErr
+                          ? 'Retry loading aMule download clients first'
+                          : amuleClients.length === 0
+                            ? 'Add an enabled aMule client in Download Clients first'
+                            : undefined
                       }
-                      disabled={amuleClients.length === 0}
+                      disabled={Boolean(amuleClientsErr) || amuleClients.length === 0}
                       onClick={openEMuleModal}
                       className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
                     >

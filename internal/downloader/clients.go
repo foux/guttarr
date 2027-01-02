@@ -1349,12 +1349,21 @@ func queueAMule(ctx context.Context, sess *amule.Session, cfg ClientConfig) ([]Q
 
 		savePath := strings.TrimSpace(cat.SavePath)
 		if status == "completed" {
-			dir := savePath
-			if detail, dErr := sess.GetDownload(ctx, hash); dErr == nil && detail != nil && strings.TrimSpace(detail.Directory) != "" {
-				dir = strings.TrimSpace(detail.Directory)
-			}
-			if dir != "" && strings.TrimSpace(d.Name) != "" {
-				savePath = filepath.Join(dir, d.Name)
+			detail, dErr := sess.GetDownload(ctx, hash)
+			if dErr != nil {
+				// Do not guess the completed file path when detail lookup fails: leave this
+				// item unresolved until the next poll so import, protected-library validation,
+				// and deletion cannot act on a wrong file, without failing the rest of the queue.
+				status = "downloading"
+				savePath = ""
+			} else {
+				dir := savePath
+				if detail != nil && strings.TrimSpace(detail.Directory) != "" {
+					dir = strings.TrimSpace(detail.Directory)
+				}
+				if dir != "" && strings.TrimSpace(d.Name) != "" {
+					savePath = filepath.Join(dir, d.Name)
+				}
 			}
 		}
 

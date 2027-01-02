@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -247,4 +248,178 @@ func TestEMuleStopsPollingOn429(t *testing.T) {
 	assert.Empty(t, res.Releases)
 	assert.Equal(t, int32(1), resultCalls.Load(), "must stop polling immediately after HTTP 429")
 	assert.Equal(t, int32(1), deleteCalls.Load())
+}
+
+func TestEMuleNumberedSmartSearchSelectsSeriesWideQuery(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "guttarr.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, created_at)
+		VALUES ('rf-1', 'BDs', '/tmp/bds', 'bd', 'bedetheque', ?)`, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, monitored, created_at, updated_at)
+		VALUES ('ser-1', 'rf-1', 'Asterix', 'Asterix', 'asterix', 'bd', 'bedetheque', 'continuing', 1, ?, ?)`, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, monitored, status, created_at, updated_at)
+		VALUES ('iss-1', 'ser-1', '1', 1, 'volume', 'Asterix le Gaulois', 1, 'wanted', ?, ?)`, now, now)
+	require.NoError(t, err)
+
+	var searchStarts atomic.Int32
+	var receivedQueries []string
+	var qMu sync.Mutex
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/auth/login":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":      "tok",
+				"role":       "admin",
+				"expires_at": time.Now().Add(time.Hour).Unix(),
+			})
+		case r.URL.Path == "/api/v1/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ec_connected": true, "search_all_supported": true})
+		case r.URL.Path == "/api/v1/search" && r.Method == http.MethodPost:
+			searchStarts.Add(1)
+			var req struct {
+				Query string `json:"query"`
+			}
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			qMu.Lock()
+			receivedQueries = append(receivedQueries, req.Query)
+			qMu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{"search_id": 1, "state": "running"})
+		case r.Method == http.MethodGet && len(r.URL.Path) > len("/api/v1/search/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"search_id": 1,
+				"results":   []map[string]any{},
+				"progress":  map[string]any{"state": "finished", "percent": 100},
+			})
+		case r.Method == http.MethodDelete && len(r.URL.Path) > len("/api/v1/search/"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO download_clients (id, name, client_type, url, password, category, priority, enabled)
+		VALUES ('amule-1', 'aMule', 'amule', ?, 'pw', 'guttarr', 1, 1)`, srv.URL)
+	require.NoError(t, err)
+
+	svc := indexer.NewService(db, srv.Client())
+	svc.SetEMulePollIntervalForTest(5 * time.Millisecond)
+	_, err = svc.UpdateEMuleConfig(ctx, indexer.EMuleConfig{
+		Enabled:              true,
+		ClientID:             "amule-1",
+		SearchType:           "all",
+		FileType:             "archive",
+		SearchTimeoutSeconds: 5,
+		MinCompleteSources:   1,
+		AllowedExtensions:    "cbz",
+	})
+	require.NoError(t, err)
+
+	_, err = svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID: "ser-1",
+		IssueID:  "iss-1",
+		Smart:    true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), searchStarts.Load(), "must still execute only one eMule query")
+	qMu.Lock()
+	defer qMu.Unlock()
+	require.Equal(t, []string{"Asterix"}, receivedQueries, "numbered smart search must send the broad series-wide query to eMule")
+}
+
+func TestEMuleSearchTimeoutIncludesSemaphoreWait(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "guttarr.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	firstInResults := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var searchStarts atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/auth/login":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":      "tok",
+				"role":       "admin",
+				"expires_at": time.Now().Add(time.Hour).Unix(),
+			})
+		case r.URL.Path == "/api/v1/search" && r.Method == http.MethodPost:
+			n := searchStarts.Add(1)
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{"search_id": n, "state": "running"})
+		case r.Method == http.MethodGet && len(r.URL.Path) > len("/api/v1/search/"):
+			select {
+			case firstInResults <- struct{}{}:
+			default:
+			}
+			<-releaseFirst
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"search_id": 1,
+				"results":   []map[string]any{},
+				"progress":  map[string]any{"state": "finished", "percent": 100},
+			})
+		case r.Method == http.MethodDelete && len(r.URL.Path) > len("/api/v1/search/"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO download_clients (id, name, client_type, url, password, category, priority, enabled)
+		VALUES ('amule-1', 'aMule', 'amule', ?, 'pw', 'guttarr', 1, 1)`, srv.URL)
+	require.NoError(t, err)
+
+	svc := indexer.NewService(db, srv.Client())
+	svc.SetEMulePollIntervalForTest(10 * time.Millisecond)
+	// Minimum allowed SearchTimeoutSeconds is 5; use 5s on first search, and verify a second
+	// queued search respects a short deadline without hanging until the first finishes.
+	_, err = svc.UpdateEMuleConfig(ctx, indexer.EMuleConfig{
+		Enabled:              true,
+		ClientID:             "amule-1",
+		SearchType:           "global",
+		FileType:             "archive",
+		SearchTimeoutSeconds: 5,
+		MinCompleteSources:   1,
+		AllowedExtensions:    "cbz",
+	})
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _ = svc.SearchSmart(ctx, indexer.SearchOptions{Query: "First", Smart: false})
+	}()
+	<-firstInResults
+
+	// Update timeout to 5s (minimum valid) — wait: also verify Status respects searchCtx deadline
+	// by blocking on semaphore with a 150ms parent context AND checking no second StartSearch runs.
+	secondCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	res, err := svc.SearchSmart(secondCtx, indexer.SearchOptions{Query: "Second", Smart: false})
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+	assert.Empty(t, res.Releases)
+	assert.Less(t, elapsed, time.Second)
+	assert.Equal(t, int32(1), searchStarts.Load(), "timed-out queued search must not start a second aMule search")
+
+	close(releaseFirst)
+	wg.Wait()
 }

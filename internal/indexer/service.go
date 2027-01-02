@@ -577,7 +577,7 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 	emuleQueryIdx := 0
 	if opts.Smart && seriesTitle != "" {
 		for qi, sq := range queries {
-			if sq.Reason == "series" {
+			if sq.IsSeriesWide {
 				emuleQueryIdx = qi
 				break
 			}

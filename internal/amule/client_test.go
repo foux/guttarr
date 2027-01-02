@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -347,4 +348,96 @@ func TestListDownloadsLimitAndTruncation(t *testing.T) {
 	_, err := sess.ListDownloads(context.Background(), "all", nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "truncated")
+}
+
+func TestSessionCoalescesConcurrentLoginsAndCancelsIndependently(t *testing.T) {
+	var loginCalls atomic.Int32
+	loginStarted := make(chan struct{}, 2)
+	releaseLogin := make(chan struct{})
+	var failLogin atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/login":
+			loginCalls.Add(1)
+			select {
+			case loginStarted <- struct{}{}:
+			default:
+			}
+			<-releaseLogin
+			if failLogin.Load() {
+				w.WriteHeader(http.StatusUnauthorized)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": map[string]string{"code": "unauthorized", "message": "bad password"},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":      "shared-tok",
+				"role":       "admin",
+				"expires_at": time.Now().Add(time.Hour).Unix(),
+			})
+		case "/api/v1/status":
+			assert.Equal(t, "Bearer shared-tok", r.Header.Get("Authorization"))
+			_ = json.NewEncoder(w).Encode(map[string]any{"ec_connected": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Two concurrent callers share one login; cancelling caller 1 does not cancel caller 2.
+	mgr := amule.NewSessionManager(srv.Client())
+	sess := mgr.Get("c1", srv.URL, "pw")
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+
+	var err1, err2 error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, err1 = sess.Status(ctx1)
+	}()
+	<-loginStarted
+	go func() {
+		defer wg.Done()
+		_, err2 = sess.Status(context.Background())
+	}()
+	// Give caller 2 a moment to join the in-flight login, then cancel caller 1 and release login.
+	time.Sleep(25 * time.Millisecond)
+	cancel1()
+	time.Sleep(15 * time.Millisecond)
+	close(releaseLogin)
+	wg.Wait()
+
+	assert.ErrorIs(t, err1, context.Canceled)
+	require.NoError(t, err2)
+	assert.Equal(t, int32(1), loginCalls.Load(), "concurrent callers must share a single login attempt")
+
+	// 2. Concurrent callers with a bad password share one failed login attempt.
+	failLogin.Store(true)
+	loginCalls.Store(0)
+	releaseLogin = make(chan struct{})
+	sessFail := mgr.Get("c2", srv.URL, "wrong")
+
+	var fErr1, fErr2 error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, fErr1 = sessFail.Status(context.Background())
+	}()
+	<-loginStarted
+	go func() {
+		defer wg.Done()
+		_, fErr2 = sessFail.Status(context.Background())
+	}()
+	time.Sleep(25 * time.Millisecond)
+	close(releaseLogin)
+	wg.Wait()
+
+	require.Error(t, fErr1)
+	require.Error(t, fErr2)
+	assert.Equal(t, int32(1), loginCalls.Load(), "concurrent failed callers must share one failed login")
 }

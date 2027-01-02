@@ -228,50 +228,6 @@ func (s *Service) searchEMule(ctx context.Context, cfg *EMuleConfig, client *amu
 		return nil, nil
 	}
 
-	select {
-	case s.emuleSem <- struct{}{}:
-		defer func() { <-s.emuleSem }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-
-	sess := s.emuleSessions.Get(client.id, client.url, client.password)
-
-	effectiveType := cfg.SearchType
-	if effectiveType == "all" {
-		st, err := sess.Status(ctx)
-		if amule.IsRateLimited(err) {
-			slog.Warn("emule status check rate-limited; aborting search", "query", query, "error", err)
-			return nil, err
-		}
-		if err == nil && st != nil && !st.SearchAllSupported {
-			effectiveType = "global"
-		}
-	}
-
-	// Avoid sending min_source_count=1 to Lugdunum/eD2k servers that may drop searches carrying it.
-	minSrcReq := 0
-	if cfg.MinCompleteSources >= 2 {
-		minSrcReq = cfg.MinCompleteSources
-	}
-	info, err := sess.StartSearch(ctx, amule.SearchRequest{
-		Query:          query,
-		Type:           effectiveType,
-		FileType:       cfg.FileType,
-		MinSourceCount: minSrcReq,
-	})
-	if err != nil {
-		slog.Warn("emule search failed", "query", query, "type", effectiveType, "file_type", cfg.FileType, "error", err)
-		return nil, err
-	}
-
-	// Always free the search slot in amuled's bounded 20-search ring buffer.
-	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = sess.DeleteSearch(cleanupCtx, info.SearchID)
-	}()
-
 	timeout := time.Duration(cfg.SearchTimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = defaultEMuleTimeoutSec * time.Second
@@ -281,11 +237,78 @@ func (s *Service) searchEMule(ctx context.Context, cfg *EMuleConfig, client *amu
 		pollInterval = time.Second
 	}
 
+	// Start the configured deadline before semaphore wait and setup so a queued or slow aMule
+	// instance cannot stall SearchSmart past SearchTimeoutSeconds.
 	searchCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	select {
+	case s.emuleSem <- struct{}{}:
+		defer func() { <-s.emuleSem }()
+	case <-searchCtx.Done():
+		return nil, searchCtx.Err()
+	}
+
+	sess := s.emuleSessions.Get(client.id, client.url, client.password)
+
+	effectiveType := cfg.SearchType
+	if effectiveType == "all" {
+		st, err := sess.Status(searchCtx)
+		if amule.IsRateLimited(err) {
+			slog.Warn("emule status check rate-limited; aborting search", "query", query, "error", err)
+			return nil, err
+		}
+		if searchCtx.Err() != nil {
+			return nil, searchCtx.Err()
+		}
+		if err == nil && st != nil && !st.SearchAllSupported {
+			effectiveType = "global"
+		}
+	}
+
+	if searchCtx.Err() != nil {
+		return nil, searchCtx.Err()
+	}
+
+	// Avoid sending min_source_count=1 to Lugdunum/eD2k servers that may drop searches carrying it.
+	minSrcReq := 0
+	if cfg.MinCompleteSources >= 2 {
+		minSrcReq = cfg.MinCompleteSources
+	}
+	// Give StartSearch its own short detached limit so searchCtx expiring mid-request cannot lose
+	// an accepted search ID and leak a slot in amuled's bounded 20-search ring buffer.
+	startTimeout := 5 * time.Second
+	if timeout < startTimeout {
+		startTimeout = timeout
+	}
+	if startTimeout < time.Second {
+		startTimeout = time.Second
+	}
+	startCtx, startCancel := context.WithTimeout(context.WithoutCancel(ctx), startTimeout)
+	info, err := sess.StartSearch(startCtx, amule.SearchRequest{
+		Query:          query,
+		Type:           effectiveType,
+		FileType:       cfg.FileType,
+		MinSourceCount: minSrcReq,
+	})
+	startCancel()
+	if err != nil {
+		slog.Warn("emule search failed", "query", query, "type", effectiveType, "file_type", cfg.FileType, "error", err)
+		return nil, err
+	}
+
+	// Always free the search slot in amuled's bounded 20-search ring buffer.
+	defer func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cleanupCancel()
+		_ = sess.DeleteSearch(cleanupCtx, info.SearchID)
+	}()
+
 	var latest *amule.SearchResultsResponse
 	for {
+		if searchCtx.Err() != nil {
+			break
+		}
 		res, resErr := sess.GetSearchResults(searchCtx, info.SearchID)
 		if resErr == nil && res != nil {
 			latest = res

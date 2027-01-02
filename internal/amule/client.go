@@ -103,6 +103,13 @@ func (m *SessionManager) Invalidate(clientID string) {
 	m.mu.Unlock()
 }
 
+type loginFlight struct {
+	done  chan struct{}
+	token string
+	role  string
+	err   error
+}
+
 // Session manages authenticated requests against a single amuleapi v1 instance.
 type Session struct {
 	fingerprint string
@@ -114,6 +121,7 @@ type Session struct {
 	token     string
 	role      string
 	expiresAt time.Time
+	inFlight  *loginFlight
 }
 
 // VersionResponse models GET /api/v1/version.
@@ -251,18 +259,6 @@ func parseAPIError(statusCode int, body []byte) *APIError {
 	}
 }
 
-func (s *Session) currentToken() (token, role string, valid bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.token == "" {
-		return "", "", false
-	}
-	if !s.expiresAt.IsZero() && time.Now().After(s.expiresAt.Add(-tokenRefreshMargin)) {
-		return "", "", false
-	}
-	return s.token, s.role, true
-}
-
 func (s *Session) clearToken(stale string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -272,7 +268,7 @@ func (s *Session) clearToken(stale string) {
 	}
 }
 
-func (s *Session) login(ctx context.Context) (token, role string, err error) {
+func (s *Session) doLogin(ctx context.Context) (token, role string, err error) {
 	payload, err := json.Marshal(map[string]string{"password": s.password})
 	if err != nil {
 		return "", "", err
@@ -313,20 +309,72 @@ func (s *Session) login(ctx context.Context) (token, role string, err error) {
 	if out.ExpiresAt > 0 {
 		exp = time.Unix(out.ExpiresAt, 0)
 	}
+	roleNorm := strings.ToLower(strings.TrimSpace(out.Role))
 	s.mu.Lock()
 	s.token = out.Token
-	s.role = strings.ToLower(strings.TrimSpace(out.Role))
+	s.role = roleNorm
 	s.expiresAt = exp
 	s.mu.Unlock()
 
-	return out.Token, strings.ToLower(strings.TrimSpace(out.Role)), nil
+	return out.Token, roleNorm, nil
+}
+
+func (s *Session) loginCoalesced(ctx context.Context, useCached bool) (string, string, error) {
+	s.mu.Lock()
+	if useCached && s.token != "" && (s.expiresAt.IsZero() || !time.Now().After(s.expiresAt.Add(-tokenRefreshMargin))) {
+		tok, role := s.token, s.role
+		s.mu.Unlock()
+		return tok, role, nil
+	}
+	if f := s.inFlight; f != nil {
+		s.mu.Unlock()
+		select {
+		case <-f.done:
+			return f.token, f.role, f.err
+		case <-ctx.Done():
+			return "", "", ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return "", "", err
+	}
+	f := &loginFlight{done: make(chan struct{})}
+	s.inFlight = f
+	s.mu.Unlock()
+
+	go func() {
+		timeout := 20 * time.Second
+		if s.httpClient != nil && s.httpClient.Timeout > 0 {
+			timeout = s.httpClient.Timeout
+		}
+		loginCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		defer cancel()
+
+		tok, role, err := s.doLogin(loginCtx)
+		s.mu.Lock()
+		f.token, f.role, f.err = tok, role, err
+		if s.inFlight == f {
+			s.inFlight = nil
+		}
+		s.mu.Unlock()
+		close(f.done)
+	}()
+
+	select {
+	case <-f.done:
+		return f.token, f.role, f.err
+	case <-ctx.Done():
+		return "", "", ctx.Err()
+	}
+}
+
+func (s *Session) login(ctx context.Context) (token, role string, err error) {
+	return s.loginCoalesced(ctx, false)
 }
 
 func (s *Session) ensureToken(ctx context.Context) (string, string, error) {
-	if tok, role, ok := s.currentToken(); ok {
-		return tok, role, nil
-	}
-	return s.login(ctx)
+	return s.loginCoalesced(ctx, true)
 }
 
 func (s *Session) doJSON(ctx context.Context, method, path string, reqBody, out any) (int, []byte, error) {
