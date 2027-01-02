@@ -345,8 +345,9 @@ func TestEMuleSearchTimeoutIncludesSemaphoreWait(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 
-	firstInResults := make(chan struct{})
+	firstInResults := make(chan struct{}, 1)
 	releaseFirst := make(chan struct{})
+	var releaseOnce sync.Once
 	var searchStarts atomic.Int32
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -401,12 +402,20 @@ func TestEMuleSearchTimeoutIncludesSemaphoreWait(t *testing.T) {
 	require.NoError(t, err)
 
 	var wg sync.WaitGroup
+	defer func() {
+		releaseOnce.Do(func() { close(releaseFirst) })
+		wg.Wait()
+	}()
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		_, _ = svc.SearchSmart(ctx, indexer.SearchOptions{Query: "First", Smart: false})
 	}()
-	<-firstInResults
+	select {
+	case <-firstInResults:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first search to reach results handler")
+	}
 
 	// Update timeout to 5s (minimum valid) — wait: also verify Status respects searchCtx deadline
 	// by blocking on semaphore with a 150ms parent context AND checking no second StartSearch runs.
@@ -419,7 +428,4 @@ func TestEMuleSearchTimeoutIncludesSemaphoreWait(t *testing.T) {
 	assert.Empty(t, res.Releases)
 	assert.Less(t, elapsed, time.Second)
 	assert.Equal(t, int32(1), searchStarts.Load(), "timed-out queued search must not start a second aMule search")
-
-	close(releaseFirst)
-	wg.Wait()
 }

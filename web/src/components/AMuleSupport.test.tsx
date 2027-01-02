@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, type DownloadClientInfo, type ReleaseItem } from '../lib/api';
 import { DownloadClientsSettingsView } from './DownloadClientsSettingsView';
@@ -555,11 +555,162 @@ describe('eMule / aMule UI', () => {
     );
 
     // Older initial request resolves late with empty list — must be discarded.
-    resolveFirst({ clients: [] });
-    await Promise.resolve();
-    await Promise.resolve();
+    await act(async () => {
+      resolveFirst({ clients: [] });
+    });
 
     expect(screen.getByRole('button', { name: 'Configure eMule' })).toBeEnabled();
+  });
+
+  it('invalidates stale eMule config reads on save while keeping client-list refreshes', async () => {
+    vi.spyOn(api, 'getProwlarrConfig').mockResolvedValue({
+      enabled: false,
+      url: 'http://prowlarr:9696',
+      has_api_key: false,
+      categories: '7030,7020',
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    vi.spyOn(api, 'listIndexers').mockResolvedValue({ indexers: [] });
+    vi.spyOn(api, 'getGetComicsConfig').mockResolvedValue({
+      enabled: false,
+      base_url: 'https://getcomics.org',
+      download_dir: '',
+      remove_completed: true,
+      pixeldrain_enabled: true,
+      speed_limit_kbps: 0,
+      max_concurrent: 1,
+      max_retries: 3,
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    const baseCfg = {
+      enabled: false,
+      client_id: 'amule-1',
+      search_type: 'all' as const,
+      file_type: 'archive' as const,
+      search_timeout_seconds: 12,
+      min_complete_sources: 1,
+      allowed_extensions: 'cbz,cbr',
+      include_in_auto_search: false,
+      updated_at: '2027-01-02T00:00:00Z',
+    };
+    const secondClient: DownloadClientInfo = { ...amuleClient, id: 'amule-2', name: 'aMule Backup' };
+    let resolveDelayedClients!: (v: { clients: DownloadClientInfo[] }) => void;
+    const delayedClientsPromise = new Promise<{ clients: DownloadClientInfo[] }>((res) => {
+      resolveDelayedClients = res;
+    });
+
+    vi.spyOn(api, 'getEMuleConfig')
+      .mockResolvedValueOnce(baseCfg)
+      .mockResolvedValueOnce({ ...baseCfg, search_timeout_seconds: 12 });
+    vi.spyOn(api, 'listDownloadClients')
+      .mockResolvedValueOnce({ clients: [amuleClient] })
+      .mockReturnValueOnce(delayedClientsPromise);
+    vi.spyOn(api, 'updateEMuleConfig').mockResolvedValueOnce({
+      ...baseCfg,
+      search_timeout_seconds: 30,
+    });
+
+    const { rerender } = render(<IndexersSettingsView isAdmin={true} clientsVersion={0} />);
+    expect(await screen.findByRole('button', { name: 'Configure eMule' })).toBeEnabled();
+
+    // Trigger a refresh whose config resolves to 12 while client list is still pending.
+    rerender(<IndexersSettingsView isAdmin={true} clientsVersion={1} />);
+    await waitFor(() => expect(api.getEMuleConfig).toHaveBeenCalledTimes(2));
+
+    // User opens modal and saves timeout 30 before the refresh's client list finishes.
+    fireEvent.click(screen.getByRole('button', { name: 'Configure eMule' }));
+    const dialog = screen.getByRole('dialog', { name: 'Configure eMule Search' });
+    fireEvent.change(within(dialog).getByLabelText('Search Timeout (sec)'), {
+      target: { value: '30' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Configure eMule Search' })).not.toBeInTheDocument(),
+    );
+
+    // Delayed client list arrives -> new client is applied, stale config (12) is discarded.
+    await act(async () => {
+      resolveDelayedClients({ clients: [amuleClient, secondClient] });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Configure eMule' }));
+    const reopened = screen.getByRole('dialog', { name: 'Configure eMule Search' });
+    expect(within(reopened).getByLabelText('Search Timeout (sec)')).toHaveValue(30);
+    expect(within(reopened).getByRole('option', { name: /aMule Backup/i })).toBeInTheDocument();
+  });
+
+  it('serializes overlapping eMule writes so reopening shows the latest submitted settings', async () => {
+    vi.spyOn(api, 'getProwlarrConfig').mockResolvedValue({
+      enabled: false,
+      url: 'http://prowlarr:9696',
+      has_api_key: false,
+      categories: '7030,7020',
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    vi.spyOn(api, 'listIndexers').mockResolvedValue({ indexers: [] });
+    vi.spyOn(api, 'getGetComicsConfig').mockResolvedValue({
+      enabled: false,
+      base_url: 'https://getcomics.org',
+      download_dir: '',
+      remove_completed: true,
+      pixeldrain_enabled: true,
+      speed_limit_kbps: 0,
+      max_concurrent: 1,
+      max_retries: 3,
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    const baseCfg = {
+      enabled: false,
+      client_id: 'amule-1',
+      search_type: 'all' as const,
+      file_type: 'archive' as const,
+      search_timeout_seconds: 12,
+      min_complete_sources: 1,
+      allowed_extensions: 'cbz,cbr',
+      include_in_auto_search: false,
+      updated_at: '2027-01-02T00:00:00Z',
+    };
+    vi.spyOn(api, 'getEMuleConfig').mockResolvedValue(baseCfg);
+    vi.spyOn(api, 'listDownloadClients').mockResolvedValue({ clients: [amuleClient] });
+
+    let resolveFirstSave!: (v: typeof baseCfg) => void;
+    const firstSavePromise = new Promise<typeof baseCfg>((res) => {
+      resolveFirstSave = res;
+    });
+    const updateSpy = vi
+      .spyOn(api, 'updateEMuleConfig')
+      .mockReturnValueOnce(firstSavePromise)
+      .mockResolvedValueOnce({ ...baseCfg, search_timeout_seconds: 30 });
+
+    render(<IndexersSettingsView isAdmin={true} />);
+    expect(await screen.findByRole('button', { name: 'Configure eMule' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Configure eMule' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Configure eMule Search' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
+
+    // Edit to 30 and submit again while the first write is still in flight.
+    fireEvent.change(within(dialog).getByLabelText('Search Timeout (sec)'), {
+      target: { value: '30' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    // Second write must wait for the first write to settle (serialized).
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveFirstSave({ ...baseCfg, search_timeout_seconds: 12 });
+    });
+
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Configure eMule Search' })).not.toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Configure eMule' }));
+    const reopened = screen.getByRole('dialog', { name: 'Configure eMule Search' });
+    expect(within(reopened).getByLabelText('Search Timeout (sec)')).toHaveValue(30);
   });
 
   it('keeps eMule modal open and preserves newer draft edits made while Save is pending', async () => {

@@ -56,7 +56,9 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
   const [emuleTesting, setEmuleTesting] = useState(false);
   const emuleModalSessionRef = useRef(0);
   const emuleDraftRevRef = useRef(0);
-  const amuleLoadReqIdRef = useRef(0);
+  const amuleClientsReqIdRef = useRef(0);
+  const emuleConfigVersionRef = useRef(0);
+  const emuleWriteChainRef = useRef<Promise<unknown>>(Promise.resolve());
 
   const [indexers, setIndexers] = useState<IndexerInfo[]>([]);
   const [showAdd, setShowAdd] = useState(false);
@@ -78,34 +80,36 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
   }, []);
 
   const loadEMule = useCallback(async () => {
-    const reqId = ++amuleLoadReqIdRef.current;
+    const clientsReqId = ++amuleClientsReqIdRef.current;
+    const cfgVer = ++emuleConfigVersionRef.current;
     setEmuleLoadErr(null);
     setAmuleClientsErr(null);
     const [emRes, dlRes] = await Promise.allSettled([
       api.getEMuleConfig(),
       api.listDownloadClients(),
     ]);
-    if (reqId !== amuleLoadReqIdRef.current) {
-      return;
+    if (cfgVer === emuleConfigVersionRef.current) {
+      if (emRes.status === 'fulfilled') {
+        setEmule(emRes.value);
+      } else {
+        setEmule(null);
+        setEmuleLoadErr(
+          emRes.reason instanceof Error ? emRes.reason.message : 'Failed to load eMule settings',
+        );
+      }
     }
-    if (emRes.status === 'fulfilled') {
-      setEmule(emRes.value);
-    } else {
-      setEmule(null);
-      setEmuleLoadErr(
-        emRes.reason instanceof Error ? emRes.reason.message : 'Failed to load eMule settings',
-      );
-    }
-    if (dlRes.status === 'fulfilled') {
-      setAmuleClients(
-        dlRes.value.clients.filter((c) => c.client_type === 'amule' && c.enabled),
-      );
-    } else {
-      setAmuleClientsErr(
-        dlRes.reason instanceof Error
-          ? dlRes.reason.message
-          : 'Failed to load aMule download clients',
-      );
+    if (clientsReqId === amuleClientsReqIdRef.current) {
+      if (dlRes.status === 'fulfilled') {
+        setAmuleClients(
+          dlRes.value.clients.filter((c) => c.client_type === 'amule' && c.enabled),
+        );
+      } else {
+        setAmuleClientsErr(
+          dlRes.reason instanceof Error
+            ? dlRes.reason.message
+            : 'Failed to load aMule download clients',
+        );
+      }
     }
   }, []);
 
@@ -280,10 +284,11 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
     setEmuleModalOpen(false);
   }
 
-  async function persistEMule(cfg: EMuleConfig) {
+  function persistEMule(cfg: EMuleConfig): Promise<EMuleConfig> {
     const session = emuleModalSessionRef.current;
     const rev = emuleDraftRevRef.current;
-    const updated = await api.updateEMuleConfig({
+    const writeVer = ++emuleConfigVersionRef.current;
+    const payload = {
       enabled: cfg.enabled,
       client_id: cfg.client_id,
       search_type: cfg.search_type,
@@ -292,12 +297,21 @@ export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSe
       min_complete_sources: cfg.min_complete_sources,
       allowed_extensions: cfg.allowed_extensions,
       include_in_auto_search: cfg.include_in_auto_search,
-    });
-    setEmule(updated);
-    if (emuleModalSessionRef.current === session && emuleDraftRevRef.current === rev) {
-      setEmuleDraft(updated);
-    }
-    return updated;
+    };
+    const nextWrite = emuleWriteChainRef.current
+      .catch(() => undefined)
+      .then(async () => {
+        const updated = await api.updateEMuleConfig(payload);
+        if (writeVer === emuleConfigVersionRef.current) {
+          setEmule(updated);
+          if (emuleModalSessionRef.current === session && emuleDraftRevRef.current === rev) {
+            setEmuleDraft(updated);
+          }
+        }
+        return updated;
+      });
+    emuleWriteChainRef.current = nextWrite;
+    return nextWrite;
   }
 
   async function handleQuickToggleEMule(nextEnabled: boolean) {
