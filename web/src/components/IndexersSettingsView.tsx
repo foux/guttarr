@@ -12,6 +12,7 @@ import { ModalDialog } from './ModalDialog';
 
 interface IndexersSettingsViewProps {
   isAdmin: boolean;
+  clientsVersion?: number;
 }
 
 function formatSpeedSummary(kbps: number): string {
@@ -27,7 +28,7 @@ const EMULE_NETWORK_LABELS: Record<EMuleConfig['search_type'], string> = {
   local: 'Local (eD2k)',
 };
 
-export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
+export function IndexersSettingsView({ isAdmin, clientsVersion = 0 }: IndexersSettingsViewProps) {
   const [prowlarr, setProwlarr] = useState<ProwlarrConfig | null>(null);
   const [prowlarrModalOpen, setProwlarrModalOpen] = useState(false);
   const [prowlarrDraft, setProwlarrDraft] = useState<ProwlarrConfig | null>(null);
@@ -96,6 +97,12 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (clientsVersion > 0) {
+      void loadEMule();
+    }
+  }, [clientsVersion, loadEMule]);
 
   function openProwlarrModal() {
     if (!prowlarr) return;

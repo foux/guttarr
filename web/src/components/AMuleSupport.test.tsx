@@ -108,6 +108,55 @@ describe('eMule / aMule UI', () => {
     expect(screen.getByLabelText('Enable eMule Search')).toBeDisabled();
   });
 
+  it('refreshes eMule availability live when clientsVersion increments', async () => {
+    vi.spyOn(api, 'getProwlarrConfig').mockResolvedValue({
+      enabled: false,
+      url: 'http://prowlarr:9696',
+      has_api_key: false,
+      categories: '7030,7020',
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    vi.spyOn(api, 'listIndexers').mockResolvedValue({ indexers: [] });
+    vi.spyOn(api, 'getGetComicsConfig').mockResolvedValue({
+      enabled: false,
+      base_url: 'https://getcomics.org',
+      download_dir: '',
+      remove_completed: true,
+      pixeldrain_enabled: true,
+      speed_limit_kbps: 0,
+      max_concurrent: 1,
+      max_retries: 3,
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    vi.spyOn(api, 'getEMuleConfig').mockResolvedValue({
+      enabled: false,
+      client_id: '',
+      search_type: 'all',
+      search_timeout_seconds: 12,
+      min_complete_sources: 1,
+      allowed_extensions: 'cbz,cbr',
+      include_in_auto_search: false,
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    const listSpy = vi
+      .spyOn(api, 'listDownloadClients')
+      .mockResolvedValueOnce({ clients: [] })
+      .mockResolvedValueOnce({ clients: [amuleClient] });
+
+    const { rerender } = render(<IndexersSettingsView isAdmin={true} clientsVersion={0} />);
+
+    expect(await screen.findByRole('button', { name: 'Configure eMule' })).toBeDisabled();
+    expect(screen.getByLabelText('Enable eMule Search')).toBeDisabled();
+
+    rerender(<IndexersSettingsView isAdmin={true} clientsVersion={1} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Configure eMule' })).toBeEnabled();
+      expect(screen.getByLabelText('Enable eMule Search')).toBeEnabled();
+    });
+    expect(listSpy).toHaveBeenCalledTimes(2);
+  });
+
   it('configures and tests eMule search source when linked to an aMule client', async () => {
     vi.spyOn(api, 'getProwlarrConfig').mockResolvedValue({
       enabled: false,
