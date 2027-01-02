@@ -63,7 +63,7 @@ describe('eMule / aMule UI', () => {
     );
   });
 
-  it('shows hint banner when no aMule client exists and disables eMule configure', async () => {
+  it('shows subtle hint when no aMule client exists and disables eMule configure', async () => {
     vi.spyOn(api, 'getProwlarrConfig').mockResolvedValue({
       enabled: false,
       url: 'http://prowlarr:9696',
@@ -98,8 +98,12 @@ describe('eMule / aMule UI', () => {
     render(<IndexersSettingsView isAdmin={true} />);
 
     expect(
-      await screen.findByText(/No enabled aMule download client configured/i),
+      await screen.findByText(
+        /Optional eD2k \/ Kad search — add an aMule client in Download Clients to enable\./i,
+      ),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/No enabled aMule download client configured/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('Needs Client')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Configure eMule' })).toBeDisabled();
     expect(screen.getByLabelText('Enable eMule Search')).toBeDisabled();
   });

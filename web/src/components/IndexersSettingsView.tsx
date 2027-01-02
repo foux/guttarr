@@ -480,95 +480,91 @@ export function IndexersSettingsView({ isAdmin }: IndexersSettingsViewProps) {
         )}
 
         {emule && (
-          <div className="space-y-2.5 px-4 py-3.5">
-            {amuleClients.length === 0 && (
-              <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-                <strong>No enabled aMule download client configured.</strong> eMule search reuses
-                your configured aMule connection — add an aMule client in{' '}
-                <span className="font-medium text-amber-100">Download Clients</span> first to
-                enable eD2k/Kad search.
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-semibold text-white">eMule (aMule)</span>
+                <span className="rounded-full border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-violet-300">
+                  eD2k / Kad
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                    amuleClients.length > 0 && emule.enabled
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-zinc-800 text-zinc-400'
+                  }`}
+                >
+                  {amuleClients.length > 0 && emule.enabled ? 'Enabled' : 'Disabled'}
+                </span>
+                <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10.5px] text-zinc-400">
+                  No RSS
+                </span>
               </div>
-            )}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-semibold text-white">eMule (aMule)</span>
-                  <span className="rounded-full border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-violet-300">
-                    eD2k / Kad
+              <div className="text-xs text-zinc-400">
+                {amuleClients.length === 0 ? (
+                  <span>
+                    Optional eD2k / Kad search — add an aMule client in Download Clients to enable.
                   </span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
-                      amuleClients.length === 0
-                        ? 'bg-zinc-800 text-zinc-400'
-                        : emule.enabled
-                          ? 'bg-emerald-500/15 text-emerald-300'
-                          : 'bg-zinc-800 text-zinc-400'
-                    }`}
-                  >
-                    {amuleClients.length === 0
-                      ? 'Needs Client'
-                      : emule.enabled
-                        ? 'Enabled'
-                        : 'Disabled'}
+                ) : emule.enabled ? (
+                  <span>
+                    via{' '}
+                    <code className="font-mono text-zinc-300">
+                      {(emule.client_id
+                        ? amuleClients.find((c) => c.id === emule.client_id)?.name
+                        : undefined) ?? amuleClients[0].name}
+                    </code>{' '}
+                    · {EMULE_NETWORK_LABELS[emule.search_type]} · {emule.search_timeout_seconds}s
+                    timeout · Min {emule.min_complete_sources} complete ·{' '}
+                    {emule.include_in_auto_search ? 'Auto-Search ON' : 'Auto-Search OFF'}
                   </span>
-                  <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10.5px] text-zinc-400">
-                    No RSS
+                ) : (
+                  <span>
+                    Optional eD2k / Kad search via your configured aMule client (no RSS feed).
                   </span>
-                </div>
-                <div className="text-xs text-zinc-400">
-                  {amuleClients.length === 0 ? (
-                    <span>Link an aMule download client to enable eD2k / Kad release search.</span>
-                  ) : emule.enabled ? (
-                    <span>
-                      via{' '}
-                      <code className="font-mono text-zinc-300">
-                        {(emule.client_id
-                          ? amuleClients.find((c) => c.id === emule.client_id)?.name
-                          : undefined) ?? amuleClients[0].name}
-                      </code>{' '}
-                      · {EMULE_NETWORK_LABELS[emule.search_type]} · {emule.search_timeout_seconds}s
-                      timeout · Min {emule.min_complete_sources} complete ·{' '}
-                      {emule.include_in_auto_search ? 'Auto-Search ON' : 'Auto-Search OFF'}
-                    </span>
-                  ) : (
-                    <span>
-                      Optional eD2k / Kad search via your configured aMule client (no RSS feed).
-                    </span>
-                  )}
-                </div>
-                {emuleMsg && !emuleModalOpen && (
-                  <p className="text-xs font-medium text-emerald-400">{emuleMsg}</p>
-                )}
-                {emuleErr && !emuleModalOpen && (
-                  <p role="alert" className="text-xs font-medium text-red-400">
-                    {emuleErr}
-                  </p>
                 )}
               </div>
-              {isAdmin && (
-                <div className="flex shrink-0 items-center gap-3">
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs">
-                    <input
-                      type="checkbox"
-                      aria-label="Enable eMule Search"
-                      disabled={amuleClients.length === 0}
-                      checked={amuleClients.length > 0 && emule.enabled}
-                      onChange={(e) => void handleQuickToggleEMule(e.target.checked)}
-                      className="h-4 w-4 accent-amber-500 disabled:cursor-not-allowed disabled:opacity-40"
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    aria-label="Configure eMule"
-                    disabled={amuleClients.length === 0}
-                    onClick={openEMuleModal}
-                    className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    Configure
-                  </button>
-                </div>
+              {emuleMsg && !emuleModalOpen && (
+                <p className="text-xs font-medium text-emerald-400">{emuleMsg}</p>
+              )}
+              {emuleErr && !emuleModalOpen && (
+                <p role="alert" className="text-xs font-medium text-red-400">
+                  {emuleErr}
+                </p>
               )}
             </div>
+            {isAdmin && (
+              <div className="flex shrink-0 items-center gap-3">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs">
+                  <input
+                    type="checkbox"
+                    aria-label="Enable eMule Search"
+                    title={
+                      amuleClients.length === 0
+                        ? 'Add an enabled aMule client in Download Clients first'
+                        : undefined
+                    }
+                    disabled={amuleClients.length === 0}
+                    checked={amuleClients.length > 0 && emule.enabled}
+                    onChange={(e) => void handleQuickToggleEMule(e.target.checked)}
+                    className="h-4 w-4 accent-amber-500 disabled:cursor-not-allowed disabled:opacity-40"
+                  />
+                </label>
+                <button
+                  type="button"
+                  aria-label="Configure eMule"
+                  title={
+                    amuleClients.length === 0
+                      ? 'Add an enabled aMule client in Download Clients first'
+                      : undefined
+                  }
+                  disabled={amuleClients.length === 0}
+                  onClick={openEMuleModal}
+                  className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Configure
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
