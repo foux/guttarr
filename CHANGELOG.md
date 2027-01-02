@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.0](https://github.com/guttarr/guttarr/compare/v0.8.0...v0.9.0) (2027-01-02)
+
+
+### Features
+
+* **library:** display and manage unmatched files in series directories ([#144](https://github.com/guttarr/guttarr/issues/144)) ([5e35225](https://github.com/guttarr/guttarr/commit/5e3522570b7dbdd91bc1521f0a35fbe58f3007da))
+
+
+### Bug Fixes
+
+* **indexer:** ignore scan revision tags and strip unbracketed leading prefixes ([#141](https://github.com/guttarr/guttarr/issues/141)) ([9382a41](https://github.com/guttarr/guttarr/commit/9382a4120e6b495b23997cea8348cda35e3399de))
+
 ## [0.8.0](https://github.com/guttarr/guttarr/compare/v0.7.2...v0.8.0) (2027-01-02)
 
 
