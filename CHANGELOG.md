@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.0](https://github.com/guttarr/guttarr/compare/v0.7.2...v0.8.0) (2027-01-02)
+
+
+### Features
+
+* **amule:** add eMule / aMule downloader and indexer support ([#136](https://github.com/guttarr/guttarr/issues/136)) ([b579521](https://github.com/guttarr/guttarr/commit/b5795213add33ffbfa88d1fce84bddb1afc210e3))
+
+
+### Bug Fixes
+
+* **import:** prevent sibling issue grabs from being marked imported on title overlap ([#133](https://github.com/guttarr/guttarr/issues/133)) ([8e1b455](https://github.com/guttarr/guttarr/commit/8e1b45593d3ca0f32c9ba5a9a673973af0e9f450))
+
 ## [0.7.2](https://github.com/guttarr/guttarr/compare/v0.7.1...v0.7.2) (2027-01-01)
 
 
