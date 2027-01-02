@@ -50,6 +50,24 @@ func TestTitlesOverlap(t *testing.T) {
 			b:    "Nevada.Duval.Pecau.INTEGRALE.FR.[CBZ]",
 			want: true,
 		},
+		{
+			name: "numbered omnibus vs unnumbered omnibus",
+			a:    "Nevada Integrale T01 FR CBZ",
+			b:    "Nevada Integrale FR CBZ",
+			want: true,
+		},
+		{
+			name: "numbered special vs unnumbered special",
+			a:    "Hellboy in Hell – Nothing But Blood HS1 (2026)",
+			b:    "Hellboy in Hell – Nothing But Blood Hors-Serie (2026)",
+			want: true,
+		},
+		{
+			name: "series name with zero-padded digits vs explicit issue marker",
+			a:    "James Bond 007 #1 (2026)",
+			b:    "James Bond 007 001 (2026)",
+			want: true,
+		},
 
 		// Negative matches (distinct releases that previously false-matched)
 		{
@@ -112,6 +130,30 @@ func TestTitlesOverlap(t *testing.T) {
 			b:    "Hellboy in Hell – Nothing But Blood Hors-Série (2026)",
 			want: false,
 		},
+		{
+			name: "two differently numbered omnibuses",
+			a:    "Nevada Integrale T01 FR CBZ",
+			b:    "Nevada Integrale T02 FR CBZ",
+			want: false,
+		},
+		{
+			name: "series name with zero-padded digits explicit #1 vs inferred 002",
+			a:    "James Bond 007 #1 (2026)",
+			b:    "James Bond 007 002 (2026)",
+			want: false,
+		},
+		{
+			name: "series name with zero-padded digits inferred 001 vs 002",
+			a:    "James Bond 007 001 (2026)",
+			b:    "James Bond 007 002 (2026)",
+			want: false,
+		},
+		{
+			name: "pack range vs decimal issue normalizing to identical tokens",
+			a:    "Saga #1-5 (2026)",
+			b:    "Saga #1.5 (2026)",
+			want: false,
+		},
 	}
 
 	for _, tc := range tests {
@@ -132,5 +174,18 @@ func TestMatchDownloadHistoryFromEntriesPrefersExactMatch(t *testing.T) {
 
 	sid, iid := matchDownloadHistoryFromEntries(history, "Batman #1-10 (2011)")
 	assert.Equal(t, "ser-bat-11", sid)
+	assert.Equal(t, "", iid)
+}
+
+func TestMatchDownloadHistoryFromEntriesDoesNotMatchDecimalForPack(t *testing.T) {
+	history := []downloadHistoryEntry{
+		// Newer fuzzy-matching pack row
+		{seriesID: "ser-pack", issueID: "", title: "Saga #1-5 (2026) [CBZ]", status: "grabbed"},
+		// Older decimal issue that normalizes to the same "saga 1 5 2026" tokens as "Saga #1-5 (2026)"
+		{seriesID: "ser-dec", issueID: "iss-1-5", title: "Saga #1.5 (2026)", status: "grabbed"},
+	}
+
+	sid, iid := matchDownloadHistoryFromEntries(history, "Saga #1-5 (2026)")
+	assert.Equal(t, "ser-pack", sid)
 	assert.Equal(t, "", iid)
 }
