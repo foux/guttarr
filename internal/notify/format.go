@@ -200,6 +200,10 @@ func formatProtocol(proto string) string {
 		return "Torrent"
 	case "usenet":
 		return "Usenet"
+	case "ddl":
+		return "Direct"
+	case "ed2k":
+		return "eD2k (eMule)"
 	default:
 		return strings.TrimSpace(proto)
 	}

@@ -13,11 +13,13 @@ import (
 	"net/http/cookiejar"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/guttarr/guttarr/internal/amule"
 	"github.com/guttarr/guttarr/internal/netutil"
 	"github.com/guttarr/guttarr/internal/redact"
 )
@@ -242,7 +244,7 @@ func parseBencodeString(data []byte, pos int) ([]byte, int, bool) {
 type ClientConfig struct {
 	ID                 string    `json:"id"`
 	Name               string    `json:"name"`
-	ClientType         string    `json:"client_type"` // qbittorrent | sabnzbd | nzbget
+	ClientType         string    `json:"client_type"` // qbittorrent | sabnzbd | nzbget | amule
 	URL                string    `json:"url"`
 	Username           string    `json:"username"`
 	Password           string    `json:"password,omitempty"`
@@ -251,6 +253,7 @@ type ClientConfig struct {
 	Category           string    `json:"category"`
 	PostImportCategory string    `json:"post_import_category"`
 	RemoveCompleted    bool      `json:"remove_completed"`
+	PostImportAction   string    `json:"post_import_action"` // amule: clear_completed | delete | keep
 	Priority           int       `json:"priority"`
 	Enabled            bool      `json:"enabled"`
 	CreatedAt          time.Time `json:"created_at"`
@@ -277,12 +280,16 @@ type QueueItem struct {
 	AddedAt      *time.Time `json:"added_at,omitempty"`
 }
 
-// Protocol returns "torrent" or "usenet" for a download client type.
+// ProtocolForType returns "torrent", "ed2k", or "usenet" for a download client type.
 func ProtocolForType(clientType string) string {
-	if clientType == "qbittorrent" {
+	switch clientType {
+	case "qbittorrent":
 		return "torrent"
+	case "amule":
+		return "ed2k"
+	default:
+		return "usenet"
 	}
-	return "usenet"
 }
 
 // --- qBittorrent WebUI API v2 ---
@@ -1280,4 +1287,95 @@ func deleteNZBGetHistory(ctx context.Context, client *http.Client, cfg ClientCon
 		return fmt.Errorf("nzbget HistoryFinalDelete returned false for NZBID %d", nzbID)
 	}
 	return nil
+}
+
+// --- aMule (amuleapi v1) ---
+
+func queueAMule(ctx context.Context, sess *amule.Session, cfg ClientConfig) ([]QueueItem, error) {
+	cats, err := sess.ListCategories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	catByIndex := make(map[uint32]amule.Category, len(cats))
+	for _, c := range cats {
+		catByIndex[c.Index] = c
+	}
+
+	var catIdxPtr *uint32
+	targetCat := strings.TrimSpace(cfg.Category)
+	if targetCat != "" && !strings.EqualFold(targetCat, "default") {
+		found := false
+		for _, c := range cats {
+			if strings.EqualFold(strings.TrimSpace(c.Name), targetCat) {
+				idx := c.Index
+				catIdxPtr = &idx
+				found = true
+				break
+			}
+		}
+		if !found {
+			// Never create categories during read-only queue polling.
+			return []QueueItem{}, nil
+		}
+	}
+
+	dls, err := sess.ListDownloads(ctx, "all", catIdxPtr)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]QueueItem, 0, len(dls))
+	for _, d := range dls {
+		hash := strings.ToLower(strings.TrimSpace(d.Hash))
+		cat := catByIndex[d.CategoryIndex]
+
+		var status, errMsg string
+		switch strings.ToLower(strings.TrimSpace(d.Status)) {
+		case "completed":
+			status = "completed"
+		case "paused", "stopped":
+			status = "paused"
+		case "erroneous", "insufficient_disk":
+			status = "error"
+			errMsg = fmt.Sprintf("aMule reported status %s", d.Status)
+		default:
+			// Active and waiting transfers map to "downloading" so QueueWatcher
+			// naturally tracks progress and flags 0-speed waiting items as stalled.
+			status = "downloading"
+		}
+
+		savePath := strings.TrimSpace(cat.SavePath)
+		if status == "completed" {
+			dir := savePath
+			if detail, dErr := sess.GetDownload(ctx, hash); dErr == nil && detail != nil && strings.TrimSpace(detail.Directory) != "" {
+				dir = strings.TrimSpace(detail.Directory)
+			}
+			if dir != "" && strings.TrimSpace(d.Name) != "" {
+				savePath = filepath.Join(dir, d.Name)
+			}
+		}
+
+		var addedAt *time.Time
+		if d.LastReceivedAt != nil && *d.LastReceivedAt > 0 {
+			tm := time.Unix(*d.LastReceivedAt, 0).UTC()
+			addedAt = &tm
+		}
+
+		out = append(out, QueueItem{
+			ID:           hash,
+			ClientID:     cfg.ID,
+			ClientName:   cfg.Name,
+			ClientType:   cfg.ClientType,
+			Title:        d.Name,
+			Status:       status,
+			ProgressPct:  d.Progress.Percent,
+			SizeBytes:    d.SizeBytes,
+			SpeedBytes:   d.SpeedBytesPerSecond,
+			SavePath:     savePath,
+			Category:     cat.Name,
+			ErrorMessage: errMsg,
+			AddedAt:      addedAt,
+		})
+	}
+	return out, nil
 }

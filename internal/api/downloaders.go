@@ -25,7 +25,7 @@ type DownloadClientOutput struct {
 type CreateDownloadClientInput struct {
 	Body struct {
 		Name               string `json:"name" minLength:"1"`
-		ClientType         string `json:"client_type" enum:"qbittorrent,sabnzbd,nzbget"`
+		ClientType         string `json:"client_type" enum:"qbittorrent,sabnzbd,nzbget,amule"`
 		URL                string `json:"url" minLength:"1"`
 		Username           string `json:"username,omitempty"`
 		Password           string `json:"password,omitempty"`
@@ -33,6 +33,7 @@ type CreateDownloadClientInput struct {
 		Category           string `json:"category,omitempty"`
 		PostImportCategory string `json:"post_import_category,omitempty"`
 		RemoveCompleted    *bool  `json:"remove_completed,omitempty"`
+		PostImportAction   string `json:"post_import_action,omitempty"`
 		Priority           int    `json:"priority,omitempty"`
 		Enabled            bool   `json:"enabled"`
 	}
@@ -49,6 +50,7 @@ type UpdateDownloadClientInput struct {
 		Category           string `json:"category,omitempty"`
 		PostImportCategory string `json:"post_import_category,omitempty"`
 		RemoveCompleted    *bool  `json:"remove_completed,omitempty"`
+		PostImportAction   string `json:"post_import_action,omitempty"`
 		Priority           int    `json:"priority,omitempty"`
 		Enabled            bool   `json:"enabled"`
 	}
@@ -61,7 +63,7 @@ type GrabReleaseInput struct {
 		GUID        string `json:"guid,omitempty"`
 		Title       string `json:"title" minLength:"1"`
 		Indexer     string `json:"indexer,omitempty"`
-		Protocol    string `json:"protocol" enum:"torrent,usenet,ddl"`
+		Protocol    string `json:"protocol" enum:"torrent,usenet,ddl,ed2k"`
 		DownloadURL string `json:"download_url" minLength:"1"`
 		SizeBytes   int64  `json:"size_bytes,omitempty"`
 	}
@@ -98,15 +100,19 @@ func (s *Server) registerDownloaderRoutes() {
 		OperationID: "create-download-client",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/download-clients",
-		Summary:     "Add a download client (qBittorrent, SABnzbd, NZBGet) (admin)",
+		Summary:     "Add a download client (qBittorrent, SABnzbd, NZBGet, aMule) (admin)",
 		Tags:        []string{"Downloaders"},
 	}, func(ctx context.Context, in *CreateDownloadClientInput) (*DownloadClientOutput, error) {
 		if _, err := requireAdmin(ctx); err != nil {
 			return nil, err
 		}
-		removeCompleted := in.Body.ClientType != "qbittorrent"
+		removeCompleted := in.Body.ClientType == "sabnzbd" || in.Body.ClientType == "nzbget"
 		if in.Body.RemoveCompleted != nil {
 			removeCompleted = *in.Body.RemoveCompleted
+		}
+		postImportAction := in.Body.PostImportAction
+		if in.Body.ClientType == "amule" && postImportAction == "" {
+			postImportAction = "clear_completed"
 		}
 		created, err := s.downloaders.CreateClient(ctx, downloader.ClientConfig{
 			Name:               in.Body.Name,
@@ -118,6 +124,7 @@ func (s *Server) registerDownloaderRoutes() {
 			Category:           in.Body.Category,
 			PostImportCategory: in.Body.PostImportCategory,
 			RemoveCompleted:    removeCompleted,
+			PostImportAction:   postImportAction,
 			Priority:           in.Body.Priority,
 			Enabled:            in.Body.Enabled,
 		})
@@ -148,6 +155,10 @@ func (s *Server) registerDownloaderRoutes() {
 		if in.Body.RemoveCompleted != nil {
 			removeCompleted = *in.Body.RemoveCompleted
 		}
+		postImportAction := existing.PostImportAction
+		if in.Body.PostImportAction != "" {
+			postImportAction = in.Body.PostImportAction
+		}
 		updated, err := s.downloaders.UpdateClient(ctx, in.ID, downloader.ClientConfig{
 			Name:               in.Body.Name,
 			URL:                in.Body.URL,
@@ -157,6 +168,7 @@ func (s *Server) registerDownloaderRoutes() {
 			Category:           in.Body.Category,
 			PostImportCategory: in.Body.PostImportCategory,
 			RemoveCompleted:    removeCompleted,
+			PostImportAction:   postImportAction,
 			Priority:           in.Body.Priority,
 			Enabled:            in.Body.Enabled,
 		})

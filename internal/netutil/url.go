@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -111,6 +112,49 @@ func ValidateDownloadURL(raw string) error {
 	}
 	_, err := ValidateHTTPURL(trimmed)
 	return err
+}
+
+// ValidateED2KURL validates an ed2k://|file|<name>|<size>|<md4-hex>|.../ URI.
+func ValidateED2KURL(raw string) error {
+	if hasControlChars(raw) {
+		return fmt.Errorf("%w: ed2k URL must not contain control characters", ErrInvalidURL)
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fmt.Errorf("%w: ed2k URL is required", ErrInvalidURL)
+	}
+	if len(trimmed) < len("ed2k://") || !strings.EqualFold(trimmed[:len("ed2k://")], "ed2k://") {
+		return fmt.Errorf("%w: scheme must be ed2k://", ErrInvalidURL)
+	}
+	rest := trimmed[len("ed2k://"):]
+	if !strings.HasPrefix(rest, "|file|") || !strings.HasSuffix(rest, "|/") {
+		return fmt.Errorf("%w: ed2k link must be a |file|...|/ link", ErrInvalidURL)
+	}
+	parts := strings.Split(rest, "|")
+	// Expected: ["", "file", name, size, md4hash, (optional tags...), "/"]
+	if len(parts) < 6 {
+		return fmt.Errorf("%w: ed2k link is missing required fields", ErrInvalidURL)
+	}
+	name := strings.TrimSpace(parts[2])
+	if name == "" {
+		return fmt.Errorf("%w: ed2k filename is required", ErrInvalidURL)
+	}
+	size, err := strconv.ParseInt(parts[3], 10, 64)
+	if err != nil || size <= 0 {
+		return fmt.Errorf("%w: ed2k file size must be a positive integer", ErrInvalidURL)
+	}
+	hash := parts[4]
+	if len(hash) != 32 {
+		return fmt.Errorf("%w: ed2k MD4 hash must be 32 hex characters", ErrInvalidURL)
+	}
+	for i := 0; i < len(hash); i++ {
+		c := hash[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return fmt.Errorf("%w: ed2k MD4 hash must contain only hex characters", ErrInvalidURL)
+		}
+	}
+	return nil
 }
 
 // IsLinkLocalIP reports whether ip (after unmapping IPv4-mapped IPv6) is link-local.

@@ -683,6 +683,10 @@ export function ActivityQueueView({ isAdmin = true }: ActivityQueueViewProps) {
                           <span className="inline-flex items-center rounded-full border border-teal-500/35 bg-teal-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-teal-300">
                             Direct
                           </span>
+                        ) : it.client_type === 'amule' ? (
+                          <span className="inline-flex items-center rounded-full border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-violet-300">
+                            {it.client_name}
+                          </span>
                         ) : (
                           it.client_name
                         )}

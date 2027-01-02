@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/guttarr/guttarr/internal/amule"
 	"github.com/guttarr/guttarr/internal/netutil"
 	"github.com/guttarr/guttarr/internal/secretbox"
 	"github.com/google/uuid"
@@ -48,6 +49,7 @@ type Service struct {
 	secrets            *secretbox.Box
 	qbitMu             sync.Mutex
 	qbitSessions       map[string]*qbitSession
+	amuleSessions      *amule.SessionManager
 	directMu           sync.Mutex
 	dataDir            string
 	allowPrivateDirect bool
@@ -65,10 +67,11 @@ func NewService(db *sql.DB, httpClient *http.Client) *Service {
 		httpClient = &http.Client{Timeout: 20 * time.Second}
 	}
 	return &Service{
-		db:           db,
-		client:       httpClient,
-		qbitSessions: make(map[string]*qbitSession),
-		direct:       newDirectManager(),
+		db:            db,
+		client:        httpClient,
+		qbitSessions:  make(map[string]*qbitSession),
+		amuleSessions: amule.NewSessionManager(httpClient),
+		direct:        newDirectManager(),
 	}
 }
 
@@ -109,7 +112,7 @@ func (s *Service) resetQBitSession(cfg ClientConfig, stale *qbitSession) *qbitSe
 // ListClients returns all configured download clients with secrets stripped.
 func (s *Service) ListClients(ctx context.Context) ([]ClientConfig, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, client_type, url, username, password, api_key, category, post_import_category, remove_completed, priority, enabled, created_at
+		SELECT id, name, client_type, url, username, password, api_key, category, post_import_category, remove_completed, post_import_action, priority, enabled, created_at
 		FROM download_clients ORDER BY priority ASC, name ASC`)
 	if err != nil {
 		return nil, err
@@ -120,13 +123,18 @@ func (s *Service) ListClients(ctx context.Context) ([]ClientConfig, error) {
 	for rows.Next() {
 		var c ClientConfig
 		var en, rem int
-		if err := rows.Scan(&c.ID, &c.Name, &c.ClientType, &c.URL, &c.Username, &c.Password, &c.APIKey, &c.Category, &c.PostImportCategory, &rem, &c.Priority, &en, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.ClientType, &c.URL, &c.Username, &c.Password, &c.APIKey, &c.Category, &c.PostImportCategory, &rem, &c.PostImportAction, &c.Priority, &en, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		c.Enabled = en == 1
-		c.RemoveCompleted = c.ClientType != "qbittorrent" && rem == 1
+		c.RemoveCompleted = (c.ClientType == "sabnzbd" || c.ClientType == "nzbget") && rem == 1
 		if c.ClientType != "qbittorrent" {
 			c.PostImportCategory = ""
+		}
+		if c.ClientType == "amule" && c.PostImportAction == "" {
+			c.PostImportAction = "clear_completed"
+		} else if c.ClientType != "amule" {
+			c.PostImportAction = ""
 		}
 		c.HasSecret = c.Password != "" || c.APIKey != ""
 		c.Password = ""
@@ -151,9 +159,9 @@ func (s *Service) getClientWithSecrets(ctx context.Context, id string) (*ClientC
 	var c ClientConfig
 	var en, rem int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, name, client_type, url, username, password, api_key, category, post_import_category, remove_completed, priority, enabled, created_at
+		SELECT id, name, client_type, url, username, password, api_key, category, post_import_category, remove_completed, post_import_action, priority, enabled, created_at
 		FROM download_clients WHERE id = ?`, id,
-	).Scan(&c.ID, &c.Name, &c.ClientType, &c.URL, &c.Username, &c.Password, &c.APIKey, &c.Category, &c.PostImportCategory, &rem, &c.Priority, &en, &c.CreatedAt)
+	).Scan(&c.ID, &c.Name, &c.ClientType, &c.URL, &c.Username, &c.Password, &c.APIKey, &c.Category, &c.PostImportCategory, &rem, &c.PostImportAction, &c.Priority, &en, &c.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -161,9 +169,14 @@ func (s *Service) getClientWithSecrets(ctx context.Context, id string) (*ClientC
 		return nil, err
 	}
 	c.Enabled = en == 1
-	c.RemoveCompleted = c.ClientType != "qbittorrent" && rem == 1
+	c.RemoveCompleted = (c.ClientType == "sabnzbd" || c.ClientType == "nzbget") && rem == 1
 	if c.ClientType != "qbittorrent" {
 		c.PostImportCategory = ""
+	}
+	if c.ClientType == "amule" && c.PostImportAction == "" {
+		c.PostImportAction = "clear_completed"
+	} else if c.ClientType != "amule" {
+		c.PostImportAction = ""
 	}
 	if c.Password != "" {
 		dec, decErr := s.secrets.Decrypt(c.Password)
@@ -189,13 +202,28 @@ func validateClientPostImport(cfg *ClientConfig) error {
 		cfg.Category = "guttarr"
 	}
 	cfg.PostImportCategory = strings.TrimSpace(cfg.PostImportCategory)
-	if cfg.ClientType == "qbittorrent" {
+	cfg.PostImportAction = strings.ToLower(strings.TrimSpace(cfg.PostImportAction))
+	switch cfg.ClientType {
+	case "qbittorrent":
 		cfg.RemoveCompleted = false
+		cfg.PostImportAction = ""
 		if cfg.PostImportCategory != "" && strings.EqualFold(cfg.PostImportCategory, cfg.Category) {
 			return errors.New("post_import_category must differ from category")
 		}
-	} else {
+	case "amule":
 		cfg.PostImportCategory = ""
+		cfg.RemoveCompleted = false
+		if cfg.PostImportAction == "" {
+			cfg.PostImportAction = "clear_completed"
+		}
+		switch cfg.PostImportAction {
+		case "clear_completed", "delete", "keep":
+		default:
+			return errors.New("post_import_action must be clear_completed, delete, or keep")
+		}
+	default:
+		cfg.PostImportCategory = ""
+		cfg.PostImportAction = ""
 	}
 	return nil
 }
@@ -213,9 +241,9 @@ func (s *Service) CreateClient(ctx context.Context, cfg ClientConfig) (*ClientCo
 	}
 	cfg.URL = strings.TrimRight(validatedURL, "/")
 	switch cfg.ClientType {
-	case "qbittorrent", "sabnzbd", "nzbget":
+	case "qbittorrent", "sabnzbd", "nzbget", "amule":
 	default:
-		return nil, errors.New("client_type must be qbittorrent, sabnzbd, or nzbget")
+		return nil, errors.New("client_type must be qbittorrent, sabnzbd, nzbget, or amule")
 	}
 	if err := validateClientPostImport(&cfg); err != nil {
 		return nil, err
@@ -248,10 +276,10 @@ func (s *Service) CreateClient(ctx context.Context, cfg ClientConfig) (*ClientCo
 	}
 
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO download_clients (id, name, client_type, url, username, password, api_key, category, post_import_category, remove_completed, priority, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO download_clients (id, name, client_type, url, username, password, api_key, category, post_import_category, remove_completed, post_import_action, priority, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		cfg.ID, cfg.Name, cfg.ClientType, cfg.URL, strings.TrimSpace(cfg.Username), encPassword,
-		encAPIKey, cfg.Category, cfg.PostImportCategory, remInt, cfg.Priority, enInt, now, now,
+		encAPIKey, cfg.Category, cfg.PostImportCategory, remInt, cfg.PostImportAction, cfg.Priority, enInt, now, now,
 	)
 	if err != nil {
 		return nil, err
@@ -320,11 +348,11 @@ func (s *Service) UpdateClient(ctx context.Context, id string, cfg ClientConfig)
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE download_clients
 		SET name = ?, url = ?, username = ?, password = ?, api_key = ?,
-		    category = ?, post_import_category = ?, remove_completed = ?,
+		    category = ?, post_import_category = ?, remove_completed = ?, post_import_action = ?,
 		    priority = ?, enabled = ?, updated_at = ?
 		WHERE id = ?`,
 		cfg.Name, cfg.URL, strings.TrimSpace(cfg.Username), encPassword, encAPIKey,
-		cfg.Category, cfg.PostImportCategory, remInt,
+		cfg.Category, cfg.PostImportCategory, remInt, cfg.PostImportAction,
 		cfg.Priority, enInt, now, id,
 	)
 	if err != nil {
@@ -337,6 +365,7 @@ func (s *Service) UpdateClient(ctx context.Context, id string, cfg ClientConfig)
 	s.qbitMu.Lock()
 	delete(s.qbitSessions, id)
 	s.qbitMu.Unlock()
+	s.amuleSessions.Invalidate(id)
 
 	cfg.Username = strings.TrimSpace(cfg.Username)
 	cfg.HasSecret = password != "" || apiKey != ""
@@ -413,6 +442,29 @@ func (s *Service) PostImportAction(ctx context.Context, clientID, downloadID str
 		res.Description = "removed NZB from NZBGet history"
 		return res, nil
 
+	case "amule":
+		sess := s.amuleSessions.Get(cfg.ID, cfg.URL, cfg.Password)
+		switch cfg.PostImportAction {
+		case "clear_completed", "":
+			if err := sess.ClearCompleted(ctx, downloadID); err != nil {
+				return nil, err
+			}
+			res.RemovedFromClient = true
+			res.ShouldCleanLocal = false
+			res.Description = "cleared completed transfer from aMule queue (kept shared in Incoming)"
+			return res, nil
+		case "delete":
+			if err := sess.DeleteCompleted(ctx, downloadID); err != nil {
+				return nil, err
+			}
+			res.RemovedFromClient = true
+			res.ShouldCleanLocal = false
+			res.Description = "removed completed file from aMule and deleted from Incoming"
+			return res, nil
+		default:
+			return res, nil
+		}
+
 	default:
 		return res, nil
 	}
@@ -430,6 +482,7 @@ func (s *Service) DeleteClient(ctx context.Context, id string) error {
 	s.qbitMu.Lock()
 	delete(s.qbitSessions, id)
 	s.qbitMu.Unlock()
+	s.amuleSessions.Invalidate(id)
 	return nil
 }
 
@@ -446,6 +499,8 @@ func (s *Service) TestClient(ctx context.Context, id string) (string, error) {
 		return testSABnzbd(ctx, s.client, *cfg)
 	case "nzbget":
 		return testNZBGet(ctx, s.client, *cfg)
+	case "amule":
+		return s.amuleSessions.Get(cfg.ID, cfg.URL, cfg.Password).Test(ctx)
 	default:
 		return "", fmt.Errorf("unsupported client type: %s", cfg.ClientType)
 	}
@@ -462,7 +517,11 @@ func (s *Service) GrabRelease(ctx context.Context, in GrabInput) (clientName str
 		}
 		return s.grabDirectRelease(ctx, in)
 	}
-	if in.Protocol == "usenet" {
+	if in.Protocol == "ed2k" {
+		if valErr := netutil.ValidateED2KURL(in.DownloadURL); valErr != nil {
+			return "", fmt.Errorf("download_url: %w", valErr)
+		}
+	} else if in.Protocol == "usenet" {
 		if _, valErr := netutil.ValidateHTTPURL(in.DownloadURL); valErr != nil {
 			return "", fmt.Errorf("download_url: %w", valErr)
 		}
@@ -508,6 +567,13 @@ func (s *Service) GrabRelease(ctx context.Context, in GrabInput) (clientName str
 		err = addSABnzbd(ctx, s.client, *selected, in.DownloadURL, in.Title)
 	case "nzbget":
 		err = addNZBGet(ctx, s.client, *selected, in.DownloadURL, in.Title)
+	case "amule":
+		sess := s.amuleSessions.Get(selected.ID, selected.URL, selected.Password)
+		var cat *amule.Category
+		cat, err = sess.EnsureCategory(ctx, selected.Category)
+		if err == nil {
+			err = sess.AddLinks(ctx, []string{in.DownloadURL}, cat.Index)
+		}
 	}
 	if err != nil {
 		return "", err
@@ -589,6 +655,8 @@ func (s *Service) ListQueueWithStatus(ctx context.Context) (*QueueReport, error)
 			items, err = queueSABnzbd(ctx, s.client, *cfg)
 		case "nzbget":
 			items, err = queueNZBGet(ctx, s.client, *cfg)
+		case "amule":
+			items, err = queueAMule(ctx, s.amuleSessions.Get(cfg.ID, cfg.URL, cfg.Password), *cfg)
 		default:
 			err = fmt.Errorf("unsupported client type: %s", cfg.ClientType)
 		}

@@ -819,6 +819,7 @@ func (s *Service) runSearchWanted(ctx context.Context) (string, error) {
 			IssueID:     w.issueID,
 			IssueNumber: w.number,
 			Smart:       true,
+			AutoSearch:  true,
 		})
 		if err != nil || searchRes == nil || len(searchRes.Releases) == 0 {
 			continue

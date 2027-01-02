@@ -1,0 +1,174 @@
+package indexer_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/guttarr/guttarr/internal/database"
+	"github.com/guttarr/guttarr/internal/indexer"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestEMuleIndexerConfigAndSearch(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "guttarr.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	var searchStarts atomic.Int32
+	var searchDeletes atomic.Int32
+	var lastSearchType atomic.Value
+	var supportAll atomic.Bool
+	supportAll.Store(false) // Exercise "all" -> "global" fallback first.
+	var returnRunning atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/auth/login":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":      "tok",
+				"role":       "admin",
+				"expires_at": time.Now().Add(time.Hour).Unix(),
+			})
+		case r.URL.Path == "/api/v1/version":
+			_ = json.NewEncoder(w).Encode(map[string]any{"daemon_version": "3.2.0"})
+		case r.URL.Path == "/api/v1/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ec_connected":         true,
+				"search_all_supported": supportAll.Load(),
+				"ed2k":                 map[string]any{"state": "connected", "high_id": true},
+				"kad":                  map[string]any{"state": "connected"},
+			})
+		case r.URL.Path == "/api/v1/search" && r.Method == http.MethodPost:
+			n := searchStarts.Add(1)
+			var req map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			lastSearchType.Store(req["type"])
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{"search_id": n, "state": "running"})
+		case r.Method == http.MethodGet && len(r.URL.Path) > len("/api/v1/search/"):
+			state := "finished"
+			if returnRunning.Load() {
+				state = "running"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"search_id": 1,
+				"results": []map[string]any{
+					{
+						"hash":       "0123456789abcdef0123456789abcdef",
+						"name":       "Asterix.T01.Asterix.le.Gaulois.FR.cbz",
+						"size_bytes": 55000000,
+						"sources":    map[string]int{"total": 20, "complete": 5},
+					},
+					{
+						"hash":       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+						"name":       "Asterix.T01.LowSources.cbz",
+						"size_bytes": 40000000,
+						"sources":    map[string]int{"total": 4, "complete": 0}, // filtered by min_complete_sources=1
+					},
+					{
+						"hash":       "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+						"name":       "Asterix.T01.Movie.avi",
+						"size_bytes": 700000000,
+						"sources":    map[string]int{"total": 50, "complete": 12}, // filtered by extension
+					},
+				},
+				"progress": map[string]any{"state": state, "percent": 100},
+			})
+		case r.Method == http.MethodDelete && len(r.URL.Path) > len("/api/v1/search/"):
+			searchDeletes.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Seed enabled aMule download client.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO download_clients (id, name, client_type, url, password, category, priority, enabled)
+		VALUES ('amule-1', 'aMule', 'amule', ?, 'pw', 'guttarr', 1, 1)`, srv.URL)
+	require.NoError(t, err)
+
+	svc := indexer.NewService(db, srv.Client())
+	svc.SetEMulePollIntervalForTest(15 * time.Millisecond)
+
+	// Default config is disabled and excluded from auto-search.
+	cfg, err := svc.GetEMuleConfig(ctx)
+	require.NoError(t, err)
+	assert.False(t, cfg.Enabled)
+	assert.False(t, cfg.IncludeInAutoSearch)
+	assert.Equal(t, "all", cfg.SearchType)
+	assert.Equal(t, 12, cfg.SearchTimeoutSeconds)
+	assert.Equal(t, 1, cfg.MinCompleteSources)
+
+	// Validation rejects invalid search_type.
+	_, err = svc.UpdateEMuleConfig(ctx, indexer.EMuleConfig{Enabled: true, SearchType: "bogus"})
+	require.Error(t, err)
+
+	// Save valid config with extension normalization.
+	saved, err := svc.UpdateEMuleConfig(ctx, indexer.EMuleConfig{
+		Enabled:              true,
+		ClientID:             "amule-1",
+		SearchType:           "all",
+		SearchTimeoutSeconds: 5,
+		MinCompleteSources:   1,
+		AllowedExtensions:    ".CBZ, cbr , .PDF",
+		IncludeInAutoSearch:  false,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "cbz,cbr,pdf", saved.AllowedExtensions)
+
+	// TestEMule reports connection & fallback capability cleanly.
+	msg, err := svc.TestEMule(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, msg, "aMule 3.2.0")
+	assert.Contains(t, msg, "HighID")
+	assert.Contains(t, msg, "fallback")
+
+	// FetchRSSFeed must NEVER hit aMule.
+	rels, err := svc.FetchRSSFeed(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, rels)
+	assert.Equal(t, int32(0), searchStarts.Load())
+
+	// AutoSearch=true must skip eMule when include_in_auto_search is false.
+	res, err := svc.SearchSmart(ctx, indexer.SearchOptions{Query: "Asterix 01", AutoSearch: true})
+	require.NoError(t, err)
+	assert.Empty(t, res.Releases)
+	assert.Equal(t, int32(0), searchStarts.Load())
+
+	// Interactive search falls back from "all" to "global", filters extensions & min sources, and cleans up search slot.
+	res, err = svc.SearchSmart(ctx, indexer.SearchOptions{Query: "Asterix 01", Smart: false})
+	require.NoError(t, err)
+	assert.Equal(t, "global", lastSearchType.Load())
+	assert.Equal(t, int32(1), searchStarts.Load())
+	assert.Equal(t, int32(1), searchDeletes.Load())
+	require.Len(t, res.Releases, 1)
+	r := res.Releases[0]
+	assert.Equal(t, "ed2k", r.Protocol)
+	assert.Equal(t, "eMule (aMule)", r.Indexer)
+	assert.Equal(t, "ed2k:0123456789abcdef0123456789abcdef", r.GUID)
+	assert.Equal(t, 5, r.Seeders)
+	assert.Equal(t, 20, r.Peers)
+	assert.Contains(t, r.DownloadURL, "ed2k://|file|")
+
+	// Enable search_all_supported and verify "all" is used + partial hits returned on timeout with cleanup.
+	supportAll.Store(true)
+	returnRunning.Store(true)
+	shortCtx, cancel := context.WithTimeout(ctx, 80*time.Millisecond)
+	defer cancel()
+	res, err = svc.SearchSmart(shortCtx, indexer.SearchOptions{Query: "Asterix 01", Smart: false})
+	require.NoError(t, err)
+	assert.Equal(t, "all", lastSearchType.Load())
+	assert.Equal(t, int32(2), searchStarts.Load())
+	assert.Equal(t, int32(2), searchDeletes.Load(), "search slot must be deleted even when context times out")
+	require.Len(t, res.Releases, 1)
+}

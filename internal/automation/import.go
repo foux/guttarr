@@ -1762,9 +1762,13 @@ func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, to
 					inheritedProtocol = "ddl"
 				}
 			} else if clientID != "" && s.downloaders != nil {
-				if cfg, cfgErr := s.downloaders.GetClient(ctx, clientID); cfgErr == nil && cfg != nil &&
-					(cfg.ClientType == "sabnzbd" || cfg.ClientType == "nzbget") && inheritedProtocol == "" {
-					inheritedProtocol = "usenet"
+				if cfg, cfgErr := s.downloaders.GetClient(ctx, clientID); cfgErr == nil && cfg != nil && inheritedProtocol == "" {
+					switch cfg.ClientType {
+					case "sabnzbd", "nzbget":
+						inheritedProtocol = "usenet"
+					case "amule":
+						inheritedProtocol = "ed2k"
+					}
 				}
 			}
 		}
@@ -2186,7 +2190,7 @@ func (s *Service) applyPostImportAction(ctx context.Context, clientID, downloadI
 	// Pre-validate local NZB cleanup safety BEFORE calling destructive client history removal
 	// so a protected or symlinked path aborts cleanly without leaving partial state.
 	if cfg, cfgErr := s.downloaders.GetClient(ctx, clientID); cfgErr == nil && cfg != nil &&
-		cfg.ClientType != "qbittorrent" && cfg.RemoveCompleted {
+		(cfg.ClientType == "sabnzbd" || cfg.ClientType == "nzbget") && cfg.RemoveCompleted {
 		if strings.TrimSpace(localPath) == "" {
 			return "", errors.New("missing local path for completed NZB cleanup")
 		}

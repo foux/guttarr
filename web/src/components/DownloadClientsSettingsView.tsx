@@ -20,7 +20,9 @@ export function DownloadClientsSettingsView({
   const modalSessionRef = useRef(0);
 
   const [name, setName] = useState('qBittorrent');
-  const [clientType, setClientType] = useState<'qbittorrent' | 'sabnzbd' | 'nzbget'>('qbittorrent');
+  const [clientType, setClientType] = useState<'qbittorrent' | 'sabnzbd' | 'nzbget' | 'amule'>(
+    'qbittorrent',
+  );
   const [url, setUrl] = useState('http://qbittorrent:8080');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -28,6 +30,9 @@ export function DownloadClientsSettingsView({
   const [category, setCategory] = useState('guttarr');
   const [postImportCategory, setPostImportCategory] = useState('');
   const [removeCompleted, setRemoveCompleted] = useState(true);
+  const [postImportAction, setPostImportAction] = useState<'clear_completed' | 'delete' | 'keep'>(
+    'clear_completed',
+  );
   const [priority, setPriority] = useState(1);
 
   const load = useCallback(async () => {
@@ -64,6 +69,7 @@ export function DownloadClientsSettingsView({
     setCategory('guttarr');
     setPostImportCategory('');
     setRemoveCompleted(true);
+    setPostImportAction('clear_completed');
     setPriority(clients.length + 1);
     setShowModal(true);
   }
@@ -81,12 +87,21 @@ export function DownloadClientsSettingsView({
     setApiKey('');
     setCategory(client.category || 'guttarr');
     setPostImportCategory(client.post_import_category || '');
-    setRemoveCompleted(client.client_type === 'qbittorrent' ? false : Boolean(client.remove_completed));
+    setRemoveCompleted(
+      client.client_type === 'sabnzbd' || client.client_type === 'nzbget'
+        ? Boolean(client.remove_completed)
+        : false,
+    );
+    setPostImportAction(
+      client.post_import_action === 'delete' || client.post_import_action === 'keep'
+        ? client.post_import_action
+        : 'clear_completed',
+    );
     setPriority(client.priority || 1);
     setShowModal(true);
   }
 
-  function onTypeChange(next: 'qbittorrent' | 'sabnzbd' | 'nzbget') {
+  function onTypeChange(next: 'qbittorrent' | 'sabnzbd' | 'nzbget' | 'amule') {
     setClientType(next);
     if (next === 'qbittorrent') {
       setName('qBittorrent');
@@ -97,6 +112,12 @@ export function DownloadClientsSettingsView({
       setUrl('http://sabnzbd:8080');
       setPostImportCategory('');
       setRemoveCompleted(true);
+    } else if (next === 'amule') {
+      setName('aMule');
+      setUrl('http://amule:4711');
+      setPostImportCategory('');
+      setRemoveCompleted(false);
+      setPostImportAction('clear_completed');
     } else {
       setName('NZBGet');
       setUrl('http://nzbget:6789');
@@ -114,6 +135,7 @@ export function DownloadClientsSettingsView({
     setSaving(true);
     try {
       let saved: DownloadClientInfo;
+      const isUsenet = clientType === 'sabnzbd' || clientType === 'nzbget';
       if (editingClient) {
         saved = await api.updateDownloadClient(editingClient.id, {
           name,
@@ -123,7 +145,8 @@ export function DownloadClientsSettingsView({
           api_key: apiKey,
           category,
           post_import_category: clientType === 'qbittorrent' ? postImportCategory : '',
-          remove_completed: clientType !== 'qbittorrent' ? removeCompleted : false,
+          remove_completed: isUsenet ? removeCompleted : false,
+          post_import_action: clientType === 'amule' ? postImportAction : '',
           priority,
           enabled: editingClient.enabled,
         });
@@ -137,7 +160,8 @@ export function DownloadClientsSettingsView({
           api_key: apiKey,
           category,
           post_import_category: clientType === 'qbittorrent' ? postImportCategory : '',
-          remove_completed: clientType !== 'qbittorrent' ? removeCompleted : false,
+          remove_completed: isUsenet ? removeCompleted : false,
+          post_import_action: clientType === 'amule' ? postImportAction : '',
           priority,
           enabled: true,
         });
@@ -201,7 +225,8 @@ export function DownloadClientsSettingsView({
             </span>
           </div>
           <p className="mt-1 text-xs text-zinc-400">
-            Configure qBittorrent, SABnzbd, and NZBGet connections with post-import handling.
+            Configure qBittorrent, SABnzbd, NZBGet, and aMule (amuleapi v1) connections with
+            post-import handling.
           </p>
         </div>
         {isAdmin && (
@@ -224,7 +249,7 @@ export function DownloadClientsSettingsView({
 
       {clients.length === 0 ? (
         <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 p-8 text-center text-xs text-zinc-400">
-          No download clients configured yet. Add qBittorrent, SABnzbd, or NZBGet.
+          No download clients configured yet. Add qBittorrent, SABnzbd, NZBGet, or aMule.
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -235,7 +260,13 @@ export function DownloadClientsSettingsView({
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="truncate text-sm font-semibold text-white">{c.name}</h3>
-                <span className="shrink-0 rounded-full bg-zinc-800 px-2 py-0.5 font-mono text-[10.5px] uppercase text-amber-400">
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10.5px] uppercase ${
+                    c.client_type === 'amule'
+                      ? 'border border-violet-500/35 bg-violet-500/15 text-violet-300'
+                      : 'bg-zinc-800 text-amber-400'
+                  }`}
+                >
                   {c.client_type}
                 </span>
               </div>
@@ -254,6 +285,20 @@ export function DownloadClientsSettingsView({
                   ) : (
                     <span className="inline-flex items-center rounded-lg border border-zinc-700 bg-zinc-800/70 px-2.5 py-1 text-[11px] text-zinc-400">
                       Post-import category: none
+                    </span>
+                  )
+                ) : c.client_type === 'amule' ? (
+                  c.post_import_action === 'delete' ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-orange-500/35 bg-orange-500/15 px-2.5 py-1 text-[11px] font-medium text-orange-300">
+                      ⚠ Remove &amp; delete from Incoming
+                    </span>
+                  ) : c.post_import_action === 'keep' ? (
+                    <span className="inline-flex items-center rounded-lg border border-zinc-700 bg-zinc-800/70 px-2.5 py-1 text-[11px] text-zinc-400">
+                      Keep in completed queue
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
+                      ✓ Clear completed (keep sharing)
                     </span>
                   )
                 ) : c.remove_completed ? (
@@ -339,12 +384,15 @@ export function DownloadClientsSettingsView({
                 aria-label="Client Type"
                 value={clientType}
                 disabled={Boolean(editingClient)}
-                onChange={(e) => onTypeChange(e.target.value as 'qbittorrent' | 'sabnzbd' | 'nzbget')}
+                onChange={(e) =>
+                  onTypeChange(e.target.value as 'qbittorrent' | 'sabnzbd' | 'nzbget' | 'amule')
+                }
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <option value="qbittorrent">qBittorrent (Torrent)</option>
                 <option value="sabnzbd">SABnzbd (Usenet)</option>
                 <option value="nzbget">NZBGet (Usenet)</option>
+                <option value="amule">aMule (eD2k — amuleapi v1)</option>
               </select>
               <input
                 type="text"
@@ -354,14 +402,22 @@ export function DownloadClientsSettingsView({
                 onChange={(e) => setName(e.target.value)}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
               />
-              <input
-                type="url"
-                required
-                placeholder="http://qbittorrent:8080"
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
-              />
+              <div className="space-y-1">
+                <input
+                  type="url"
+                  required
+                  placeholder={clientType === 'amule' ? 'http://amule:4711' : 'http://qbittorrent:8080'}
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
+                />
+                {clientType === 'amule' && (
+                  <p className="text-[11px] text-zinc-500">
+                    Base URL of the <code className="font-mono text-zinc-400">amuleapi</code> v1
+                    REST service (default port 4711 on aMule 3.1+).
+                  </p>
+                )}
+              </div>
               {clientType === 'sabnzbd' ? (
                 <input
                   type="password"
@@ -371,6 +427,24 @@ export function DownloadClientsSettingsView({
                   onChange={(e) => setApiKey(e.target.value)}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
                 />
+              ) : clientType === 'amule' ? (
+                <div className="space-y-1">
+                  <input
+                    type="password"
+                    required={!editingClient}
+                    placeholder={
+                      editingClient
+                        ? 'Leave blank to keep password'
+                        : 'aMule WebUI / amuleapi password'
+                    }
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
+                  />
+                  <p className="text-[11px] text-zinc-500">
+                    amuleapi v1 authenticates with a single admin password (no username required).
+                  </p>
+                </div>
               ) : (
                 <div className="grid grid-cols-2 gap-2">
                   <input
@@ -428,6 +502,48 @@ export function DownloadClientsSettingsView({
                       Moves completed torrents to this qBittorrent category after a clean import so
                       they keep seeding outside Guttarr&apos;s queue.
                     </p>
+                  </div>
+                ) : clientType === 'amule' ? (
+                  <div className="space-y-2">
+                    {[
+                      {
+                        value: 'clear_completed' as const,
+                        title: 'Clear completed & keep sharing (Recommended)',
+                        desc: 'Acknowledges the completed transfer in aMule queue while preserving the file in Incoming (hardlink-safe).',
+                      },
+                      {
+                        value: 'delete' as const,
+                        title: 'Remove & delete file from Incoming',
+                        desc: 'Stops sharing and deletes the completed file from aMule after a clean import.',
+                      },
+                      {
+                        value: 'keep' as const,
+                        title: 'Keep in completed queue',
+                        desc: 'Leaves completed entries untouched in aMule.',
+                      },
+                    ].map((opt) => (
+                      <label
+                        key={opt.value}
+                        className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 transition ${
+                          postImportAction === opt.value
+                            ? 'border-violet-500/40 bg-violet-500/10'
+                            : 'border-zinc-800 bg-zinc-900/50 hover:border-zinc-700'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="amule-post-import"
+                          value={opt.value}
+                          checked={postImportAction === opt.value}
+                          onChange={() => setPostImportAction(opt.value)}
+                          className="mt-0.5 accent-amber-500"
+                        />
+                        <div>
+                          <div className="font-medium text-zinc-200">{opt.title}</div>
+                          <p className="mt-0.5 text-[11px] text-zinc-500">{opt.desc}</p>
+                        </div>
+                      </label>
+                    ))}
                   </div>
                 ) : (
                   <label className="flex cursor-pointer items-start gap-2.5">

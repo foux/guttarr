@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/guttarr/guttarr/internal/amule"
 	"github.com/guttarr/guttarr/internal/netutil"
 	"github.com/guttarr/guttarr/internal/redact"
 	"github.com/guttarr/guttarr/internal/secretbox"
@@ -78,6 +79,7 @@ type SearchOptions struct {
 	IssueID     string
 	IssueNumber string
 	Smart       bool
+	AutoSearch  bool
 }
 
 // SearchResult contains deduplicated ranked releases and the list of executed queries.
@@ -92,6 +94,9 @@ type Service struct {
 	client                *http.Client
 	secrets               *secretbox.Box
 	allowPrivateGetComics bool
+	emuleSessions         *amule.SessionManager
+	emuleSem              chan struct{}
+	emulePollInterval     time.Duration
 }
 
 // SetAllowPrivateGetComicsForTest disables public-IP enforcement on GetComics requests in unit tests.
@@ -110,7 +115,13 @@ func NewService(db *sql.DB, httpClient *http.Client) *Service {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 25 * time.Second}
 	}
-	return &Service{db: db, client: httpClient}
+	return &Service{
+		db:                db,
+		client:            httpClient,
+		emuleSessions:     amule.NewSessionManager(httpClient),
+		emuleSem:          make(chan struct{}, maxEMuleConcurrent),
+		emulePollInterval: time.Second,
+	}
 }
 
 // GetProwlarrConfig returns the Prowlarr config (internal includes APIKey).
@@ -520,6 +531,17 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 		gcCfg = loadedGC
 	}
 
+	var emuleCfg *EMuleConfig
+	var emuleClient *amuleClientRow
+	if loadedEM, emErr := s.GetEMuleConfig(ctx); emErr == nil && loadedEM.Enabled {
+		if !opts.AutoSearch || loadedEM.IncludeInAutoSearch {
+			if cl, clErr := s.resolveAMuleClient(ctx, loadedEM.ClientID); clErr == nil && cl != nil {
+				emuleCfg = loadedEM
+				emuleClient = cl
+			}
+		}
+	}
+
 	manualIndexers := make([]manualIndexerRow, 0)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT name, protocol, url, api_key, categories
@@ -570,6 +592,11 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 			if gcCfg != nil {
 				if gcRels, err := s.searchGetComics(ctx, gcCfg, qStr); err == nil {
 					batch = append(batch, gcRels...)
+				}
+			}
+			if emuleCfg != nil && emuleClient != nil && idx < maxEMuleQueriesPerRun {
+				if emRels, err := s.searchEMule(ctx, emuleCfg, emuleClient, qStr); err == nil {
+					batch = append(batch, emRels...)
 				}
 			}
 			for i := range batch {

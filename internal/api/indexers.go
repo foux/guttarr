@@ -20,6 +20,22 @@ type GetComicsConfigOutput struct {
 	Body *indexer.GetComicsConfig
 }
 
+type EMuleConfigOutput struct {
+	Body *indexer.EMuleConfig
+}
+
+type UpdateEMuleInput struct {
+	Body struct {
+		Enabled              bool   `json:"enabled"`
+		ClientID             string `json:"client_id,omitempty"`
+		SearchType           string `json:"search_type,omitempty" enum:"all,global,kad,local,"`
+		SearchTimeoutSeconds int    `json:"search_timeout_seconds,omitempty"`
+		MinCompleteSources   *int   `json:"min_complete_sources,omitempty"`
+		AllowedExtensions    string `json:"allowed_extensions,omitempty"`
+		IncludeInAutoSearch  *bool  `json:"include_in_auto_search,omitempty"`
+	}
+}
+
 type UpdateGetComicsInput struct {
 	Body struct {
 		Enabled           bool   `json:"enabled"`
@@ -355,6 +371,92 @@ func (s *Server) registerIndexerRoutes() {
 			return nil, err
 		}
 		msg, err := s.indexers.TestGetComics(ctx)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		out := &MessageOutput{}
+		out.Body.OK = true
+		out.Body.Message = msg
+		return out, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "get-emule-config",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/settings/emule",
+		Summary:     "Get eMule (aMule) search source settings",
+		Tags:        []string{"Indexers"},
+	}, func(ctx context.Context, _ *struct{}) (*EMuleConfigOutput, error) {
+		if _, err := requireAuth(ctx); err != nil {
+			return nil, err
+		}
+		cfg, err := s.indexers.GetEMuleConfig(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to load eMule config", err)
+		}
+		return &EMuleConfigOutput{Body: cfg}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "update-emule-config",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/settings/emule",
+		Summary:     "Update eMule (aMule) search source settings (admin)",
+		Tags:        []string{"Indexers"},
+	}, func(ctx context.Context, in *UpdateEMuleInput) (*EMuleConfigOutput, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		existing, err := s.indexers.GetEMuleConfig(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to load eMule config", err)
+		}
+		searchType := existing.SearchType
+		if strings.TrimSpace(in.Body.SearchType) != "" {
+			searchType = in.Body.SearchType
+		}
+		timeout := existing.SearchTimeoutSeconds
+		if in.Body.SearchTimeoutSeconds > 0 {
+			timeout = in.Body.SearchTimeoutSeconds
+		}
+		minSources := existing.MinCompleteSources
+		if in.Body.MinCompleteSources != nil {
+			minSources = *in.Body.MinCompleteSources
+		}
+		exts := existing.AllowedExtensions
+		if strings.TrimSpace(in.Body.AllowedExtensions) != "" {
+			exts = in.Body.AllowedExtensions
+		}
+		includeAuto := existing.IncludeInAutoSearch
+		if in.Body.IncludeInAutoSearch != nil {
+			includeAuto = *in.Body.IncludeInAutoSearch
+		}
+		saved, err := s.indexers.UpdateEMuleConfig(ctx, indexer.EMuleConfig{
+			Enabled:              in.Body.Enabled,
+			ClientID:             in.Body.ClientID,
+			SearchType:           searchType,
+			SearchTimeoutSeconds: timeout,
+			MinCompleteSources:   minSources,
+			AllowedExtensions:    exts,
+			IncludeInAutoSearch:  includeAuto,
+		})
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return &EMuleConfigOutput{Body: saved}, nil
+	})
+
+	huma.Register(s.api, huma.Operation{
+		OperationID: "test-emule",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/settings/emule/test",
+		Summary:     "Test eMule (aMule) search connectivity and capabilities (admin)",
+		Tags:        []string{"Indexers"},
+	}, func(ctx context.Context, _ *struct{}) (*MessageOutput, error) {
+		if _, err := requireAdmin(ctx); err != nil {
+			return nil, err
+		}
+		msg, err := s.indexers.TestEMule(ctx)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}

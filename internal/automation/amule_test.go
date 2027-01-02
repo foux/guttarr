@@ -1,0 +1,219 @@
+package automation_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/guttarr/guttarr/internal/automation"
+	"github.com/guttarr/guttarr/internal/database"
+	"github.com/guttarr/guttarr/internal/downloader"
+	"github.com/guttarr/guttarr/internal/files"
+	"github.com/guttarr/guttarr/internal/indexer"
+	"github.com/guttarr/guttarr/internal/library"
+	"github.com/guttarr/guttarr/internal/metadata"
+	"github.com/guttarr/guttarr/internal/rootfolder"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestAutoImportAMuleClearCompletedAndDeleteModes(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "amule-auto.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	libDir := filepath.Join(tmp, "library")
+	incomingDir := filepath.Join(tmp, "amule-incoming")
+	require.NoError(t, os.MkdirAll(libDir, 0o755))
+	require.NoError(t, os.MkdirAll(incomingDir, 0o755))
+
+	rfSvc := rootfolder.NewService(db)
+	rf, err := rfSvc.Create(ctx, rootfolder.CreateInput{
+		Name:                  "BDs",
+		Path:                  libDir,
+		MediaType:             "bd",
+		DefaultNamingTemplate: "{Series Title} - T{Issue:00}.{Ext}",
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(libDir, "Alix"), 0o755))
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
+		VALUES ('ser-alix', ?, 'Alix', 'Alix', 'alix', 'bd', 'bedetheque', 'continuing', 'Casterman', 1948, 1, ?, ?)`,
+		rf.ID, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-1', 'ser-alix', '1', 1, 'volume', 'Tome 1', '1956-01-01', 1, 'wanted', ?, ?),
+		       ('iss-2', 'ser-alix', '2', 2, 'volume', 'Tome 2', '1957-01-01', 1, 'wanted', ?, ?)`,
+		now, now, now, now)
+	require.NoError(t, err)
+
+	hash1 := "11111111111111111111111111111111"
+	hash2 := "22222222222222222222222222222222"
+	file1 := filepath.Join(incomingDir, "Alix.T01.FR.cbz")
+	file2 := filepath.Join(incomingDir, "Alix.T02.FR.cbz")
+	createMinimalCBZ(t, file1)
+	createMinimalCBZ(t, file2)
+
+	var mu sync.Mutex
+	activeHash := hash1
+	activeName := "Alix.T01.FR.cbz"
+	var cleared []string
+	var deleted []string
+	var searchCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		curHash := activeHash
+		curName := activeName
+		mu.Unlock()
+
+		switch {
+		case r.URL.Path == "/api/v1/auth/login":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":      "tok",
+				"role":       "admin",
+				"expires_at": time.Now().Add(time.Hour).Unix(),
+			})
+		case r.URL.Path == "/api/v1/categories":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"categories": []map[string]any{
+					{"index": 0, "name": "Default", "save_path": incomingDir},
+					{"index": 2, "name": "guttarr", "save_path": incomingDir},
+				},
+			})
+		case r.URL.Path == "/api/v1/downloads" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"downloads": []map[string]any{
+					{
+						"hash":           curHash,
+						"name":           curName,
+						"size_bytes":     1024,
+						"status":         "completed",
+						"category_index": 2,
+						"progress":       map[string]any{"percent": 100.0},
+					},
+				},
+			})
+		case r.URL.Path == "/api/v1/downloads/"+curHash && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ecid":      uint32(99),
+				"hash":      curHash,
+				"name":      curName,
+				"directory": incomingDir,
+				"status":    "completed",
+			})
+		case r.URL.Path == "/api/v1/downloads_clear_completed" && r.Method == http.MethodPost:
+			var body map[string]string
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			mu.Lock()
+			cleared = append(cleared, body["hash"])
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []map[string]any{{"id": body["hash"], "ok": true}}})
+		case r.URL.Path == "/api/v1/downloads/"+hash2 && r.Method == http.MethodDelete:
+			var body struct {
+				ConfirmedTarget map[string]any `json:"confirmed_target"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.Equal(t, float64(99), body.ConfirmedTarget["ecid"])
+			assert.Equal(t, "completed", body.ConfirmedTarget["status"])
+			mu.Lock()
+			deleted = append(deleted, hash2)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/api/v1/search":
+			searchCalls.Add(1)
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{"search_id": 1, "state": "running"})
+		case r.Method == http.MethodDelete && len(r.URL.Path) > len("/api/v1/search/"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dlSvc := downloader.NewService(db, srv.Client())
+	idxSvc := indexer.NewService(db, srv.Client())
+	idxSvc.SetEMulePollIntervalForTest(10 * time.Millisecond)
+	fileSvc := files.NewService(db, nil)
+	metaMgr := metadata.NewManager(db, nil)
+	libSvc := library.NewService(db, metaMgr)
+	autoSvc := automation.NewService(db, libSvc, fileSvc, idxSvc, dlSvc, nil, nil)
+
+	client, err := dlSvc.CreateClient(ctx, downloader.ClientConfig{
+		Name:             "aMule",
+		ClientType:       "amule",
+		URL:              srv.URL,
+		Password:         "pw",
+		Category:         "guttarr",
+		PostImportAction: "clear_completed",
+		Priority:         1,
+		Enabled:          true,
+	})
+	require.NoError(t, err)
+
+	// Enable eMule search with include_in_auto_search = false -> search_wanted must skip it.
+	_, err = idxSvc.UpdateEMuleConfig(ctx, indexer.EMuleConfig{
+		Enabled:              true,
+		ClientID:             client.ID,
+		SearchType:           "global",
+		SearchTimeoutSeconds: 5,
+		MinCompleteSources:   1,
+		AllowedExtensions:    "cbz",
+		IncludeInAutoSearch:  false,
+	})
+	require.NoError(t, err)
+
+	_, err = autoSvc.RunTaskNow(ctx, "search_wanted")
+	require.NoError(t, err)
+	assert.Equal(t, int32(0), searchCalls.Load(), "search_wanted must skip eMule when include_in_auto_search is false")
+
+	// Auto-import #1 under clear_completed -> imports file, records protocol='ed2k', calls clear_completed, keeps Incoming file.
+	_, err = autoSvc.RunTaskNow(ctx, "import_completed")
+	require.NoError(t, err)
+	assert.Equal(t, []string{hash1}, cleared)
+	_, statErr := os.Stat(file1)
+	assert.NoError(t, statErr, "clear_completed must keep the file in Incoming for sharing")
+	_, libErr := os.Stat(filepath.Join(libDir, "Alix", "Alix - T01.cbz"))
+	assert.NoError(t, libErr)
+
+	var histProto string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT protocol FROM download_history WHERE issue_id = 'iss-1' LIMIT 1").Scan(&histProto))
+	assert.Equal(t, "ed2k", histProto)
+
+	// Switch to delete mode and import #2 -> calls DELETE /api/v1/downloads/{hash} with confirmed_target,
+	// and does NOT delete the file locally via Guttarr's NZB cleanup path.
+	_, err = dlSvc.UpdateClient(ctx, client.ID, downloader.ClientConfig{
+		Name:             "aMule",
+		URL:              srv.URL,
+		Category:         "guttarr",
+		PostImportAction: "delete",
+		Priority:         1,
+		Enabled:          true,
+	})
+	require.NoError(t, err)
+	mu.Lock()
+	activeHash = hash2
+	activeName = "Alix.T02.FR.cbz"
+	mu.Unlock()
+
+	_, err = autoSvc.RunTaskNow(ctx, "import_completed")
+	require.NoError(t, err)
+	assert.Equal(t, []string{hash2}, deleted)
+	_, statErr = os.Stat(file2)
+	assert.NoError(t, statErr, "amule delete delegates removal to aMule API instead of Guttarr local NZB deletion")
+	_, libErr = os.Stat(filepath.Join(libDir, "Alix", "Alix - T02.cbz"))
+	assert.NoError(t, libErr)
+}
