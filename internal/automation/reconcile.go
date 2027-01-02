@@ -279,10 +279,16 @@ func queueItemCoversIssue(
 		if !releaseTitlesExactMatch(h.releaseTitle, pq.item.Title) {
 			continue
 		}
-		hasExactHistoryTitle = true
 		if historyStatusFilter != "" && h.status != historyStatusFilter {
+			// A status-excluded exact-title row for another issue still proves this download
+			// belongs to that sibling, so keep blocking fuzzy matches. Ignore excluded rows
+			// for the same issue so an older 'imported' entry does not hide a newer fuzzy grab.
+			if !historyRowCoversIssue(h, iss) {
+				hasExactHistoryTitle = true
+			}
 			continue
 		}
+		hasExactHistoryTitle = true
 		if historyRowCoversIssue(h, iss) {
 			return true
 		}

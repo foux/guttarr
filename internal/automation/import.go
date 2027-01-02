@@ -144,8 +144,15 @@ func releaseTitlesConflict(cleanA, cleanB string) bool {
 		}
 	case pa.IssueNumberInferred && pb.IssueNumberInferred:
 		if prefix := commonLeadingTokenPrefix(normalizeForMatch(cleanA), normalizeForMatch(cleanB)); prefix != "" {
-			pa = indexer.ResolveParsedForSeries(cleanA, pa, prefix)
-			pb = indexer.ResolveParsedForSeries(cleanB, pb, prefix)
+			ra := indexer.ResolveParsedForSeries(cleanA, pa, prefix)
+			rb := indexer.ResolveParsedForSeries(cleanB, pb, prefix)
+			// Only adopt the prefix-resolved numbers when both titles still resolve to explicit
+			// issue numbers after the shared prefix (e.g. "James Bond 007 001" vs "002"), so a
+			// shared prefix that consumes the issue number itself (e.g. "Saga 001.5" vs "001.6"
+			// or "Saga 001" vs "Saga 001 (TPB)") never clears the parsed issue markers.
+			if hasExplicitIssueNumber(ra.IssueNumber) && hasExplicitIssueNumber(rb.IssueNumber) {
+				pa, pb = ra, rb
+			}
 		}
 	}
 

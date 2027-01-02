@@ -154,6 +154,18 @@ func TestTitlesOverlap(t *testing.T) {
 			b:    "Saga #1.5 (2026)",
 			want: false,
 		},
+		{
+			name: "inferred decimal issues sharing integer prefix",
+			a:    "Saga 001.5 (2026)",
+			b:    "Saga 001.6 (2026)",
+			want: false,
+		},
+		{
+			name: "inferred single issue vs collected TPB with same number",
+			a:    "Saga 001 (2026)",
+			b:    "Saga 001 (2026) (TPB)",
+			want: false,
+		},
 	}
 
 	for _, tc := range tests {
@@ -188,4 +200,32 @@ func TestMatchDownloadHistoryFromEntriesDoesNotMatchDecimalForPack(t *testing.T)
 	sid, iid := matchDownloadHistoryFromEntries(history, "Saga #1-5 (2026)")
 	assert.Equal(t, "ser-pack", sid)
 	assert.Equal(t, "", iid)
+}
+
+func TestQueueItemCoversIssueStatusExcludedExactHistory(t *testing.T) {
+	noIssues := func(string) []issueCandidateRow { return nil }
+
+	// Case 1: An older 'imported' row for the SAME issue with the exact queue title must NOT
+	// hide the issue's newer fuzzy-matching 'grabbed' row during the active-queue ("grabbed") pass.
+	issSame := downloadingIssueRow{id: "iss-1", seriesID: "ser-1", number: "1", normNum: "1"}
+	pqSame := preparedQueueItem{
+		item: EnrichedQueueItem{Title: "The Lost Chapter (2026)"},
+	}
+	historySame := []reconcileHistoryRow{
+		{id: "h-new", seriesID: "ser-1", issueID: "iss-1", releaseTitle: "The Lost Chapter (2026) [CBZ]", status: "grabbed"},
+		{id: "h-old", seriesID: "ser-1", issueID: "iss-1", releaseTitle: "The Lost Chapter (2026)", status: "imported"},
+	}
+	assert.True(t, queueItemCoversIssue(pqSame, issSame, historySame, "grabbed", noIssues))
+
+	// Case 2: An 'imported' row for a DIFFERENT sibling issue with the exact queue title must
+	// still prevent a fuzzy-overlapping 'grabbed' row of this issue from claiming that download.
+	issSib := downloadingIssueRow{id: "cap-a", seriesID: "ser-cap", number: "A", normNum: "a"}
+	pqSib := preparedQueueItem{
+		item: EnrichedQueueItem{Title: "The Long Adventures of Captain Morgan - L'Étoile du Soir (2025)"},
+	}
+	historySib := []reconcileHistoryRow{
+		{id: "h-a", seriesID: "ser-cap", issueID: "cap-a", releaseTitle: "The Long Adventures of Captain Morgan - L'Étoile du Matin (2025)", status: "grabbed"},
+		{id: "h-b", seriesID: "ser-cap", issueID: "cap-b", releaseTitle: "The Long Adventures of Captain Morgan - L'Étoile du Soir (2025)", status: "imported"},
+	}
+	assert.False(t, queueItemCoversIssue(pqSib, issSib, historySib, "grabbed", noIssues))
 }
