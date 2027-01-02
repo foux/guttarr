@@ -435,3 +435,87 @@ func TestMatchBookFileRestoresReplacedFileOnDBFailure(t *testing.T) {
 	_, newStatErr := os.Stat(newFile)
 	assert.NoError(t, newStatErr)
 }
+
+func TestMatchBookFileRestoresAsUnmatchedWhenRecycleBinFails(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "match-rb-fail.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	rootDir := t.TempDir()
+	recycleDir := t.TempDir()
+	rf, err := rootfolder.NewService(db).Create(ctx, rootfolder.CreateInput{
+		Name:      "BDs",
+		Path:      rootDir,
+		MediaType: "bd",
+	})
+	require.NoError(t, err)
+
+	fileSvc := files.NewService(db)
+	cfg, err := fileSvc.GetSettings(ctx)
+	require.NoError(t, err)
+	cfg.RecycleBinEnabled = true
+	cfg.RecycleBinPath = recycleDir
+	_, err = fileSvc.UpdateSettings(ctx, *cfg)
+	require.NoError(t, err)
+
+	// Obstruct the series subfolder inside Recycle Bin with a regular file so MkdirAll fails.
+	require.NoError(t, os.WriteFile(filepath.Join(recycleDir, "Blocked (2020)"), []byte("obstruction"), 0o644))
+
+	now := time.Now().UTC()
+	libSvc := library.NewService(db, metadata.NewManager(db, nil))
+
+	seriesDir := filepath.Join(rootDir, "Blocked (2020)")
+	require.NoError(t, os.MkdirAll(seriesDir, 0o755))
+	oldFile := filepath.Join(seriesDir, "Blocked - T01.cbz")
+	newFile := filepath.Join(seriesDir, "Blocked 001 (2020).cbz")
+	require.NoError(t, os.WriteFile(oldFile, []byte("PK\x03\x04old"), 0o644))
+	require.NoError(t, os.WriteFile(newFile, []byte("PK\x03\x04new"), 0o644))
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, status, monitored, start_year, publisher, primary_metadata_provider, created_at, updated_at)
+		VALUES ('ser-blk', ?, 'Blocked (2020)', 'Blocked', 'blocked', 'bd', 'continuing', 1, 2020, 'Dargaud', 'bedetheque', ?, ?)`,
+		rf.ID, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, title, issue_type, monitored, status, created_at, updated_at)
+		VALUES ('iss-1', 'ser-blk', '1', 1, 'Tome 1', 'volume', 1, 'downloaded', ?, ?)`,
+		now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO book_files (id, series_id, issue_id, relative_path, format, size_bytes, created_at)
+		VALUES
+			('bf-old', 'ser-blk', 'iss-1', 'Blocked - T01.cbz', 'cbz', 7, ?),
+			('bf-new', 'ser-blk', NULL, 'Blocked 001 (2020).cbz', 'cbz', 7, ?)`,
+		now, now)
+	require.NoError(t, err)
+
+	res, err := libSvc.MatchBookFile(ctx, "bf-new", library.MatchBookFileInput{
+		IssueID:         "iss-1",
+		ReplaceExisting: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "iss-1", res.BookFile.IssueID)
+	require.NotEmpty(t, res.Warnings)
+	assert.Contains(t, res.Warnings[0], "restored as unmatched")
+
+	// Old file must be restored at its original path (no hidden stage file left behind)
+	// and tracked as manually unmatched so it remains visible and survives ScanSeries.
+	_, err = os.Stat(oldFile)
+	assert.NoError(t, err)
+	entries, err := os.ReadDir(seriesDir)
+	require.NoError(t, err)
+	assert.Len(t, entries, 2, "no hidden stage files should remain in series directory")
+
+	detail, err := libSvc.GetSeries(ctx, "ser-blk")
+	require.NoError(t, err)
+	require.Len(t, detail.UnmatchedFiles, 1)
+	assert.Equal(t, "Blocked - T01.cbz", detail.UnmatchedFiles[0].RelativePath)
+
+	_, err = libSvc.ScanSeries(ctx, "ser-blk")
+	require.NoError(t, err)
+	detailAfterScan, err := libSvc.GetSeries(ctx, "ser-blk")
+	require.NoError(t, err)
+	require.Len(t, detailAfterScan.UnmatchedFiles, 1, "restored file must stay unmatched across ScanSeries")
+	assert.Equal(t, "Blocked - T01.cbz", detailAfterScan.UnmatchedFiles[0].RelativePath)
+}

@@ -140,6 +140,10 @@ func (s *Service) MatchBookFile(ctx context.Context, bookFileID string, in Match
 	type existingRow struct {
 		id           string
 		relativePath string
+		format       string
+		sizeBytes    int64
+		pageCount    int
+		isHardlinked int
 		relOS        string
 		absPath      string
 		stagedRelOS  string
@@ -148,7 +152,7 @@ func (s *Service) MatchBookFile(ctx context.Context, bookFileID string, in Match
 		staged       bool
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, relative_path
+		SELECT id, relative_path, format, size_bytes, page_count, is_hardlinked
 		FROM book_files
 		WHERE issue_id = ? AND series_id = ? AND id != ?`,
 		targetIssueID, bf.SeriesID, bf.ID,
@@ -159,7 +163,7 @@ func (s *Service) MatchBookFile(ctx context.Context, bookFileID string, in Match
 	existingFiles := make([]existingRow, 0)
 	for rows.Next() {
 		var r existingRow
-		if scanErr := rows.Scan(&r.id, &r.relativePath); scanErr != nil {
+		if scanErr := rows.Scan(&r.id, &r.relativePath, &r.format, &r.sizeBytes, &r.pageCount, &r.isHardlinked); scanErr != nil {
 			_ = rows.Close()
 			return nil, scanErr
 		}
@@ -284,19 +288,44 @@ func (s *Service) MatchBookFile(ctx context.Context, bookFileID string, in Match
 	committed = true
 
 	// Post-commit cleanup of staged replaced files: recycle with original base filename or unlink via seriesRoot.
+	// If cleanup fails, restore the staged archive to its original filename and re-track it as
+	// manually unmatched so no hidden extensionless stage file is left orphaned on disk.
 	var warnings []string
+	restoreAsUnmatched := func(ef existingRow, cleanupErr error, action string) {
+		if renErr := os.Rename(ef.stagedAbs, ef.absPath); renErr != nil {
+			warnings = append(warnings, fmt.Sprintf("failed to %s replaced file %s (%v) and failed to restore from %s (%v)", action, ef.relativePath, cleanupErr, ef.stagedRelOS, renErr))
+			return
+		}
+		if _, dbErr := s.db.ExecContext(ctx, `
+			INSERT INTO book_files (id, series_id, issue_id, manually_unmatched, relative_path, format, size_bytes, page_count, is_hardlinked, created_at)
+			VALUES (?, ?, NULL, 1, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(series_id, relative_path) DO UPDATE SET
+				issue_id = NULL,
+				manually_unmatched = 1,
+				format = excluded.format,
+				size_bytes = excluded.size_bytes,
+				page_count = excluded.page_count,
+				is_hardlinked = excluded.is_hardlinked`,
+			ef.id, bf.SeriesID, ef.relativePath, ef.format, ef.sizeBytes, ef.pageCount, ef.isHardlinked, now,
+		); dbErr != nil {
+			warnings = append(warnings, fmt.Sprintf("failed to %s replaced file %s (%v); restored on disk but DB re-track failed (%v)", action, ef.relativePath, cleanupErr, dbErr))
+			return
+		}
+		warnings = append(warnings, fmt.Sprintf("failed to %s replaced file %s (%v); restored as unmatched file", action, ef.relativePath, cleanupErr))
+	}
+
 	for _, ef := range existingFiles {
 		if !ef.staged {
 			continue
 		}
 		recycled, _, rbErr := files.MoveFileToRecycleBin(ctx, s.db, ef.stagedAbs, folderName, filepath.Base(ef.relativePath))
 		if rbErr != nil {
-			warnings = append(warnings, fmt.Sprintf("failed to move replaced file %s to recycle bin: %v", ef.relativePath, rbErr))
+			restoreAsUnmatched(ef, rbErr, "move to recycle bin")
 			continue
 		}
 		if !recycled {
 			if rmErr := seriesRoot.Remove(ef.stagedRelOS); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-				warnings = append(warnings, fmt.Sprintf("failed to remove staged replaced file %s: %v", ef.relativePath, rmErr))
+				restoreAsUnmatched(ef, rmErr, "remove")
 			}
 		}
 	}
