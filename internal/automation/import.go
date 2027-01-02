@@ -102,15 +102,70 @@ func formatPreferenceRank(ext string) int {
 	}
 }
 
+// releaseTitlesConflict reports whether two cleaned release/download titles explicitly identify
+// incompatible issues, issue types, or pack ranges (e.g. "#1" vs "#2", "#1" vs "#10",
+// "#1-5" vs "#1-10", "#1-10" vs "#1", "#1" vs "HS1", or "#1" vs "Vol. 1 (TPB)").
+func releaseTitlesConflict(cleanA, cleanB string) bool {
+	pa := indexer.ParseReleaseTitle(cleanA)
+	pb := indexer.ParseReleaseTitle(cleanB)
+
+	if pa.IsPack && pb.IsPack {
+		if pa.PackEnd > pa.PackStart && pb.PackEnd > pb.PackStart {
+			return pa.PackStart != pb.PackStart || pa.PackEnd != pb.PackEnd
+		}
+		return false
+	}
+
+	if pa.IsPack != pb.IsPack {
+		other := pb
+		if !pa.IsPack {
+			other = pa
+		}
+		if other.IssueType == "special" {
+			return true
+		}
+		if other.IssueType == "volume" && other.IssueNumber != "" {
+			return true
+		}
+		if other.IssueType == "omnibus" && other.IssueNumber != "" && other.IssueNumber != "INT" {
+			return true
+		}
+		return false
+	}
+
+	if pa.IssueNumber != "" && pb.IssueNumber != "" {
+		if pa.IssueType != pb.IssueType {
+			return true
+		}
+		if normalizeIssueKey(pa.IssueNumber) != normalizeIssueKey(pb.IssueNumber) {
+			return true
+		}
+	}
+
+	if (pa.IssueType == "special") != (pb.IssueType == "special") {
+		return true
+	}
+
+	return false
+}
+
 // titlesOverlap compares an indexer release title with a torrent/download name,
 // handling punctuation differences, trailing extensions, and reordered words (e.g. C411 swaps).
 func titlesOverlap(a, b string) bool {
-	na := normalizeForMatch(reTrailingExt.ReplaceAllString(strings.TrimSpace(a), ""))
-	nb := normalizeForMatch(reTrailingExt.ReplaceAllString(strings.TrimSpace(b), ""))
+	cleanA := reTrailingExt.ReplaceAllString(strings.TrimSpace(a), "")
+	cleanB := reTrailingExt.ReplaceAllString(strings.TrimSpace(b), "")
+	na := normalizeForMatch(cleanA)
+	nb := normalizeForMatch(cleanB)
 	if na == "" || nb == "" {
 		return false
 	}
-	if na == nb || strings.Contains(na, nb) || strings.Contains(nb, na) {
+	if na == nb {
+		return true
+	}
+	if releaseTitlesConflict(cleanA, cleanB) {
+		return false
+	}
+	if strings.Contains(" "+na+" ", " "+nb+" ") || strings.Contains(" "+nb+" ", " "+na+" ") {
 		return true
 	}
 
@@ -1445,6 +1500,18 @@ func (s *Service) loadDownloadHistoryEntries(ctx context.Context) []downloadHist
 }
 
 func matchDownloadHistoryFromEntries(history []downloadHistoryEntry, releaseTitle string) (seriesID, issueID string) {
+	normRelease := normalizeForMatch(reTrailingExt.ReplaceAllString(strings.TrimSpace(releaseTitle), ""))
+	if normRelease != "" {
+		for _, e := range history {
+			if e.seriesID == "" {
+				continue
+			}
+			normE := normalizeForMatch(reTrailingExt.ReplaceAllString(strings.TrimSpace(e.title), ""))
+			if normE == normRelease {
+				return e.seriesID, e.issueID
+			}
+		}
+	}
 	for _, e := range history {
 		if e.seriesID == "" {
 			continue
@@ -1524,34 +1591,45 @@ func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, to
 	fuzzyIndexer := ""
 	fuzzyProtocol := ""
 	for _, g := range grabbed {
-		if torrentTitle != "" && titlesOverlap(g.title, torrentTitle) {
-			sameSeries := seriesID == "" || g.seriesID == "" || g.seriesID == seriesID
-			if sameSeries {
-				normG := normalizeForMatch(reTrailingExt.ReplaceAllString(strings.TrimSpace(g.title), ""))
-				exactMatch := (normTorrent != "" && normG == normTorrent) || (issueID != "" && g.issueID == issueID)
-				if exactMatch {
-					if inheritedIndexer == "" && g.indexerName != "" && g.indexerName != "manual" {
-						inheritedIndexer = g.indexerName
-					}
-					if inheritedProtocol == "" && g.protocol != "" {
-						inheritedProtocol = g.protocol
-					}
-				} else {
-					if fuzzyIndexer == "" && g.indexerName != "" && g.indexerName != "manual" {
-						fuzzyIndexer = g.indexerName
-					}
-					if fuzzyProtocol == "" && g.protocol != "" {
-						fuzzyProtocol = g.protocol
-					}
+		if torrentTitle == "" || !titlesOverlap(g.title, torrentTitle) {
+			continue
+		}
+		normG := normalizeForMatch(reTrailingExt.ReplaceAllString(strings.TrimSpace(g.title), ""))
+		exactTitle := normTorrent != "" && normG == normTorrent
+		sameSeries := seriesID == "" || g.seriesID == "" || g.seriesID == seriesID
+		sameIssue := issueID == "" || g.issueID == "" || g.issueID == issueID
+		// A fuzzy overlap against a grabbed row belonging to another series or another
+		// issue is a separate download (e.g. sibling issues or homonymous reboot runs),
+		// not this one. Keep exact-title matches so importing a mis-targeted grab or
+		// omnibus onto a different issue/series still marks it imported and clears its
+		// stale 'downloading' status.
+		if (!sameSeries || !sameIssue) && !exactTitle {
+			continue
+		}
+		if sameSeries {
+			exactMatch := exactTitle || (issueID != "" && g.issueID == issueID)
+			if exactMatch {
+				if inheritedIndexer == "" && g.indexerName != "" && g.indexerName != "manual" {
+					inheritedIndexer = g.indexerName
+				}
+				if inheritedProtocol == "" && g.protocol != "" {
+					inheritedProtocol = g.protocol
+				}
+			} else {
+				if fuzzyIndexer == "" && g.indexerName != "" && g.indexerName != "manual" {
+					fuzzyIndexer = g.indexerName
+				}
+				if fuzzyProtocol == "" && g.protocol != "" {
+					fuzzyProtocol = g.protocol
 				}
 			}
-			_, _ = s.db.ExecContext(ctx, "UPDATE download_history SET status = 'imported' WHERE id = ?", g.id)
-			if issueID == "" || g.issueID == issueID {
-				recordedForIssue = true
-			}
-			if g.issueID != "" && g.issueID != issueID {
-				s.resetDownloadingIssue(ctx, g.issueID, now)
-			}
+		}
+		_, _ = s.db.ExecContext(ctx, "UPDATE download_history SET status = 'imported' WHERE id = ?", g.id)
+		if issueID == "" || g.issueID == issueID {
+			recordedForIssue = true
+		}
+		if g.issueID != "" && g.issueID != issueID {
+			s.resetDownloadingIssue(ctx, g.issueID, now)
 		}
 	}
 	if issueID != "" {

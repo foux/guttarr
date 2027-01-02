@@ -1,0 +1,136 @@
+package automation
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestTitlesOverlap(t *testing.T) {
+	tests := []struct {
+		name string
+		a    string
+		b    string
+		want bool
+	}{
+		// Positive matches (same release)
+		{
+			name: "exact match",
+			a:    "Hellboy in Hell – Nothing But Blood #1 (2026)",
+			b:    "Hellboy in Hell – Nothing But Blood #1 (2026)",
+			want: true,
+		},
+		{
+			name: "punctuation and trailing extension differences",
+			a:    "Hellboy in Hell – Nothing But Blood #1 (2026)",
+			b:    "Hellboy.in.Hell.-.Nothing.But.Blood.#1.(2026).cbz",
+			want: true,
+		},
+		{
+			name: "C411 swapped words same volume",
+			a:    "Gaston.T23.Des.Boum.et.des.Paf.Delaf.Trondheim.2026.FR.[CBZ]-DOOM",
+			b:    "Gaston.T23.Delaf.Trondheim.Des.Boum.et.des.Paf.2026.FR.[CBZ]-DOOM.cbz",
+			want: true,
+		},
+		{
+			name: "hash number vs zero-padded standalone number",
+			a:    "Hellboy in Hell – Nothing But Blood #1 (2026)",
+			b:    "Hellboy in Hell - Nothing But Blood 001 (2026) (digital).cbz",
+			want: true,
+		},
+		{
+			name: "same pack range with different punctuation",
+			a:    "Largo Winch - T01-T05 [FR] [CBZ]",
+			b:    "Largo.Winch.T01-T05.FR.cbz",
+			want: true,
+		},
+		{
+			name: "pack with range vs unnumbered integrale folder",
+			a:    "Nevada.Duval.Pecau.T01-T04.INTEGRALE.FR.[CBZ]",
+			b:    "Nevada.Duval.Pecau.INTEGRALE.FR.[CBZ]",
+			want: true,
+		},
+
+		// Negative matches (distinct releases that previously false-matched)
+		{
+			name: "sibling single issues with long series title",
+			a:    "Hellboy in Hell – Nothing But Blood #1 (2026)",
+			b:    "Hellboy in Hell – Nothing But Blood #2 (2026)",
+			want: false,
+		},
+		{
+			name: "issue #1 vs #10 (substring prefix trap)",
+			a:    "Hellboy in Hell #1",
+			b:    "Hellboy in Hell #10",
+			want: false,
+		},
+		{
+			name: "unpadded issue 1 vs 10 (substring prefix trap)",
+			a:    "Saga 1",
+			b:    "Saga 10",
+			want: false,
+		},
+		{
+			name: "different pack ranges same series",
+			a:    "Batman #1-10 (2011)",
+			b:    "Batman #1-5 (2011)",
+			want: false,
+		},
+		{
+			name: "disjoint pack ranges long series title",
+			a:    "Hellboy in Hell – Nothing But Blood #1-3 (2026)",
+			b:    "Hellboy in Hell – Nothing But Blood #4-6 (2026)",
+			want: false,
+		},
+		{
+			name: "pack vs single issue",
+			a:    "Hellboy in Hell – Nothing But Blood #1-2 (2026)",
+			b:    "Hellboy in Hell – Nothing But Blood #1 (2026)",
+			want: false,
+		},
+		{
+			name: "regular issue vs special HS1",
+			a:    "Hellboy in Hell – Nothing But Blood #1 (2026)",
+			b:    "Hellboy in Hell – Nothing But Blood HS1 (2026)",
+			want: false,
+		},
+		{
+			name: "regular issue vs collected TPB",
+			a:    "Hellboy in Hell – Nothing But Blood #1 (2026)",
+			b:    "Hellboy in Hell – Nothing But Blood Vol. 1 (TPB) (2026)",
+			want: false,
+		},
+		{
+			name: "two different specials",
+			a:    "Hellboy in Hell – Nothing But Blood HS1 (2026)",
+			b:    "Hellboy in Hell – Nothing But Blood HS2 (2026)",
+			want: false,
+		},
+		{
+			name: "unnumbered special vs unnumbered main release",
+			a:    "Hellboy in Hell – Nothing But Blood (2026)",
+			b:    "Hellboy in Hell – Nothing But Blood Hors-Série (2026)",
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, titlesOverlap(tc.a, tc.b))
+			assert.Equal(t, tc.want, titlesOverlap(tc.b, tc.a), "titlesOverlap should be symmetric")
+		})
+	}
+}
+
+func TestMatchDownloadHistoryFromEntriesPrefersExactMatch(t *testing.T) {
+	history := []downloadHistoryEntry{
+		// Newer reboot series with high token overlap
+		{seriesID: "ser-bat-16", issueID: "", title: "Batman #1-10 (2016)", status: "grabbed"},
+		// Older exact match for 2011 run
+		{seriesID: "ser-bat-11", issueID: "", title: "Batman #1-10 (2011)", status: "grabbed"},
+	}
+
+	sid, iid := matchDownloadHistoryFromEntries(history, "Batman #1-10 (2011)")
+	assert.Equal(t, "ser-bat-11", sid)
+	assert.Equal(t, "", iid)
+}

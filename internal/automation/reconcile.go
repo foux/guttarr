@@ -270,13 +270,34 @@ func queueItemCoversIssue(
 	historyStatusFilter string,
 	getSeriesIssues func(seriesID string) []issueCandidateRow,
 ) bool {
-	// 1. Check download_history entries covering this issue whose release_title overlaps the queue item title.
-	for _, h := range history {
-		if historyStatusFilter != "" && h.status != historyStatusFilter {
-			continue
+	// 1. Check download_history entries covering this issue whose release_title matches the queue item title.
+	// If the queue item's normalized title exactly matches one or more history rows, trust only those
+	// exact-title rows rather than letting a fuzzy overlap bind this download to a sibling issue.
+	normQueueTitle := normalizeForMatch(reTrailingExt.ReplaceAllString(strings.TrimSpace(pq.item.Title), ""))
+	hasExactHistoryTitle := false
+	if normQueueTitle != "" {
+		for _, h := range history {
+			normHist := normalizeForMatch(reTrailingExt.ReplaceAllString(strings.TrimSpace(h.releaseTitle), ""))
+			if normHist != normQueueTitle {
+				continue
+			}
+			hasExactHistoryTitle = true
+			if historyStatusFilter != "" && h.status != historyStatusFilter {
+				continue
+			}
+			if historyRowCoversIssue(h, iss) {
+				return true
+			}
 		}
-		if historyRowCoversIssue(h, iss) && titlesOverlap(h.releaseTitle, pq.item.Title) {
-			return true
+	}
+	if !hasExactHistoryTitle {
+		for _, h := range history {
+			if historyStatusFilter != "" && h.status != historyStatusFilter {
+				continue
+			}
+			if historyRowCoversIssue(h, iss) && titlesOverlap(h.releaseTitle, pq.item.Title) {
+				return true
+			}
 		}
 	}
 
