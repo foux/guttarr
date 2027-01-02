@@ -832,3 +832,178 @@ func TestSearchSmartZeroPaddedUsenetAndMiniseriesArcSubtitles(t *testing.T) {
 	assert.Equal(t, "exact", jbByGUID["jb-007"].MatchKind)
 	assert.Equal(t, "7", jbByGUID["jb-007"].Parsed.IssueNumber)
 }
+
+func TestExtractSeriesPrefixUnbracketedCategoryLanguagePrefixes(t *testing.T) {
+	// Issue #138: unbracketed leading category/language prefixes (eMule/scene/Usenet).
+	marquesTitle := "Comics.FR.-.Marqués - 02 (Delcourt) [Digital-2924] (RIP-Club - Prof.X).cbr"
+	pMarques := indexer.ParseReleaseTitle(marquesTitle)
+	assert.Equal(t, "2", pMarques.IssueNumber)
+	assert.Equal(t, "cbr", pMarques.Format)
+	assert.Equal(t, "FR", pMarques.Language)
+	assert.Equal(t, 0, pMarques.Year)
+	assert.True(t, indexer.MatchesSeriesPrefixStrict(marquesTitle, []string{"Marqués"}, "Delcourt", nil, nil))
+
+	positiveCases := []struct {
+		title      string
+		wantPrefix string
+		series     string
+	}{
+		{marquesTitle, "Marqués", "Marqués"},
+		{"BD.FR.-.Astérix - T01 - Astérix le Gaulois.cbr", "Astérix", "Astérix"},
+		{"Manga.FR.-.One Piece - T01.cbz", "One Piece", "One Piece"},
+		{"Mangas.FR.-.Naruto - T01.cbz", "Naruto", "Naruto"},
+		{"BD FR - Astérix - T01.cbz", "Astérix", "Astérix"},
+		{"BD Fr - Astérix - 32 - Astérix Et La Rentrée Gauloise (v1).cbr", "Astérix", "Astérix"},
+		{"Comics FR - Marqués - 02.cbr", "Marqués", "Marqués"},
+		{"Manga FR - Berserk - Vol. 01.cbz", "Berserk", "Berserk"},
+		{"Comics EN - Saga #001 (2012).cbz", "Saga", "Saga"},
+		{"Comics.FR.Marqués.T02.cbz", "Marqués", "Marqués"},
+		{"BD.FR.Astérix.T01.cbz", "Astérix", "Astérix"},
+		{"FR - Marqués - 02.cbr", "Marqués", "Marqués"},
+		{"FR.-.Marqués.T02.cbr", "Marqués", "Marqués"},
+		{"FR : Marqués - T02.cbr", "Marqués", "Marqués"},
+		{"EN - Saga #001 (2012).cbz", "Saga", "Saga"},
+		{"FRENCH - Astérix - T01.cbz", "Astérix", "Astérix"},
+		{"MULTI - Tintin - T01.cbz", "Tintin", "Tintin"},
+		{"BD - Astérix - T01.cbz", "Astérix", "Astérix"},
+		{"BD.-.Astérix - T01.cbz", "Astérix", "Astérix"},
+		{"Comics.-.100 Bullets - 001 (1999).cbz", "100 Bullets", "100 Bullets"},
+		{"Comics.FR.-.[Saga] #001 (2012).cbz", "Saga", "Saga"},
+		{"[eMule] Comics.FR.-.Marqués - 02.cbr", "Marqués", "Marqués"},
+		{"FR - BD - Astérix - T01.cbz", "Astérix", "Astérix"},
+		{"FR.BD.-.Astérix - T01.cbz", "Astérix", "Astérix"},
+	}
+
+	for _, tc := range positiveCases {
+		prefix, hasMarker := indexer.ExtractSeriesPrefix(tc.title)
+		assert.True(t, hasMarker, "expected marker for %q", tc.title)
+		assert.Equal(t, tc.wantPrefix, prefix, "prefix mismatch for %q", tc.title)
+		assert.True(t, indexer.MatchesSeriesPrefixStrict(tc.title, []string{tc.series}, "", nil, nil),
+			"MatchesSeriesPrefixStrict must match %q for series %q", tc.title, tc.series)
+	}
+
+	// Negative cases: genuine series titles starting with Comics, BD, Manga, or titlecase words
+	// like "It", "En", "De" must NEVER be accidentally truncated.
+	negativeCases := []struct {
+		title      string
+		wantPrefix string
+		series     string
+	}{
+		{"Comics Journal #001 (1976).cbz", "Comics Journal", "Comics Journal"},
+		{"Comics.Journal.001.(1976).cbz", "Comics.Journal", "Comics Journal"},
+		{"Comics Buyer's Guide #010.cbz", "Comics Buyer's Guide", "Comics Buyer's Guide"},
+		{"BD Chic - T01.cbz", "BD Chic", "BD Chic"},
+		{"BD.Chic.T01.cbz", "BD.Chic", "BD Chic"},
+		{"BD.de.voyage.T01.cbz", "BD.de.voyage", "BD de voyage"},
+		{"BD en bulles - T01.cbz", "BD en bulles", "BD en bulles"},
+		{"Manga Classics - T01.cbz", "Manga Classics", "Manga Classics"},
+		{"BD - T01.cbz", "BD", "BD"},
+		{"BD - 01.cbz", "BD", "BD"},
+		{"Comics - #001 (2020).cbz", "Comics", "Comics"},
+		{"Comics - 01 (2020).cbz", "Comics", "Comics"},
+		{"It - Chapter One #01.cbz", "It - Chapter One", "It - Chapter One"},
+		{"En - Direct #01.cbz", "En - Direct", "En - Direct"},
+		{"De - Profundis - T01.cbz", "De - Profundis", "De - Profundis"},
+	}
+
+	for _, tc := range negativeCases {
+		prefix, _ := indexer.ExtractSeriesPrefix(tc.title)
+		assert.Equal(t, tc.wantPrefix, prefix, "unexpected stripping for %q", tc.title)
+		assert.True(t, indexer.MatchesSeriesPrefixStrict(tc.title, []string{tc.series}, "", nil, nil),
+			"series %q must still match %q", tc.series, tc.title)
+	}
+
+	// Ensure a series genuinely titled "Comics - The Anthology" still matches even when bare "Comics -" is present.
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Comics - The Anthology - T01.cbz", []string{"Comics - The Anthology"}, "", nil, nil))
+}
+
+func TestSearchSmartIssues137And138EndToEnd(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "issues_137_138.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO root_folders (id, name, path, media_type, default_metadata_provider, default_naming_template, created_at, updated_at)
+		VALUES ('rf-bd', 'BDs', ?, 'bd', 'bedetheque', '{Series Title} - T{Issue:00}.{Ext}', ?, ?)`, tmp, now, now)
+	require.NoError(t, err)
+
+	// Series 1: Astérix (#1 and #32) for Issue #137.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
+		VALUES ('ser-asterix', 'rf-bd', 'Astérix', 'Astérix', 'asterix', 'bd', 'bedetheque', 'continuing', 'Albert René', 1961, 1, ?, ?)`, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-ast-1', 'ser-asterix', '1', 1, 'volume', 'Astérix le Gaulois', '1961-07-01', 1, 'wanted', ?, ?),
+		       ('iss-ast-32', 'ser-asterix', '32', 32, 'volume', 'Astérix et la rentrée gauloise', '2003-08-27', 1, 'wanted', ?, ?)`, now, now, now, now)
+	require.NoError(t, err)
+
+	// Series 2: Marqués (#2) for Issue #138.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
+		VALUES ('ser-marques-138', 'rf-bd', 'Marqués', 'Marqués', 'marques', 'bd', 'bedetheque', 'continuing', 'Delcourt', 2021, 1, ?, ?)`, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-marq-2', 'ser-marques-138', '2', 2, 'volume', 'Tome 2', '2022-03-23', 1, 'wanted', ?, ?)`, now, now)
+	require.NoError(t, err)
+
+	prowlarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		var resp []map[string]any
+		switch {
+		case q == "Astérix 1" || q == "Astérix 32" || q == "Astérix":
+			resp = []map[string]any{
+				{
+					"guid": "ast-32-v1", "title": "[BD Fr] Astérix - 32 - Astérix Et La Rentrée Gauloise (v1).cbr",
+					"indexer": "eMule (aMule)", "protocol": "ed2k", "downloadUrl": "ed2k://|file|asterix32.cbr|100|AA|/",
+				},
+			}
+		case q == "Marqués 2" || q == "Marqués":
+			resp = []map[string]any{
+				{
+					"guid": "marq-02-unbracketed", "title": "Comics.FR.-.Marqués - 02 (Delcourt) [Digital-2924] (RIP-Club - Prof.X).cbr",
+					"indexer": "eMule (aMule)", "protocol": "ed2k", "downloadUrl": "ed2k://|file|marques02.cbr|100|BB|/",
+				},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer prowlarr.Close()
+
+	svc := indexer.NewService(db, prowlarr.Client())
+	_, err = svc.UpdateProwlarrConfig(ctx, true, prowlarr.URL, "api-key", "7030")
+	require.NoError(t, err)
+
+	// Issue #137: Searching Astérix #1 must NOT match #32 (v1).
+	resAst1, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID: "ser-asterix", IssueID: "iss-ast-1", IssueNumber: "1", Smart: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, resAst1.Releases, 1)
+	assert.False(t, resAst1.Releases[0].MatchesTarget, "(v1) must not falsely match Astérix #1")
+	assert.Equal(t, "32", resAst1.Releases[0].Parsed.IssueNumber)
+
+	// Issue #137: Searching Astérix #32 MUST match #32 (v1) as Exact #32!
+	resAst32, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID: "ser-asterix", IssueID: "iss-ast-32", IssueNumber: "32", Smart: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, resAst32.Releases, 1)
+	assert.True(t, resAst32.Releases[0].MatchesTarget)
+	assert.Equal(t, "exact", resAst32.Releases[0].MatchKind)
+	assert.Equal(t, "32", resAst32.Releases[0].Parsed.IssueNumber)
+
+	// Issue #138: Searching Marqués #2 MUST match Comics.FR.-.Marqués - 02 as Exact #2!
+	resMarq2, err := svc.SearchSmart(ctx, indexer.SearchOptions{
+		SeriesID: "ser-marques-138", IssueID: "iss-marq-2", IssueNumber: "2", Smart: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, resMarq2.Releases, 1)
+	assert.True(t, resMarq2.Releases[0].MatchesTarget)
+	assert.Equal(t, "exact", resMarq2.Releases[0].MatchKind)
+	assert.Equal(t, "2", resMarq2.Releases[0].Parsed.IssueNumber)
+}

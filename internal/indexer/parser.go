@@ -39,7 +39,22 @@ var (
 	reRelHashNum   = regexp.MustCompile(`(#\s*0*(\d+(?:\.\d{1,2})?))(?:[^\p{L}\p{N}]|$)`)
 	reRelYear      = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])(19\d{2}|20\d{2})(?:[^\p{L}\p{N}]|$)`)
 	reRelLeadTag         = regexp.MustCompile(`^\s*(?:\[[^\]]{1,24}\]|\([^)]{1,24}\))\s*`)
-	reRelTrailTag        = regexp.MustCompile(`(?i)[\s._\-]*(?:\[(?:CBZ|CBR|PDF|EPUB|MULTI|FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|RAW|DIGITAL|HYBRID|WEB|SCAN)\]|\((?:CBZ|CBR|PDF|EPUB|MULTI|FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|RAW|DIGITAL|HYBRID|WEB|SCAN)\)|(?:^|[\s._\-])(?:CBZ|CBR|PDF|EPUB|MULTI|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|DIGITAL|HYBRID)|(?:^|[\s._\-])(?-i:FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU))\s*$`)
+	// Unbracketed leading category/language prefixes commonly found on eMule/aMule and scene/Usenet uploads:
+	// e.g. "Comics.FR.-.", "BD.FR.-.", "Manga.FR.-.", "BD FR - ", "Comics.FR.", "FR - ", "BD - ".
+	// Two-letter ISO codes require UPPERCASE when standalone or dot-separated so normal title words
+	// ("It -", "En -", "De -", "BD.de.voyage") are never mistakenly stripped.
+	reRelLeadCatLangDash = regexp.MustCompile(`^(?:(?i:BDs?|Comics?|Mangas?)[\s._]+(?:FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|Fr|En|De|Es|It|Jp|Ja|Pt|Nl|Ko|Kr|Zh|Cn|Pl|Ru|(?i:MULTI|FRENCH|FRE|ENGLISH|ENG|GERMAN|GER|DEU|SPANISH|ESP|SPA|ITALIAN|ITA|JAPANESE|JPN|JAP|PORTUGUESE|POR|DUTCH|NLD|KOREAN|KOR|CHINESE|CHN|POLISH|POL|RUSSIAN|RUS|VFF|VFI|VOF|VF))|(?:FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|(?i:MULTI|FRENCH|FRE|ENGLISH|ENG|GERMAN|GER|DEU|SPANISH|ESP|SPA|ITALIAN|ITA|JAPANESE|JPN|JAP|PORTUGUESE|POR|DUTCH|NLD|KOREAN|KOR|CHINESE|CHN|POLISH|POL|RUSSIAN|RUS|VFF|VFI|VOF|VF))[\s._]+(?i:BDs?|Comics?|Mangas?))[\s._]*[-–—:][\s._]*`)
+	reRelLeadCatLangDot  = regexp.MustCompile(`^(?i:BDs?|Comics?|Mangas?)[\s._]+(?:FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|(?i:MULTI|FRENCH|FRE|ENGLISH|ENG|GERMAN|GER|DEU|SPANISH|ESP|SPA|ITALIAN|ITA|JAPANESE|JPN|JAP|PORTUGUESE|POR|DUTCH|NLD|KOREAN|KOR|CHINESE|CHN|POLISH|POL|RUSSIAN|RUS|VFF|VFI|VOF|VF))[\s._]*[._][\s._]*`)
+	reRelLeadLangDash    = regexp.MustCompile(`^(?:FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|(?i:MULTI|FRENCH|FRE|ENGLISH|ENG|GERMAN|GER|DEU|SPANISH|ESP|SPA|ITALIAN|ITA|JAPANESE|JPN|JAP|PORTUGUESE|POR|DUTCH|NLD|KOREAN|KOR|CHINESE|CHN|POLISH|POL|RUSSIAN|RUS|VFF|VFI|VOF|VF))[\s._]*[-–—:][\s._]*`)
+	reRelLeadCatDash     = regexp.MustCompile(`^(?i:BDs?|Comics?|Mangas?)[\s._]*[-–—:][\s._]*`)
+	reRelStartsBareIssue = regexp.MustCompile(`^0*\d{1,3}(?:\.\d{1,2})?(?:$|[\s._]*[\[(]|[\s.]+[-–—])`)
+	reRelDashLeftSep       = regexp.MustCompile(`[\s.]+[-–—][\s.]+$`)
+	reRelDashRightSep      = regexp.MustCompile(`^[\s.]+[-–—](?:[\s.]|$)`)
+	reRelDashRangeLeft     = regexp.MustCompile(`(?:[\s.]+[-–—][\s.]+(\d{1,3})[\s.]+[-–—][\s.]+|(?:^|[^\p{L}\p{N}])0(\d{1,3})\s*[-–—/]\s*|(?:^|[^\p{L}\p{N}])(\d{1,4})\s+(?i:à|a|to)\s+)$`)
+	reRelRevisionOnlyGroup = regexp.MustCompile(`(?i)[\[(]\s*v\s*\d{1,2}(?:\.\d{1,2})?\s*[\])]`)
+	reRelRevPostRange      = regexp.MustCompile(`^\s*[-–—]\s*(?i:v)?\d`)
+	reRelRevPreRange       = regexp.MustCompile(`\d\s*[-–—]\s*$`)
+	reRelTrailTag          = regexp.MustCompile(`(?i)[\s._\-]*(?:\[(?:CBZ|CBR|PDF|EPUB|MULTI|FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|RAW|DIGITAL|HYBRID|WEB|SCAN|v\s*\d{1,2}(?:\.\d{1,2})?)\]|\((?:CBZ|CBR|PDF|EPUB|MULTI|FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|RAW|DIGITAL|HYBRID|WEB|SCAN|v\s*\d{1,2}(?:\.\d{1,2})?)\)|(?:^|[\s._\-])(?:CBZ|CBR|PDF|EPUB|MULTI|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|DIGITAL|HYBRID)|(?:^|[\s._\-])(?-i:FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU))\s*$`)
 	reRelExt       = regexp.MustCompile(`(?i)\.(?:cbz|cbr|pdf|epub)$`)
 	reRelStandaloneIssue = regexp.MustCompile(`(?:[^\p{L}\p{N}])0*(\d{1,3}(?:\.\d{1,2})?)(?:[^\p{L}\p{N}]|$)`)
 	reRelDateFull        = regexp.MustCompile(`\b(?:19|20)\d{2}[-./](?:0[1-9]|1[0-2])[-./](?:0[1-9]|[12]\d|3[01])\b`)
@@ -47,10 +62,10 @@ var (
 	reRelDateMY          = regexp.MustCompile(`\b(?:0[1-9]|1[0-2])[-/](?:19|20)\d{2}\b`)
 	reRelLeadingZeroPad  = regexp.MustCompile(`^0\d{1,3}(?:[^\p{L}\p{N}]|$)`)
 	reRelUnpadDecPrefix  = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])\d{1,3}\.$`)
-	reRelPreRangeTight   = regexp.MustCompile(`\d[-–/]$`)
-	reRelPreRangeSpaced  = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])0\d{1,3}\s*[-–/]\s*$`)
+	reRelPreRangeTight   = regexp.MustCompile(`\d[-–—/]$`)
+	reRelPreRangeSpaced  = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])0\d{1,3}\s*[-–—/]\s*$`)
 	reRelPreRangeWord    = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])\d{1,4}\s+(?i:à|a|to)\s+$`)
-	reRelZeroPadPostRng  = regexp.MustCompile(`^\s*(?:[-–/]|(?i:à|a|to)(?:[^\p{L}\p{N}]|$))\s*(\d+)(?:[^\p{L}\p{N}]|$)`)
+	reRelZeroPadPostRng  = regexp.MustCompile(`^\s*(?:[-–—/]|(?i:à|a|to)(?:[^\p{L}\p{N}]|$))\s*(\d+)(?:[^\p{L}\p{N}]|$)`)
 	reRelPrevWord        = regexp.MustCompile(`([\p{L}]+)[^\p{L}\p{N}]*$`)
 	reRelCBZ   = regexp.MustCompile(`(?i)\bCBZ\b`)
 	reRelCBR   = regexp.MustCompile(`(?i)\bCBR\b`)
@@ -183,35 +198,38 @@ func ParseReleaseTitle(title string) ParsedRelease {
 	// Issue type & number: pick the earliest explicit marker so a leading volume number
 	// (e.g. "T32 - Les juges intègres", "T12 - L'Intégrale du chaos") takes precedence over
 	// words in the album title, while "Intégrale T01" / "Hors-Série T01" start earlier and win.
+	// Mask parenthetical/bracketed scan revision tags like "(v1)" / "[v2]" before matching so
+	// scan revisions are never mistaken for Volume 1 / Volume 2.
+	maskedTitle := maskScanRevisionTags(title)
 	type relToken struct {
 		kind  string
 		start int
 		prio  int
 		num   string
 	}
-	findRelToken := func(re *regexp.Regexp, kind string, prio int) (relToken, bool) {
-		loc := re.FindStringSubmatchIndex(title)
+	findRelToken := func(re *regexp.Regexp, src, kind string, prio int) (relToken, bool) {
+		loc := re.FindStringSubmatchIndex(src)
 		if len(loc) < 4 || loc[2] < 0 {
 			return relToken{}, false
 		}
 		num := ""
 		if len(loc) >= 6 && loc[4] >= 0 {
-			num = title[loc[4]:loc[5]]
+			num = src[loc[4]:loc[5]]
 		}
 		return relToken{kind: kind, start: loc[2], prio: prio, num: num}, true
 	}
 
-	tokens := make([]relToken, 0, 3)
-	if tok, ok := findRelToken(reRelSpecial, "special", 0); ok {
+	tokens := make([]relToken, 0, 4)
+	if tok, ok := findRelToken(reRelSpecial, maskedTitle, "special", 0); ok {
 		tokens = append(tokens, tok)
 	}
-	if tok, ok := findRelToken(reRelOmnibus, "omnibus", 1); ok {
+	if tok, ok := findRelToken(reRelOmnibus, maskedTitle, "omnibus", 1); ok {
 		tokens = append(tokens, tok)
 	}
-	if tok, ok := findRelToken(reRelNumber, "volume", 2); ok {
+	if tok, ok := findRelToken(reRelNumber, maskedTitle, "volume", 2); ok {
 		tokens = append(tokens, tok)
 	}
-	if tok, ok := findRelToken(reRelHashNum, "volume", 2); ok {
+	if tok, ok := findRelToken(reRelHashNum, maskedTitle, "volume", 2); ok {
 		tokens = append(tokens, tok)
 	}
 
@@ -247,6 +265,13 @@ func ParseReleaseTitle(title string) ParsedRelease {
 		// Fallback for US comic Usenet/scene releases that omit '#' and use standalone
 		// zero-padded issue numbers (e.g. "Absolute.Batman.011.(2025)...cbz-xpost",
 		// "Zatanna.-.Come.Together.001.(1993).cbz-xpost", "Saga 067 (2026) (CBZ)").
+		p.IssueNumber = num
+		p.IssueNumberInferred = true
+		p.Score += 15
+	} else if _, num, ok := findDashDelimitedIssue(title); ok {
+		// Fallback for dash-delimited unpadded issue numbers common on BD/eMule releases
+		// (e.g. "[BD Fr] Astérix - 32 - Astérix Et La Rentrée Gauloise (v1).cbr",
+		// "Astérix - 32 (2003).cbr").
 		p.IssueNumber = num
 		p.IssueNumberInferred = true
 		p.Score += 15
@@ -312,40 +337,72 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 	}
 
 	startsWithMarker := func(v string) bool {
+		maskedV := maskScanRevisionTags(v)
 		for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelCollectedTag, reRelNumber, reRelHashNum, reRelYear} {
-			if loc := re.FindStringIndex(v); loc != nil && loc[0] == 0 {
+			if loc := re.FindStringIndex(maskedV); loc != nil && loc[0] == 0 {
 				return true
 			}
 		}
 		return false
 	}
 
-	// Strip leading bracketed/parenthesized metadata tags one by one (e.g. "[FR] ", "(BD) ")
-	// while preserving bracketed series titles (e.g. "[Saga] #001 (2012) [EN] [CBZ]") and
-	// explicit issue/pack markers (e.g. "[INTEGRALE]").
+	// Strip leading bracketed/parenthesized metadata tags (e.g. "[FR] ", "(BD) ") as well as
+	// common unbracketed category/language prefixes (e.g. "Comics.FR.-.", "BD.FR.-.", "BD FR - ",
+	// "FR - ", "BD - ") while preserving bracketed series titles (e.g. "[Saga] #001"), explicit
+	// issue/pack markers (e.g. "[INTEGRALE]"), and series titles starting with "Comics"/"BD".
+	var bareCategoryFallbacks []string
 	for {
-		loc := reRelLeadTag.FindStringIndex(s)
-		if loc == nil || loc[0] != 0 || loc[1] <= 0 {
-			break
-		}
-		tag := s[:loc[1]]
-		if reRelPackRange.MatchString(tag) || reRelSpecial.MatchString(tag) || reRelOmnibus.MatchString(tag) || reRelCollectedTag.MatchString(tag) || reRelNumber.MatchString(tag) || reRelHashNum.MatchString(tag) {
-			break
-		}
-		rest := strings.TrimLeft(s[loc[1]:], " .-_:")
-		if rest == "" {
-			break
-		}
-		if startsWithMarker(rest) {
-			// The bracketed segment is immediately followed by an issue/year marker, so it is
-			// the series title itself (e.g. "[Saga] #001"). Unwrap the brackets and stop stripping.
-			inner := strings.TrimSpace(strings.Trim(strings.TrimSpace(tag), "[]()"))
-			if inner != "" {
-				s = inner + " " + rest
+		if loc := reRelLeadTag.FindStringIndex(s); loc != nil && loc[0] == 0 && loc[1] > 0 {
+			tag := s[:loc[1]]
+			maskedTag := maskScanRevisionTags(tag)
+			if reRelPackRange.MatchString(tag) || reRelSpecial.MatchString(maskedTag) || reRelOmnibus.MatchString(maskedTag) || reRelCollectedTag.MatchString(maskedTag) || reRelNumber.MatchString(maskedTag) || reRelHashNum.MatchString(maskedTag) {
+				break
 			}
+			rest := strings.TrimLeft(s[loc[1]:], " .-_:")
+			if rest == "" {
+				break
+			}
+			if startsWithMarker(rest) {
+				// The bracketed segment is immediately followed by an issue/year marker, so it is
+				// the series title itself (e.g. "[Saga] #001"). Unwrap the brackets and stop stripping.
+				inner := strings.TrimSpace(strings.Trim(strings.TrimSpace(tag), "[]()"))
+				if inner != "" {
+					s = inner + " " + rest
+				}
+				break
+			}
+			s = rest
+			continue
+		}
+
+		stripped := false
+		for _, spec := range []struct {
+			re          *regexp.Regexp
+			saveBareCat bool
+		}{
+			{reRelLeadCatLangDash, false},
+			{reRelLeadCatLangDot, false},
+			{reRelLeadLangDash, false},
+			{reRelLeadCatDash, true},
+		} {
+			loc := spec.re.FindStringIndex(s)
+			if loc == nil || loc[0] != 0 || loc[1] <= 0 {
+				continue
+			}
+			rest := strings.TrimSpace(s[loc[1]:])
+			if rest == "" || startsWithMarker(rest) || reRelStartsBareIssue.MatchString(rest) {
+				continue
+			}
+			if spec.saveBareCat {
+				bareCategoryFallbacks = append(bareCategoryFallbacks, s)
+			}
+			s = rest
+			stripped = true
 			break
 		}
-		s = rest
+		if !stripped {
+			break
+		}
 	}
 
 	trimPrefix := func(raw string) string {
@@ -353,7 +410,9 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 	}
 
 	addUnique := func(raw string) {
-		p := trimPrefix(raw)
+		cleaned := reRelRevisionOnlyGroup.ReplaceAllString(raw, " ")
+		cleaned = reMultiWS.ReplaceAllString(cleaned, " ")
+		p := trimPrefix(cleaned)
 		if p == "" {
 			return
 		}
@@ -365,85 +424,108 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 		prefixes = append(prefixes, p)
 	}
 
-	// 1. Prefer explicit comic issue/pack/special/omnibus markers so digits inside series titles
-	//    (e.g. "Terminus 1 - T01") or disambiguation years (e.g. "Gaston (2018) - T23") stay intact.
-	//    When a collected-edition word (e.g. "Compendium", "HC") appears before an explicit volume
-	//    marker ("Invincible Compendium Vol. 1", "Batman HC Vol. 1"), emit both prefixes so both
-	//    "Batman" and "Invincible Compendium" series titles match cleanly.
-	earliest := earliestExplicitMarkerIndex(s)
-	if earliest > 0 {
-		addUnique(s[:earliest])
-		if nonCollected := earliestNonCollectedMarkerIndex(s); nonCollected > earliest {
-			addUnique(s[:nonCollected])
-		}
-		if len(prefixes) > 0 {
-			return prefixes, true, false
-		}
-		return nil, true, false
-	}
-
-	// 1b. Standalone zero-padded US comic issue number (e.g. "District 14 001 (of 04) (2007)",
-	//     "Absolute.Batman.011.(2025)...cbz-xpost", "Zatanna.-.Come.Together.001.(1993).cbz-xpost").
-	//     Prefer the prefix before the zero-padded token so series titles containing non-zero-padded
-	//     digits ("District 14", "100 Bullets") remain intact.
-	if zpIdx, zpEnd, _, ok := findStandaloneZeroPaddedIssueIn(s, false); ok && zpIdx > 0 {
-		addUnique(s[:zpIdx])
-		// When a series title itself contains a zero-padded token followed by a second
-		// zero-padded issue number (e.g. "James Bond 007 003.cbz", "James.Bond.007.003.cbz"),
-		// also emit the prefix up to that second zero-padded boundary.
-		if zpEnd < len(s) {
-			if nextRel, _, _, ok2 := findStandaloneZeroPaddedIssueIn(s[zpEnd:], true); ok2 && zpEnd+nextRel > zpIdx {
-				addUnique(s[:zpEnd+nextRel])
+	extractFrom := func(input string) (explicit bool, fallback bool) {
+		// 1. Prefer explicit comic issue/pack/special/omnibus markers so digits inside series titles
+		//    (e.g. "Terminus 1 - T01") or disambiguation years (e.g. "Gaston (2018) - T23") stay intact.
+		//    When a collected-edition word (e.g. "Compendium", "HC") appears before an explicit volume
+		//    marker ("Invincible Compendium Vol. 1", "Batman HC Vol. 1"), emit both prefixes so both
+		//    "Batman" and "Invincible Compendium" series titles match cleanly.
+		earliest := earliestExplicitMarkerIndex(input)
+		if earliest > 0 {
+			addUnique(input[:earliest])
+			if nonCollected := earliestNonCollectedMarkerIndex(input); nonCollected > earliest {
+				addUnique(input[:nonCollected])
 			}
+			return true, false
 		}
-		if loc := reRelYear.FindStringIndex(s); loc != nil && loc[0] > 0 {
-			addUnique(s[:loc[0]])
-		} else {
-			if stripped := stripTrailingMetadataTags(s); stripped != "" && stripped != s {
-				addUnique(stripped)
+
+		// 1b. Standalone zero-padded US comic issue number (e.g. "District 14 001 (of 04) (2007)",
+		//     "Absolute.Batman.011.(2025)...cbz-xpost", "Zatanna.-.Come.Together.001.(1993).cbz-xpost").
+		//     Prefer the prefix before the zero-padded token so series titles containing non-zero-padded
+		//     digits ("District 14", "100 Bullets") remain intact.
+		if zpIdx, zpEnd, _, ok := findStandaloneZeroPaddedIssueIn(input, false); ok && zpIdx > 0 {
+			addUnique(input[:zpIdx])
+			// When a series title itself contains a zero-padded token followed by a second
+			// zero-padded or dash-delimited issue number (e.g. "James Bond 007 003.cbz",
+			// "James Bond 007 - 3 - Title.cbz"), also emit the prefix up to that second boundary.
+			if zpEnd < len(input) {
+				if nextRel, _, _, ok2 := findStandaloneZeroPaddedIssueIn(input[zpEnd:], true); ok2 && zpEnd+nextRel > zpIdx {
+					addUnique(input[:zpEnd+nextRel])
+				} else if dashRel, _, _, ok2 := findDashDelimitedIssueIn(input[zpEnd:], true); ok2 && zpEnd+dashRel > zpIdx {
+					addUnique(input[:zpEnd+dashRel])
+				}
 			}
-			addUnique(s)
+			if loc := reRelYear.FindStringIndex(input); loc != nil && loc[0] > 0 {
+				addUnique(input[:loc[0]])
+			} else {
+				if stripped := stripTrailingMetadataTags(input); stripped != "" && stripped != input {
+					addUnique(stripped)
+				}
+				addUnique(input)
+			}
+			return false, true
 		}
-		if len(prefixes) > 0 {
-			return prefixes, false, true
+
+		// 1c. Dash-delimited standalone issue number (e.g. "Astérix - 32 - Astérix Et La Rentrée Gauloise (v1)",
+		//     "District 14 - 3 - Subtitle"). Prefer the prefix before the dash-delimited number so
+		//     digits inside series titles ("District 14") remain intact.
+		if dashIdx, _, _, ok := findDashDelimitedIssueIn(input, false); ok && dashIdx > 0 {
+			addUnique(input[:dashIdx])
+			if loc := reRelYear.FindStringIndex(input); loc != nil && loc[0] > 0 {
+				addUnique(input[:loc[0]])
+			} else {
+				if stripped := stripTrailingMetadataTags(input); stripped != "" && stripped != input {
+					addUnique(stripped)
+				}
+				addUnique(input)
+			}
+			return false, true
 		}
+
+		// 2. Fallback when no explicit marker exists: earliest standalone 1-3 digit issue number
+		//    (e.g. "Chronosquad-6-...", "Saga 067 (2026)") or 4-digit year (e.g. "...Bonhomme.2026...").
+		standaloneIdx := -1
+		if loc := reRelStandaloneIssue.FindStringIndex(input); loc != nil && loc[0] > 0 {
+			standaloneIdx = loc[0]
+		}
+		yearIdx := -1
+		if loc := reRelYear.FindStringIndex(input); loc != nil && loc[0] > 0 {
+			yearIdx = loc[0]
+		}
+
+		if standaloneIdx > 0 && (yearIdx < 0 || standaloneIdx <= yearIdx) {
+			addUnique(input[:standaloneIdx])
+			if yearIdx > standaloneIdx {
+				// Also include the pre-year prefix so series titles with digits (e.g. "Terminus 1")
+				// can match "Terminus.1.L'Homme.du.desert.2026.FR.CBZ" without losing the digit.
+				addUnique(input[:yearIdx])
+			} else {
+				addUnique(input)
+			}
+			return false, true
+		}
+		if yearIdx > 0 {
+			addUnique(input[:yearIdx])
+			return false, true
+		}
+
+		if stripped := stripTrailingMetadataTags(input); stripped != "" && stripped != input {
+			addUnique(stripped)
+		}
+		addUnique(input)
+		return false, false
 	}
 
-	// 2. Fallback when no explicit marker exists: earliest standalone 1-3 digit issue number
-	//    (e.g. "Chronosquad-6-...", "Saga 067 (2026)") or 4-digit year (e.g. "...Bonhomme.2026...").
-	standaloneIdx := -1
-	if loc := reRelStandaloneIssue.FindStringIndex(s); loc != nil && loc[0] > 0 {
-		standaloneIdx = loc[0]
+	hasExplicit, hasFallback = extractFrom(s)
+	// Preserve unstripped prefix candidates when a bare category ("Comics - ", "BD - ") was stripped
+	// so genuine series titles like "Comics - The Anthology" still match strict prefix checks.
+	for _, rawFallback := range bareCategoryFallbacks {
+		extractFrom(rawFallback)
 	}
-	yearIdx := -1
-	if loc := reRelYear.FindStringIndex(s); loc != nil && loc[0] > 0 {
-		yearIdx = loc[0]
-	}
-
-	if standaloneIdx > 0 && (yearIdx < 0 || standaloneIdx <= yearIdx) {
-		addUnique(s[:standaloneIdx])
-		if yearIdx > standaloneIdx {
-			// Also include the pre-year prefix so series titles with digits (e.g. "Terminus 1")
-			// can match "Terminus.1.L'Homme.du.desert.2026.FR.CBZ" without losing the digit.
-			addUnique(s[:yearIdx])
-		} else {
-			addUnique(s)
-		}
-		return prefixes, false, true
-	}
-	if yearIdx > 0 {
-		addUnique(s[:yearIdx])
-		return prefixes, false, true
-	}
-
-	if stripped := stripTrailingMetadataTags(s); stripped != "" && stripped != s {
-		addUnique(stripped)
-	}
-	addUnique(s)
 	if len(prefixes) > 0 {
-		return prefixes, false, false
+		return prefixes, hasExplicit, hasFallback
 	}
-	return nil, false, false
+	return nil, hasExplicit, hasFallback
 }
 
 func earliestIssueMarkerIndex(s string) int {
@@ -451,6 +533,9 @@ func earliestIssueMarkerIndex(s string) int {
 		return idx
 	}
 	if idx, _, ok := findStandaloneZeroPaddedIssue(s); ok && idx > 0 {
+		return idx
+	}
+	if idx, _, ok := findDashDelimitedIssue(s); ok && idx > 0 {
 		return idx
 	}
 	return -1
@@ -477,6 +562,191 @@ func maskReleaseDates(s string) string {
 	out = mask(out, reRelDateYM)
 	out = mask(out, reRelDateMY)
 	return out
+}
+
+// maskScanRevisionTags replaces parenthetical/bracketed scan revision tokens (such as "v1" in
+// "(v1)", "[v2]", "(V2.1)", "(Digital v2)", "(2003 v2)") with equal-length ASCII spaces so
+// byte offsets remain unchanged and reRelNumber never mistakes scan revisions for volume numbers.
+// Pack ranges inside brackets/parens (e.g. "[v01-v05]") are left intact.
+func maskScanRevisionTags(s string) string {
+	if !strings.ContainsAny(s, "([") {
+		return s
+	}
+	buf := []byte(s)
+	parenDepth := 0
+	bracketDepth := 0
+	changed := false
+
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch r {
+		case '(':
+			parenDepth++
+			i += size
+			continue
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
+			i += size
+			continue
+		case '[':
+			bracketDepth++
+			i += size
+			continue
+		case ']':
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+			i += size
+			continue
+		}
+
+		if (parenDepth > 0 || bracketDepth > 0) && (r == 'v' || r == 'V') {
+			prevOK := i == 0
+			if !prevOK {
+				prevR, _ := utf8.DecodeLastRuneInString(s[:i])
+				prevOK = !unicode.IsLetter(prevR) && !unicode.IsDigit(prevR)
+			}
+			numStart := i + 1
+			for numStart < len(s) && s[numStart] == ' ' {
+				numStart++
+			}
+			if prevOK && numStart < len(s) && s[numStart] >= '0' && s[numStart] <= '9' {
+				j := numStart
+				for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+					j++
+				}
+				intLen := j - numStart
+				if intLen >= 1 && intLen <= 2 {
+					end := j
+					if j+1 < len(s) && s[j] == '.' && s[j+1] >= '0' && s[j+1] <= '9' {
+						k := j + 1
+						for k < len(s) && s[k] >= '0' && s[k] <= '9' {
+							k++
+						}
+						if decLen := k - (j + 1); decLen >= 1 && decLen <= 2 {
+							end = k
+						}
+					}
+					nextOK := end == len(s)
+					if !nextOK {
+						nextR, _ := utf8.DecodeRuneInString(s[end:])
+						nextOK = !unicode.IsLetter(nextR) && !unicode.IsDigit(nextR)
+					}
+					if nextOK && !reRelRevPreRange.MatchString(s[:i]) && !reRelRevPostRange.MatchString(s[end:]) {
+						for p := i; p < end; p++ {
+							buf[p] = ' '
+						}
+						changed = true
+						i = end
+						continue
+					}
+				}
+			}
+		}
+		i += size
+	}
+	if !changed {
+		return s
+	}
+	return string(buf)
+}
+
+// findDashDelimitedIssue locates the leftmost standalone issue number delimited by an explicit
+// spaced/dotted dash on the left (e.g. " - 32 - ", ".-.32.-.", " - 32 (2003)") and a clear
+// non-title right boundary (dash separator, paren/bracket, end/extension, or trailing metadata tags).
+func findDashDelimitedIssue(title string) (start int, num string, ok bool) {
+	s, _, n, found := findDashDelimitedIssueIn(title, false)
+	return s, n, found
+}
+
+func findDashDelimitedIssueIn(title string, allowLeading bool) (start int, end int, num string, ok bool) {
+	if strings.TrimSpace(title) == "" {
+		return -1, -1, "", false
+	}
+	masked := maskReleaseDates(title)
+
+	parenDepth := 0
+	bracketDepth := 0
+	hasPrefixToken := allowLeading
+
+	for i := 0; i < len(masked); {
+		r, size := utf8.DecodeRuneInString(masked[i:])
+		switch r {
+		case '(':
+			parenDepth++
+			i += size
+			continue
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
+			i += size
+			continue
+		case '[':
+			bracketDepth++
+			i += size
+			continue
+		case ']':
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+			i += size
+			continue
+		}
+
+		if parenDepth == 0 && bracketDepth == 0 && r >= '0' && r <= '9' && hasPrefixToken {
+			j := i
+			for j < len(masked) && masked[j] >= '0' && masked[j] <= '9' {
+				j++
+			}
+			intLen := j - i
+			if intLen >= 1 && intLen <= 3 {
+				end := j
+				if j+1 < len(masked) && masked[j] == '.' && masked[j+1] >= '0' && masked[j+1] <= '9' {
+					k := j + 1
+					for k < len(masked) && masked[k] >= '0' && masked[k] <= '9' {
+						k++
+					}
+					if decLen := k - (j + 1); decLen >= 1 && decLen <= 2 {
+						nextR, _ := utf8.DecodeRuneInString(masked[k:])
+						if k == len(masked) || (!unicode.IsLetter(nextR) && !unicode.IsDigit(nextR)) {
+							end = k
+						}
+					}
+				}
+				nextR, _ := utf8.DecodeRuneInString(masked[end:])
+				if end == len(masked) || (!unicode.IsLetter(nextR) && !unicode.IsDigit(nextR)) {
+					before := masked[:i]
+					after := masked[end:]
+					curInt, _ := strconv.Atoi(masked[i:j])
+					if reRelDashLeftSep.MatchString(before) &&
+						!isPrecededByDashRangeStart(before, curInt) &&
+						!isFollowedByRangeEnd(after) {
+						afterNoExt := strings.TrimSpace(reRelExt.ReplaceAllString(after, ""))
+						validRight := afterNoExt == "" ||
+							strings.HasPrefix(afterNoExt, "(") ||
+							strings.HasPrefix(afterNoExt, "[") ||
+							reRelDashRightSep.MatchString(after) ||
+							isOnlyMetadataTags(afterNoExt)
+						if validRight {
+							return i, end, normalizeParsedZeroPaddedNum(masked[i:end]), true
+						}
+					}
+				}
+			}
+			hasPrefixToken = true
+			i = j
+			continue
+		}
+
+		if unicode.IsLetter(r) || (unicode.IsDigit(r) && parenDepth == 0 && bracketDepth == 0) {
+			hasPrefixToken = true
+		}
+		i += size
+	}
+	return -1, -1, "", false
 }
 
 func isNonIssueQualifierWord(w string) bool {
@@ -696,6 +966,14 @@ func ResolveParsedForSeries(title string, parsed ParsedRelease, seriesTitles ...
 		}
 		return parsed
 	}
+	if _, _, num, ok := findDashDelimitedIssueIn(title[endByte:], true); ok {
+		if parsed.IssueType == "omnibus" {
+			parsed.IssueNumber = "INT" + num
+		} else {
+			parsed.IssueNumber = num
+		}
+		return parsed
+	}
 	parsed.IssueNumberInferred = false
 	if parsed.IssueType == "omnibus" {
 		parsed.IssueNumber = "INT"
@@ -714,6 +992,25 @@ func isPrecededByRangeStart(before string) bool {
 		reRelPreRangeWord.MatchString(before)
 }
 
+func isPrecededByDashRangeStart(before string, curInt int) bool {
+	if reRelPreRangeTight.MatchString(before) {
+		return true
+	}
+	m := reRelDashRangeLeft.FindStringSubmatch(before)
+	if len(m) == 0 {
+		return false
+	}
+	for _, g := range m[1:] {
+		if g == "" {
+			continue
+		}
+		if prevInt, err := strconv.Atoi(g); err == nil {
+			return prevInt < curInt
+		}
+	}
+	return false
+}
+
 func isFollowedByRangeEnd(after string) bool {
 	m := reRelZeroPadPostRng.FindStringSubmatch(after)
 	if len(m) < 2 {
@@ -729,9 +1026,14 @@ func isFollowedByRangeEnd(after string) bool {
 }
 
 func earliestExplicitMarkerIndex(s string) int {
+	masked := maskScanRevisionTags(s)
 	earliest := -1
 	for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelCollectedTag, reRelNumber, reRelHashNum} {
-		if loc := re.FindStringIndex(s); loc != nil && loc[0] > 0 {
+		src := masked
+		if re == reRelPackRange {
+			src = s
+		}
+		if loc := re.FindStringIndex(src); loc != nil && loc[0] > 0 {
 			if earliest < 0 || loc[0] < earliest {
 				earliest = loc[0]
 			}
@@ -741,9 +1043,14 @@ func earliestExplicitMarkerIndex(s string) int {
 }
 
 func earliestNonCollectedMarkerIndex(s string) int {
+	masked := maskScanRevisionTags(s)
 	earliest := -1
 	for _, re := range []*regexp.Regexp{reRelPackRange, reRelSpecial, reRelOmnibus, reRelNumber, reRelHashNum} {
-		if loc := re.FindStringIndex(s); loc != nil && loc[0] > 0 {
+		src := masked
+		if re == reRelPackRange {
+			src = s
+		}
+		if loc := re.FindStringIndex(src); loc != nil && loc[0] > 0 {
 			if earliest < 0 || loc[0] < earliest {
 				earliest = loc[0]
 			}
@@ -764,6 +1071,23 @@ func stripTrailingMetadataTags(s string) string {
 		cur = next
 	}
 	return cur
+}
+
+// isOnlyMetadataTags reports whether s consists exclusively of recognized trailing metadata tags
+// (such as "FR", "FR CBZ", "FRENCH (v1)", "[CBZ]").
+func isOnlyMetadataTags(s string) bool {
+	cur := strings.TrimSpace(s)
+	if cur == "" {
+		return false
+	}
+	for cur != "" {
+		next := strings.TrimSpace(reRelTrailTag.ReplaceAllString(cur, ""))
+		if next == cur {
+			return false
+		}
+		cur = next
+	}
+	return true
 }
 
 // ReleaseYears separates an issue/pack publication year (appearing after an explicit issue/pack
@@ -820,11 +1144,17 @@ func ExtractReleaseYears(title string, seriesTitles ...string) ReleaseYears {
 			if endByte := findSeriesTitleEndByte(cleaned, seriesTitles); endByte >= 0 {
 				if relIdx, _, _, ok := findStandaloneZeroPaddedIssueIn(cleaned[endByte:], true); ok {
 					earliest = endByte + relIdx
+				} else if relIdx, _, _, ok := findDashDelimitedIssueIn(cleaned[endByte:], true); ok {
+					earliest = endByte + relIdx
 				}
 			} else if idx, _, ok := findStandaloneZeroPaddedIssue(cleaned); ok && idx > 0 {
 				earliest = idx
+			} else if idx, _, ok := findDashDelimitedIssue(cleaned); ok && idx > 0 {
+				earliest = idx
 			}
 		} else if idx, _, ok := findStandaloneZeroPaddedIssue(cleaned); ok && idx > 0 {
+			earliest = idx
+		} else if idx, _, ok := findDashDelimitedIssue(cleaned); ok && idx > 0 {
 			earliest = idx
 		}
 	}
