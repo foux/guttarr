@@ -34,8 +34,8 @@
 
 - **Multi-Provider Metadata Architecture**: Native support for **Bedetheque**, **Comic Vine**, **Metron**, and **MangaDex** — each individually toggleable, rate-limited, and configurable with default `ComicInfo.xml` languages and a built-in cover proxy.
 - **Native BD / Comics / Manga Model**: Root folders (libraries) with per-library defaults, series with custom titles and search aliases, separation of regular volumes/issues from **Specials (`HS`)** and **Omnibuses (`Intégrales`)**, existing library import, bulk actions, and `.cbl` reading lists.
-- **Indexers & Interactive Search**: Direct **Prowlarr** sync plus standalone Torznab/Newznab indexers, parallel smart multi-query release search with exact/pack matching, colored seeder health, release age, indexer flags, filtering, and sorting.
-- **Download Clients & Live Queue**: Native **qBittorrent** (VPN-safe `.torrent` fetching & post-import category tagging), **SABnzbd**, and **NZBGet** (with optional post-import NZB cleanup), real-time queue monitoring via SSE, live importing status, automatic import, and an interactive manual import modal.
+- **Indexers & Interactive Search**: Direct **Prowlarr** sync plus standalone Torznab/Newznab indexers, optional **GetComics** direct download source (with RSS feed support), and **eMule / aMule** (`amuleapi` v1) eD2k/Kad search with opt-in Auto-Search — paired with parallel smart multi-query release search, exact/pack matching, colored seeder/source health, release age, indexer flags, filtering, and sorting.
+- **Download Clients & Live Queue**: Native **qBittorrent** (VPN-safe `.torrent` fetching & post-import category tagging), **SABnzbd**, **NZBGet** (with optional post-import NZB cleanup), **aMule** (`amuleapi` v1 with hardlink-safe post-import `clear_completed` / `delete` / `keep`), and a **Built-in Direct Downloader** (for GetComics with Pixeldrain fallback, multi-part posts, auto-retries, and configurable speed limit) — with real-time queue monitoring via SSE, live importing status, automatic import, and an interactive manual import modal.
 - **Automation, Wanted & Calendar**: Scheduled RSS sync with pack policies and minimum seeder thresholds, automatic missing-issue search, per-series/library monitoring rules, dedicated **Wanted** tracker, and a monthly/agenda **Release Calendar**.
 - **Hardlink-Safe File Management & Tagging**: Configurable folder/file naming templates, atomic hardlink-safe operations (never mutates seeded files in place), automatic `CBR`/`RAR`/`PDF` → `CBZ` conversion (with parallel PDF rendering), and `ComicInfo.xml` v2 preview and embedding.
 - **Rich Notifications**: **Discord** (with embedded covers and metadata provider links), **Gotify**, and generic **Webhook** alerts for grabs, imports, new issues, and errors.
@@ -50,6 +50,20 @@
 | **Comic Vine** (`comicvine`) | US & International Comics | API Key | Rich volume/issue metadata, credits, arcs, and covers. |
 | **Metron** (`metron`) | US & International Comics | Username & Password | Native `metron.cloud` API integration with structured comic metadata. |
 | **MangaDex** (`mangadex`) | Mangas | None | Volume metadata and authenticated server-side cover proxy (transparently bypasses hotlink blocks). |
+
+## Indexers & Download Clients
+
+| Component | Role | Protocol / API | Highlights |
+| --- | --- | --- | --- |
+| **Prowlarr** | Indexer manager | REST + Torznab/Newznab | One-click indexer sync, categories, and unified search/RSS. |
+| **Torznab / Newznab** | Standalone indexers | XML API | Direct manual indexer configuration without Prowlarr. |
+| **GetComics** | Indexer + DDL source | HTTP + RSS | Optional US comics source with Pixeldrain fallback, multi-part posts, and `EN` default language matching. |
+| **eMule (aMule)** | Indexer | `amuleapi` v1 (eD2k / Kad) | Reuses configured aMule client (no duplicate credentials), extension & min-complete-sources filters, opt-in Auto-Search Wanted (disabled by default, no RSS). |
+| **qBittorrent** | Download client | WebUI API v2 (`torrent`) | Fetches `.torrent` files inside Guttarr for VPN-isolated containers and supports `post_import_category` tagging. |
+| **SABnzbd** | Download client | HTTP API (`usenet`) | Queue monitoring and optional post-import NZB history & folder cleanup. |
+| **NZBGet** | Download client | JSON-RPC (`usenet`) | Queue monitoring and optional post-import NZB history & folder cleanup. |
+| **aMule** | Download client | `amuleapi` v1 (`ed2k`) | Single-password JWT auth, automatic category creation, live queue, and post-import `clear_completed` (default, keeps file shared in Incoming), `delete`, or `keep`. |
+| **Built-in Direct Downloader** | Download client | HTTP(S) (`ddl`) | Persistent SQLite queue for GetComics with auto-retries, safe `.zip` pack extraction, and live configurable speed limit. |
 
 ## Screenshots
 
@@ -69,7 +83,7 @@
   <tr>
     <td width="50%">
       <strong>Activity &amp; Queue</strong><br />
-      Live download queue (qBittorrent / SABnzbd / NZBGet), real-time importing status, manual import, and background jobs.<br /><br />
+      Live download queue (qBittorrent / SABnzbd / NZBGet / aMule / Direct Downloader), real-time importing status, manual import, and background jobs.<br /><br />
       <img src="docs/screenshots/activity-queue.png" alt="Activity and Queue View" width="100%" />
     </td>
     <td width="50%">

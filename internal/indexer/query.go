@@ -14,8 +14,9 @@ import (
 
 // SearchQuery describes a single normalized query executed against indexers.
 type SearchQuery struct {
-	Query  string `json:"query"`
-	Reason string `json:"reason"`
+	Query        string `json:"query"`
+	Reason       string `json:"reason"`
+	IsSeriesWide bool   `json:"-"`
 }
 
 var (
@@ -185,7 +186,7 @@ func BuildSearchQueries(seriesTitle, issueNumber, issueTitle string, aliases ...
 
 	queries := make([]SearchQuery, 0, 3+len(aliases)*2)
 	seen := make(map[string]bool)
-	add := func(q, reason string) {
+	add := func(q, reason string, seriesWide bool) {
 		q = strings.TrimSpace(reMultiWS.ReplaceAllString(q, " "))
 		if q == "" {
 			return
@@ -195,7 +196,7 @@ func BuildSearchQueries(seriesTitle, issueNumber, issueTitle string, aliases ...
 			return
 		}
 		seen[key] = true
-		queries = append(queries, SearchQuery{Query: q, Reason: reason})
+		queries = append(queries, SearchQuery{Query: q, Reason: reason, IsSeriesWide: seriesWide})
 	}
 
 	if num != "" {
@@ -203,13 +204,13 @@ func BuildSearchQueries(seriesTitle, issueNumber, issueTitle string, aliases ...
 		if normalizedChanged {
 			reason = "normalized + #"
 		}
-		add(cleanSeries+" "+num, reason)
+		add(cleanSeries+" "+num, reason, false)
 	}
 
 	if !IsGenericIssueTitle(issueTitle, num) {
 		cleanIssue := NormalizeSearchTitle(issueTitle)
 		if cleanIssue != "" && !strings.EqualFold(cleanIssue, cleanSeries) {
-			add(cleanSeries+" "+cleanIssue, "series + album title")
+			add(cleanSeries+" "+cleanIssue, "series + album title", false)
 		}
 	}
 
@@ -219,7 +220,7 @@ func BuildSearchQueries(seriesTitle, issueNumber, issueTitle string, aliases ...
 	} else if num == "" {
 		seriesReason = "series"
 	}
-	add(cleanSeries, seriesReason)
+	add(cleanSeries, seriesReason, true)
 
 	for _, rawAlias := range aliases {
 		cleanAlias := NormalizeSearchTitle(rawAlias)
@@ -230,9 +231,9 @@ func BuildSearchQueries(seriesTitle, issueNumber, issueTitle string, aliases ...
 			continue
 		}
 		if num != "" {
-			add(cleanAlias+" "+num, "alias + #")
+			add(cleanAlias+" "+num, "alias + #", false)
 		}
-		add(cleanAlias, "alias")
+		add(cleanAlias, "alias", false)
 	}
 
 	return queries

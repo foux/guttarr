@@ -86,7 +86,7 @@ export function SettingsView({ isAdmin, activeTab, onSelectTab }: SettingsViewPr
 
         {activeTab === 'downloads' && (
           <>
-            <IndexersSettingsView isAdmin={isAdmin} />
+            <IndexersSettingsView isAdmin={isAdmin} clientsVersion={clientsVersion} />
             <DownloadClientsSettingsView isAdmin={isAdmin} onClientsChange={handleClientsChange} />
             <RemotePathMappingsCard isAdmin={isAdmin} clientsVersion={clientsVersion} />
           </>

@@ -379,6 +379,18 @@ export interface GetComicsConfig {
   updated_at: string;
 }
 
+export interface EMuleConfig {
+  enabled: boolean;
+  client_id: string;
+  search_type: 'all' | 'global' | 'kad' | 'local';
+  file_type: '' | 'archive' | 'text';
+  search_timeout_seconds: number;
+  min_complete_sources: number;
+  allowed_extensions: string;
+  include_in_auto_search: boolean;
+  updated_at: string;
+}
+
 export interface IndexerInfo {
   id: string;
   name: string;
@@ -400,7 +412,7 @@ export interface ReleaseItem {
   guid: string;
   title: string;
   indexer: string;
-  protocol: 'torrent' | 'usenet' | 'ddl';
+  protocol: 'torrent' | 'usenet' | 'ddl' | 'ed2k';
   download_url: string;
   info_url?: string;
   size_bytes: number;
@@ -429,13 +441,14 @@ export interface ReleaseItem {
 export interface DownloadClientInfo {
   id: string;
   name: string;
-  client_type: 'qbittorrent' | 'sabnzbd' | 'nzbget';
+  client_type: 'qbittorrent' | 'sabnzbd' | 'nzbget' | 'amule';
   url: string;
   username: string;
   has_secret: boolean;
   category: string;
   post_import_category: string;
   remove_completed: boolean;
+  post_import_action?: 'clear_completed' | 'delete' | 'keep' | '';
   priority: number;
   enabled: boolean;
   created_at: string;
@@ -872,6 +885,23 @@ export const api = {
     }),
   testGetComics: () =>
     request<{ ok: boolean; message: string }>('/api/v1/settings/getcomics/test', { method: 'POST' }),
+  getEMuleConfig: () => request<EMuleConfig>('/api/v1/settings/emule'),
+  updateEMuleConfig: (payload: {
+    enabled: boolean;
+    client_id?: string;
+    search_type?: 'all' | 'global' | 'kad' | 'local';
+    file_type?: '' | 'archive' | 'text';
+    search_timeout_seconds?: number;
+    min_complete_sources?: number;
+    allowed_extensions?: string;
+    include_in_auto_search?: boolean;
+  }) =>
+    request<EMuleConfig>('/api/v1/settings/emule', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testEMule: () =>
+    request<{ ok: boolean; message: string }>('/api/v1/settings/emule/test', { method: 'POST' }),
   listIndexers: () => request<{ indexers: IndexerInfo[] }>('/api/v1/indexers'),
   createIndexer: (payload: {
     name: string;
@@ -917,7 +947,7 @@ export const api = {
     guid?: string;
     title: string;
     indexer?: string;
-    protocol: 'torrent' | 'usenet' | 'ddl';
+    protocol: 'torrent' | 'usenet' | 'ddl' | 'ed2k';
     download_url: string;
     size_bytes?: number;
   }) =>
@@ -943,7 +973,7 @@ export const api = {
   listDownloadClients: () => request<{ clients: DownloadClientInfo[] }>('/api/v1/download-clients'),
   createDownloadClient: (payload: {
     name: string;
-    client_type: 'qbittorrent' | 'sabnzbd' | 'nzbget';
+    client_type: 'qbittorrent' | 'sabnzbd' | 'nzbget' | 'amule';
     url: string;
     username?: string;
     password?: string;
@@ -951,6 +981,7 @@ export const api = {
     category?: string;
     post_import_category?: string;
     remove_completed?: boolean;
+    post_import_action?: 'clear_completed' | 'delete' | 'keep' | '';
     priority?: number;
     enabled: boolean;
   }) =>
@@ -969,6 +1000,7 @@ export const api = {
       category?: string;
       post_import_category?: string;
       remove_completed?: boolean;
+      post_import_action?: 'clear_completed' | 'delete' | 'keep' | '';
       priority?: number;
       enabled: boolean;
     },

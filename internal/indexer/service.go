@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/guttarr/guttarr/internal/amule"
 	"github.com/guttarr/guttarr/internal/netutil"
 	"github.com/guttarr/guttarr/internal/redact"
 	"github.com/guttarr/guttarr/internal/secretbox"
@@ -78,6 +80,7 @@ type SearchOptions struct {
 	IssueID     string
 	IssueNumber string
 	Smart       bool
+	AutoSearch  bool
 }
 
 // SearchResult contains deduplicated ranked releases and the list of executed queries.
@@ -92,6 +95,9 @@ type Service struct {
 	client                *http.Client
 	secrets               *secretbox.Box
 	allowPrivateGetComics bool
+	emuleSessions         *amule.SessionManager
+	emuleSem              chan struct{}
+	emulePollInterval     time.Duration
 }
 
 // SetAllowPrivateGetComicsForTest disables public-IP enforcement on GetComics requests in unit tests.
@@ -110,7 +116,13 @@ func NewService(db *sql.DB, httpClient *http.Client) *Service {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 25 * time.Second}
 	}
-	return &Service{db: db, client: httpClient}
+	return &Service{
+		db:                db,
+		client:            httpClient,
+		emuleSessions:     amule.NewSessionManager(httpClient),
+		emuleSem:          make(chan struct{}, maxEMuleConcurrent),
+		emulePollInterval: time.Second,
+	}
 }
 
 // GetProwlarrConfig returns the Prowlarr config (internal includes APIKey).
@@ -520,6 +532,17 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 		gcCfg = loadedGC
 	}
 
+	var emuleCfg *EMuleConfig
+	var emuleClient *amuleClientRow
+	if loadedEM, emErr := s.GetEMuleConfig(ctx); emErr == nil && loadedEM.Enabled {
+		if !opts.AutoSearch || loadedEM.IncludeInAutoSearch {
+			if cl, clErr := s.resolveAMuleClient(ctx, loadedEM.ClientID); clErr == nil && cl != nil {
+				emuleCfg = loadedEM
+				emuleClient = cl
+			}
+		}
+	}
+
 	manualIndexers := make([]manualIndexerRow, 0)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT name, protocol, url, api_key, categories
@@ -549,6 +572,18 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 	}
 	_ = rows.Close()
 
+	// Pick a single query for eMule so concurrent queries do not trigger Kad keyword collisions
+	// or eD2k server flood timeouts. Prefer the series-level query when running smart issue search.
+	emuleQueryIdx := 0
+	if opts.Smart && seriesTitle != "" {
+		for qi, sq := range queries {
+			if sq.IsSeriesWide {
+				emuleQueryIdx = qi
+				break
+			}
+		}
+	}
+
 	// Execute all planned queries concurrently.
 	perQueryResults := make([][]Release, len(queries))
 	var wg sync.WaitGroup
@@ -570,6 +605,14 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 			if gcCfg != nil {
 				if gcRels, err := s.searchGetComics(ctx, gcCfg, qStr); err == nil {
 					batch = append(batch, gcRels...)
+				}
+			}
+			if emuleCfg != nil && emuleClient != nil && idx == emuleQueryIdx {
+				emRels, err := s.searchEMule(ctx, emuleCfg, emuleClient, qStr)
+				if err != nil {
+					slog.Warn("emule query returned error", "query", qStr, "error", err)
+				} else {
+					batch = append(batch, emRels...)
 				}
 			}
 			for i := range batch {
@@ -681,7 +724,10 @@ func (s *Service) SearchSmart(ctx context.Context, opts SearchOptions) (*SearchR
 		if releases[i].Parsed.Score != releases[j].Parsed.Score {
 			return releases[i].Parsed.Score > releases[j].Parsed.Score
 		}
-		return releases[i].Seeders > releases[j].Seeders
+		if releases[i].Seeders != releases[j].Seeders {
+			return releases[i].Seeders > releases[j].Seeders
+		}
+		return releases[i].Peers > releases[j].Peers
 	})
 
 	return &SearchResult{

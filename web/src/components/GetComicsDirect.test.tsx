@@ -233,6 +233,18 @@ describe('GetComics Direct Download UI', () => {
       updated_at: '2026-12-31T00:00:00Z',
     });
     vi.spyOn(api, 'listIndexers').mockResolvedValue({ indexers: [] });
+    vi.spyOn(api, 'listDownloadClients').mockResolvedValue({ clients: [] });
+    vi.spyOn(api, 'getEMuleConfig').mockResolvedValue({
+      enabled: false,
+      client_id: '',
+      search_type: 'all',
+      file_type: 'archive',
+      search_timeout_seconds: 12,
+      min_complete_sources: 1,
+      allowed_extensions: 'cbz,cbr',
+      include_in_auto_search: false,
+      updated_at: '2026-12-31T00:00:00Z',
+    });
     const getGCSpy = vi
       .spyOn(api, 'getGetComicsConfig')
       .mockRejectedValueOnce(new Error('HTTP 503 temporary outage'))

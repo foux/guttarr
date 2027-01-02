@@ -92,6 +92,40 @@ func TestValidateDownloadURL(t *testing.T) {
 	}
 }
 
+func TestValidateED2KURL(t *testing.T) {
+	valid := []string{
+		"ed2k://|file|Asterix%20T01.cbz|123456|0123456789abcdef0123456789abcdef|/",
+		"ED2K://|file|Asterix.T01.cbz|999|0123456789ABCDEF0123456789ABCDEF|/",
+		"ed2k://|file|Asterix%20T01.cbz|123456|0123456789abcdef0123456789abcdef|h=ABC123|/",
+		"ed2k://|file|Asterix%20T01.cbz|123456|0123456789abcdef0123456789abcdef|sources,1.2.3.4:4662|/",
+	}
+	for _, raw := range valid {
+		require.NoError(t, netutil.ValidateED2KURL(raw), raw)
+	}
+
+	invalid := []string{
+		"",
+		"   ",
+		"ed2k://|file|Asterix.cbz|123|0123456789abcdef0123456789abcdef|/\n",
+		"http://example.com/file.cbz",
+		"magnet:?xt=urn:btih:abcdef",
+		"ed2k://|server|1.2.3.4|4662|/",
+		"ed2k://|file||123|0123456789abcdef0123456789abcdef|/",
+		"ed2k://|file|Asterix.cbz|0|0123456789abcdef0123456789abcdef|/",
+		"ed2k://|file|Asterix.cbz|-5|0123456789abcdef0123456789abcdef|/",
+		"ed2k://|file|Asterix.cbz|abc|0123456789abcdef0123456789abcdef|/",
+		"ed2k://|file|Asterix.cbz|123|short|/",
+		"ed2k://|file|Asterix.cbz|123|0123456789abcdef0123456789abcdeg|/",
+		"ed2k://|file|Asterix.cbz|123|0123456789abcdef0123456789abcdef|",
+		"ed2k://|file|Asterix.cbz|123|0123456789abcdef0123456789abcdef",
+	}
+	for _, raw := range invalid {
+		err := netutil.ValidateED2KURL(raw)
+		require.Error(t, err, raw)
+		assert.ErrorIs(t, err, netutil.ErrInvalidURL, raw)
+	}
+}
+
 func TestIPClassification(t *testing.T) {
 	nonPublic := []string{
 		"127.0.0.1",

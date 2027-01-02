@@ -589,6 +589,10 @@ export function AutomationSettingsView({ isAdmin }: Props) {
                                       <span className="inline-flex items-center rounded-full border border-teal-500/35 bg-teal-500/15 px-2 py-0.5 text-[10px] font-semibold text-teal-300">
                                         DIRECT
                                       </span>
+                                    ) : it.protocol === 'ed2k' ? (
+                                      <span className="inline-flex items-center rounded-full border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-300">
+                                        ED2K
+                                      </span>
                                     ) : it.protocol === 'usenet' ? (
                                       'Usenet'
                                     ) : (

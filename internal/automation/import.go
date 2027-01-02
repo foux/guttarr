@@ -1762,9 +1762,13 @@ func (s *Service) markHistoryImported(ctx context.Context, seriesID, issueID, to
 					inheritedProtocol = "ddl"
 				}
 			} else if clientID != "" && s.downloaders != nil {
-				if cfg, cfgErr := s.downloaders.GetClient(ctx, clientID); cfgErr == nil && cfg != nil &&
-					(cfg.ClientType == "sabnzbd" || cfg.ClientType == "nzbget") && inheritedProtocol == "" {
-					inheritedProtocol = "usenet"
+				if cfg, cfgErr := s.downloaders.GetClient(ctx, clientID); cfgErr == nil && cfg != nil && inheritedProtocol == "" {
+					switch cfg.ClientType {
+					case "sabnzbd", "nzbget":
+						inheritedProtocol = "usenet"
+					case "amule":
+						inheritedProtocol = "ed2k"
+					}
 				}
 			}
 		}
@@ -1813,12 +1817,14 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 	}
 	var work []importWorkItem
 	var trackers []*downloadTracker
+	liveQueueKeys := make(map[string]bool, len(queue))
 	completedByKey := make(map[string]pendingPostImportAction)
 	busyKeys := make(map[string]bool)
 	skipped := 0
 
 	var ic *inspectContext
 	for _, item := range queue {
+		liveQueueKeys[item.ClientID+"|"+item.ID] = true
 		if item.Status != "completed" || strings.TrimSpace(item.SavePath) == "" {
 			continue
 		}
@@ -1878,7 +1884,7 @@ func (s *Service) runImportCompletedV2(ctx context.Context) (string, error) {
 	// Retry any previously failed post-import actions whose downloads passed the clean-import gate earlier
 	// and are still present in the client queue with zero unmatched/pending/busy files.
 	if ic != nil {
-		s.retryPendingPostImports(ctx, completedByKey, busyKeys, ic.mappings)
+		s.retryPendingPostImports(ctx, completedByKey, liveQueueKeys, busyKeys, ic.mappings)
 	}
 
 	if len(work) == 0 {
@@ -2095,7 +2101,7 @@ func (s *Service) clearPendingPostImport(key string) {
 	s.mu.Unlock()
 }
 
-func (s *Service) retryPendingPostImports(ctx context.Context, completedByKey map[string]pendingPostImportAction, busyKeys map[string]bool, mappings []RemotePathMapping) {
+func (s *Service) retryPendingPostImports(ctx context.Context, completedByKey map[string]pendingPostImportAction, liveQueueKeys map[string]bool, busyKeys map[string]bool, mappings []RemotePathMapping) {
 	s.mu.Lock()
 	if len(s.pendingPostImports) == 0 {
 		s.mu.Unlock()
@@ -2114,6 +2120,11 @@ func (s *Service) retryPendingPostImports(ctx context.Context, completedByKey ma
 		}
 		live, stillPresent := completedByKey[key]
 		if !stillPresent {
+			if liveQueueKeys[key] {
+				// Download is still live in the client queue (e.g. transient detail lookup failure
+				// left its completed path unresolved); retain the pending action for a later poll.
+				continue
+			}
 			// Download is no longer in the active/completed queue (moved or deleted externally).
 			s.clearPendingPostImport(key)
 			continue
@@ -2183,12 +2194,13 @@ func (s *Service) applyPostImportAction(ctx context.Context, clientID, downloadI
 	}
 	defer releaseCleanup()
 
-	// Pre-validate local NZB cleanup safety BEFORE calling destructive client history removal
-	// so a protected or symlinked path aborts cleanly without leaving partial state.
+	// Pre-validate local path safety BEFORE calling destructive client removal (NZB cleanup
+	// or aMule delete) so a protected library root or symlinked path aborts cleanly.
 	if cfg, cfgErr := s.downloaders.GetClient(ctx, clientID); cfgErr == nil && cfg != nil &&
-		cfg.ClientType != "qbittorrent" && cfg.RemoveCompleted {
+		(((cfg.ClientType == "sabnzbd" || cfg.ClientType == "nzbget") && cfg.RemoveCompleted) ||
+			(cfg.ClientType == "amule" && cfg.PostImportAction == "delete")) {
 		if strings.TrimSpace(localPath) == "" {
-			return "", errors.New("missing local path for completed NZB cleanup")
+			return "", errors.New("missing local path for completed download deletion")
 		}
 		if _, valErr := s.validateCompletedNZBPath(ctx, localPath, mappings); valErr != nil {
 			return "", valErr

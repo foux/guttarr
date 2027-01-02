@@ -339,7 +339,12 @@ export function ReleaseSearchModal({
       if (protocolFilter && r.protocol !== protocolFilter) return false;
       if (formatFilter && (r.parsed.format || '').toLowerCase() !== formatFilter) return false;
       if (langFilter && r.parsed.language !== langFilter) return false;
-      if (hideDeadTorrents && r.protocol === 'torrent' && r.seeders === 0) return false;
+      if (
+        hideDeadTorrents &&
+        ((r.protocol === 'torrent' && r.seeders === 0) ||
+          (r.protocol === 'ed2k' && r.seeders === 0 && r.peers === 0))
+      )
+        return false;
       if (qLower) {
         const hay = `${r.title} ${r.indexer} ${r.parsed.format} ${r.parsed.language}`.toLowerCase();
         if (!hay.includes(qLower)) return false;
@@ -359,8 +364,22 @@ export function ReleaseSearchModal({
           return (a.seeders - b.seeders) * dir;
         }
         case 'seeders': {
-          const aVal = a.protocol === 'torrent' ? a.seeders : -1;
-          const bVal = b.protocol === 'torrent' ? b.seeders : -1;
+          const aVal =
+            a.protocol === 'torrent'
+              ? a.seeders
+              : a.protocol === 'ed2k'
+                ? a.seeders > 0
+                  ? a.seeders
+                  : a.peers
+                : -1;
+          const bVal =
+            b.protocol === 'torrent'
+              ? b.seeders
+              : b.protocol === 'ed2k'
+                ? b.seeders > 0
+                  ? b.seeders
+                  : b.peers
+                : -1;
           if (aVal !== bVal) return (aVal - bVal) * dir;
           return (a.peers - b.peers) * dir;
         }
@@ -450,6 +469,40 @@ export function ReleaseSearchModal({
           className="inline-flex items-center gap-1 rounded-full border border-teal-500/35 bg-teal-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold whitespace-nowrap text-teal-300"
         >
           DIRECT
+        </span>
+      );
+    }
+    if (r.protocol === 'ed2k') {
+      const healthCount = r.seeders > 0 ? r.seeders : r.peers;
+      const isDead = healthCount === 0;
+      const isLow = healthCount > 0 && healthCount < 5;
+      const pillClasses = isDead
+        ? 'border-red-500/40 bg-red-500/15 text-red-400'
+        : isLow
+          ? 'border-amber-500/35 bg-amber-500/15 text-amber-300'
+          : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300';
+      const dotClasses = isDead ? 'bg-red-400' : isLow ? 'bg-amber-400' : 'bg-emerald-400';
+      const label =
+        r.seeders > 0 ? `${r.seeders} / ${r.peers}` : r.peers > 0 ? `${r.peers} src` : '0';
+      const title =
+        r.seeders > 0
+          ? `${r.seeders} complete · ${r.peers} total sources`
+          : `${r.peers} total sources (Kad reports total only)`;
+      return (
+        <span
+          data-testid={`peers-badge-${testId}`}
+          title={title}
+          className="inline-flex items-center gap-1.5 whitespace-nowrap"
+        >
+          <span className="inline-flex items-center rounded-full border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-violet-300">
+            ED2K
+          </span>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold ${pillClasses}`}
+          >
+            <span className={`inline-block h-1.5 w-1.5 rounded-full ${dotClasses}`} />
+            {label}
+          </span>
         </span>
       );
     }
@@ -794,7 +847,14 @@ export function ReleaseSearchModal({
                   <option value="">All protocols</option>
                   {filterOptions.protocols.map(([proto, count]) => (
                     <option key={proto} value={proto}>
-                      {proto === 'ddl' ? 'Direct (DDL)' : proto === 'usenet' ? 'Usenet' : 'Torrent'} ({count})
+                      {proto === 'ddl'
+                        ? 'Direct (DDL)'
+                        : proto === 'ed2k'
+                          ? 'eD2k (eMule)'
+                          : proto === 'usenet'
+                            ? 'Usenet'
+                            : 'Torrent'}{' '}
+                      ({count})
                     </option>
                   ))}
                 </select>
@@ -967,9 +1027,13 @@ export function ReleaseSearchModal({
                       <span className="font-medium text-zinc-300">{r.indexer}</span>
                       <span
                         className={`rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase ${
-                          r.protocol === 'usenet'
-                            ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
-                            : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+                          r.protocol === 'ed2k'
+                            ? 'border-violet-500/35 bg-violet-500/15 text-violet-300'
+                            : r.protocol === 'ddl'
+                              ? 'border-teal-500/35 bg-teal-500/15 text-teal-300'
+                              : r.protocol === 'usenet'
+                                ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                                : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
                         }`}
                       >
                         {r.protocol}
@@ -1030,7 +1094,9 @@ export function ReleaseSearchModal({
               <tbody className="divide-y divide-zinc-800/80">
                 {visibleReleases.map((r) => {
                   const key = releaseKey(r);
-                  const isDead = r.protocol === 'torrent' && r.seeders === 0;
+                  const isDead =
+                    (r.protocol === 'torrent' && r.seeders === 0) ||
+                    (r.protocol === 'ed2k' && r.seeders === 0 && r.peers === 0);
                   const isGrabbed = grabbedKeys.has(key);
                   const infoHref = safeHttpUrl(r.info_url);
                   const age = formatReleaseAge(r.publish_date);
@@ -1085,9 +1151,13 @@ export function ReleaseSearchModal({
                           <span className="text-zinc-300">{r.indexer}</span>
                           <span
                             className={`w-fit rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase ${
-                              r.protocol === 'usenet'
-                                ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
-                                : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+                              r.protocol === 'ed2k'
+                                ? 'border-violet-500/35 bg-violet-500/15 text-violet-300'
+                                : r.protocol === 'ddl'
+                                  ? 'border-teal-500/35 bg-teal-500/15 text-teal-300'
+                                  : r.protocol === 'usenet'
+                                    ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                                    : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
                             }`}
                           >
                             {r.protocol}
