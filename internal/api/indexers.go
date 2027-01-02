@@ -27,7 +27,7 @@ type EMuleConfigOutput struct {
 type UpdateEMuleInput struct {
 	Body struct {
 		Enabled              bool    `json:"enabled"`
-		ClientID             string  `json:"client_id,omitempty"`
+		ClientID             *string `json:"client_id,omitempty"`
 		SearchType           string  `json:"search_type,omitempty" enum:"all,global,kad,local,"`
 		FileType             *string `json:"file_type,omitempty"`
 		SearchTimeoutSeconds int     `json:"search_timeout_seconds,omitempty"`
@@ -412,6 +412,10 @@ func (s *Server) registerIndexerRoutes() {
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to load eMule config", err)
 		}
+		clientID := existing.ClientID
+		if in.Body.ClientID != nil {
+			clientID = *in.Body.ClientID
+		}
 		searchType := existing.SearchType
 		if strings.TrimSpace(in.Body.SearchType) != "" {
 			searchType = in.Body.SearchType
@@ -438,7 +442,7 @@ func (s *Server) registerIndexerRoutes() {
 		}
 		saved, err := s.indexers.UpdateEMuleConfig(ctx, indexer.EMuleConfig{
 			Enabled:              in.Body.Enabled,
-			ClientID:             in.Body.ClientID,
+			ClientID:             clientID,
 			SearchType:           searchType,
 			FileType:             fileType,
 			SearchTimeoutSeconds: timeout,

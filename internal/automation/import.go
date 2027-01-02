@@ -2187,12 +2187,13 @@ func (s *Service) applyPostImportAction(ctx context.Context, clientID, downloadI
 	}
 	defer releaseCleanup()
 
-	// Pre-validate local NZB cleanup safety BEFORE calling destructive client history removal
-	// so a protected or symlinked path aborts cleanly without leaving partial state.
+	// Pre-validate local path safety BEFORE calling destructive client removal (NZB cleanup
+	// or aMule delete) so a protected library root or symlinked path aborts cleanly.
 	if cfg, cfgErr := s.downloaders.GetClient(ctx, clientID); cfgErr == nil && cfg != nil &&
-		(cfg.ClientType == "sabnzbd" || cfg.ClientType == "nzbget") && cfg.RemoveCompleted {
+		(((cfg.ClientType == "sabnzbd" || cfg.ClientType == "nzbget") && cfg.RemoveCompleted) ||
+			(cfg.ClientType == "amule" && cfg.PostImportAction == "delete")) {
 		if strings.TrimSpace(localPath) == "" {
-			return "", errors.New("missing local path for completed NZB cleanup")
+			return "", errors.New("missing local path for completed download deletion")
 		}
 		if _, valErr := s.validateCompletedNZBPath(ctx, localPath, mappings); valErr != nil {
 			return "", valErr

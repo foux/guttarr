@@ -514,7 +514,7 @@ export function DownloadClientsSettingsView({
                       {
                         value: 'delete' as const,
                         title: 'Remove & delete file from Incoming',
-                        desc: 'Stops sharing and deletes the completed file from aMule after a clean import.',
+                        desc: 'Stops sharing and deletes the completed file from aMule after a clean import (requires aMule 3.2+).',
                       },
                       {
                         value: 'keep' as const,

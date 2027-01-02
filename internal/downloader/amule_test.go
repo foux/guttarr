@@ -70,7 +70,7 @@ func TestAMuleDownloaderFullFlow(t *testing.T) {
 				Links         []string `json:"links"`
 				CategoryIndex uint32   `json:"category_index"`
 			}
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			addedLink.Store(body.Links[0])
 			addedCatIdx.Store(body.CategoryIndex)
 			w.WriteHeader(http.StatusAccepted)
@@ -137,7 +137,7 @@ func TestAMuleDownloaderFullFlow(t *testing.T) {
 			})
 		case r.URL.Path == "/api/v1/downloads_clear_completed" && r.Method == http.MethodPost:
 			var body map[string]string
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			clearedHash.Store(body["hash"])
 			_ = json.NewEncoder(w).Encode(map[string]any{"results": []map[string]any{{"id": body["hash"], "ok": true}}})
 		case r.URL.Path == "/api/v1/downloads/"+completedHash && r.Method == http.MethodDelete:
@@ -280,4 +280,49 @@ func TestAMuleDownloaderFullFlow(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, res.RemovedFromClient)
 	assert.False(t, res.ShouldCleanLocal)
+}
+
+func TestAMuleExplicitDefaultCategoryFiltersIndexZero(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "guttarr.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	var seenCatIdx atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/login":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":      "tok",
+				"role":       "admin",
+				"expires_at": time.Now().Add(time.Hour).Unix(),
+			})
+		case "/api/v1/categories":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"categories": []map[string]any{{"index": 0, "name": "Default", "save_path": "/incoming"}},
+			})
+		case "/api/v1/downloads":
+			seenCatIdx.Store(r.URL.Query().Get("category_index"))
+			_ = json.NewEncoder(w).Encode(map[string]any{"downloads": []map[string]any{}, "total": 0})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	svc := downloader.NewService(db, srv.Client())
+	_, err = svc.CreateClient(ctx, downloader.ClientConfig{
+		Name:       "aMule Default",
+		ClientType: "amule",
+		URL:        srv.URL,
+		Password:   "pw",
+		Category:   "default",
+		Priority:   1,
+		Enabled:    true,
+	})
+	require.NoError(t, err)
+
+	_, err = svc.ListQueue(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "0", seenCatIdx.Load())
 }

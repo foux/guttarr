@@ -50,6 +50,15 @@ func IsNotFound(err error) bool {
 	return false
 }
 
+// IsRateLimited reports whether err is an amuleapi 429 / rate_limited error.
+func IsRateLimited(err error) bool {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode == http.StatusTooManyRequests || apiErr.Code == "rate_limited"
+	}
+	return false
+}
+
 // SessionManager caches per-client JWT sessions keyed by (clientID, baseURL, password).
 type SessionManager struct {
 	httpClient *http.Client
@@ -541,23 +550,26 @@ func (s *Session) AddLinks(ctx context.Context, links []string, categoryIndex ui
 }
 
 // ListDownloads fetches GET /api/v1/downloads with optional status and category_index filters.
+// Requests up to 10000 entries and returns an error if amuleapi reports more total items than returned.
 func (s *Session) ListDownloads(ctx context.Context, status string, categoryIndex *uint32) ([]Download, error) {
 	q := url.Values{}
+	q.Set("limit", "10000")
 	if strings.TrimSpace(status) != "" {
 		q.Set("status", strings.TrimSpace(status))
 	}
 	if categoryIndex != nil {
 		q.Set("category_index", strconv.FormatUint(uint64(*categoryIndex), 10))
 	}
-	path := "/api/v1/downloads"
-	if enc := q.Encode(); enc != "" {
-		path += "?" + enc
-	}
+	path := "/api/v1/downloads?" + q.Encode()
 	var out struct {
 		Downloads []Download `json:"downloads"`
+		Total     int        `json:"total"`
 	}
 	if _, _, err := s.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
+	}
+	if out.Total > len(out.Downloads) {
+		return nil, fmt.Errorf("amuleapi downloads response truncated: got %d of %d", len(out.Downloads), out.Total)
 	}
 	if out.Downloads == nil {
 		return []Download{}, nil

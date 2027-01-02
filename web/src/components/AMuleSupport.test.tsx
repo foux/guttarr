@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, type DownloadClientInfo, type ReleaseItem } from '../lib/api';
 import { DownloadClientsSettingsView } from './DownloadClientsSettingsView';
 import { IndexersSettingsView } from './IndexersSettingsView';
+import { ManualImportModal } from './ManualImportModal';
 import { ReleaseSearchModal } from './ReleaseSearchModal';
 
 afterEach(() => {
@@ -237,18 +238,145 @@ describe('eMule / aMule UI', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Test Search & Status' }));
     expect(await within(dialog).findByText(/Connected: aMule 3.2.0/i)).toBeInTheDocument();
 
+    updateSpy.mockClear();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() =>
-      expect(updateSpy).toHaveBeenCalledWith({
+      expect(updateSpy).toHaveBeenCalledTimes(1),
+    );
+    expect(updateSpy).toHaveBeenCalledWith({
+      enabled: true,
+      client_id: 'amule-1',
+      search_type: 'global',
+      file_type: '',
+      search_timeout_seconds: 15,
+      min_complete_sources: 2,
+      allowed_extensions: 'cbz,cbr',
+      include_in_auto_search: true,
+    });
+  });
+
+  it('shows load error with Retry when getEMuleConfig fails and warns on unresolved explicit client_id', async () => {
+    vi.spyOn(api, 'getProwlarrConfig').mockResolvedValue({
+      enabled: false,
+      url: 'http://prowlarr:9696',
+      has_api_key: false,
+      categories: '7030,7020',
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    vi.spyOn(api, 'listIndexers').mockResolvedValue({ indexers: [] });
+    vi.spyOn(api, 'getGetComicsConfig').mockResolvedValue({
+      enabled: false,
+      base_url: 'https://getcomics.org',
+      download_dir: '',
+      remove_completed: true,
+      pixeldrain_enabled: true,
+      speed_limit_kbps: 0,
+      max_concurrent: 1,
+      max_retries: 3,
+      updated_at: '2027-01-02T00:00:00Z',
+    });
+    vi.spyOn(api, 'listDownloadClients').mockResolvedValue({ clients: [amuleClient] });
+    vi.spyOn(api, 'getEMuleConfig')
+      .mockRejectedValueOnce(new Error('backend unavailable'))
+      .mockResolvedValueOnce({
         enabled: true,
-        client_id: 'amule-1',
-        search_type: 'global',
-        file_type: '',
-        search_timeout_seconds: 15,
-        min_complete_sources: 2,
+        client_id: 'deleted-client-id',
+        search_type: 'all',
+        file_type: 'archive',
+        search_timeout_seconds: 12,
+        min_complete_sources: 1,
         allowed_extensions: 'cbz,cbr',
-        include_in_auto_search: true,
-      }),
+        include_in_auto_search: false,
+        updated_at: '2027-01-02T00:00:00Z',
+      });
+
+    render(<IndexersSettingsView isAdmin={true} />);
+
+    expect(await screen.findByText('Failed to load eMule settings')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(
+      await screen.findByText(/Linked client unavailable — click Configure to select a replacement\./i),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Enable eMule Search')).toBeDisabled();
+  });
+
+  it('shows aMule clear_completed post-import option in ManualImportModal', async () => {
+    vi.spyOn(api, 'listSeries').mockResolvedValue({ series: [] });
+    vi.spyOn(api, 'listDownloadClients').mockResolvedValue({ clients: [amuleClient] });
+    vi.spyOn(api, 'inspectDownload').mockResolvedValue({
+      title: 'Asterix.T01.cbz',
+      local_path: '/incoming/Asterix.T01.cbz',
+      files: [
+        {
+          path: '/incoming/Asterix.T01.cbz',
+          relative_name: 'Asterix.T01.cbz',
+          format: 'cbz',
+          size_bytes: 1024,
+          series_id: 'ser-1',
+          issue_id: 'iss-1',
+          already_on_disk: false,
+          alt_format_skipped: false,
+          default_selected: true,
+        },
+      ],
+    });
+    vi.spyOn(api, 'getSeries').mockResolvedValue({
+      id: 'ser-1',
+      title: 'Asterix',
+      root_folder_id: 'rf-1',
+      folder_name: 'Asterix',
+      media_type: 'bd',
+      primary_metadata_provider: 'bedetheque',
+      status: 'continuing',
+      monitored: true,
+      monitor_policy: 'all',
+      issues: [
+        {
+          id: 'iss-1',
+          series_id: 'ser-1',
+          number: '1',
+          sort_order: 1,
+          issue_type: 'volume',
+          title: 'Tome 1',
+          monitored: true,
+          status: 'wanted',
+        },
+      ],
+    } as never);
+    const execSpy = vi.spyOn(api, 'executeManualImport').mockResolvedValue({
+      imported: 1,
+      skipped: 0,
+      post_import_action: 'cleared completed transfer from aMule queue',
+    });
+
+    render(
+      <ManualImportModal
+        item={{
+          id: '0123456789abcdef0123456789abcdef',
+          client_id: 'amule-1',
+          title: 'Asterix.T01.cbz',
+          local_path: '/incoming/Asterix.T01.cbz',
+        }}
+        onClose={vi.fn()}
+        onImported={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/Clear completed transfer from aMule queue after import/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Keeps file shared in Incoming/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Import 1/i }));
+
+    await waitFor(() =>
+      expect(execSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          client_id: 'amule-1',
+          download_id: '0123456789abcdef0123456789abcdef',
+          apply_post_import: true,
+        }),
+      ),
     );
   });
 

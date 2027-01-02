@@ -1303,7 +1303,10 @@ func queueAMule(ctx context.Context, sess *amule.Session, cfg ClientConfig) ([]Q
 
 	var catIdxPtr *uint32
 	targetCat := strings.TrimSpace(cfg.Category)
-	if targetCat != "" && !strings.EqualFold(targetCat, "default") {
+	if strings.EqualFold(targetCat, "default") {
+		idx := uint32(0)
+		catIdxPtr = &idx
+	} else if targetCat != "" {
 		found := false
 		for _, c := range cats {
 			if strings.EqualFold(strings.TrimSpace(c.Name), targetCat) {

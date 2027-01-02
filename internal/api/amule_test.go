@@ -113,6 +113,25 @@ func TestAMuleClientAndEMuleSettingsAPI(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), `"include_in_auto_search":true`)
 	assert.Contains(t, rec.Body.String(), `"search_timeout_seconds":15`)
 
+	// Omitting client_id preserves the saved selection; explicit "" switches back to Auto.
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/emule", bytes.NewBufferString(`{"enabled":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"client_id":"`+client.ID+`"`)
+
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/emule", bytes.NewBufferString(`{"enabled":true,"client_id":""}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Guttarr-Request", "1")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"client_id":""`)
+
 	// POST /api/v1/settings/emule/test.
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/settings/emule/test", nil)
 	req.Header.Set("X-Guttarr-Request", "1")

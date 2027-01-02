@@ -142,6 +142,11 @@ SELECT
 FROM download_clients
 WHERE client_type IN ('qbittorrent', 'sabnzbd', 'nzbget');
 
+DELETE FROM remote_path_mappings
+WHERE client_id IN (
+    SELECT id FROM download_clients WHERE client_type NOT IN ('qbittorrent', 'sabnzbd', 'nzbget')
+);
+
 DROP TABLE download_clients;
 ALTER TABLE download_clients_old RENAME TO download_clients;
 

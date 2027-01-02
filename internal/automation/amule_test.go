@@ -116,7 +116,7 @@ func TestAutoImportAMuleClearCompletedAndDeleteModes(t *testing.T) {
 			})
 		case r.URL.Path == "/api/v1/downloads_clear_completed" && r.Method == http.MethodPost:
 			var body map[string]string
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			mu.Lock()
 			cleared = append(cleared, body["hash"])
 			mu.Unlock()
@@ -125,7 +125,7 @@ func TestAutoImportAMuleClearCompletedAndDeleteModes(t *testing.T) {
 			var body struct {
 				ConfirmedTarget map[string]any `json:"confirmed_target"`
 			}
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			assert.Equal(t, float64(99), body.ConfirmedTarget["ecid"])
 			assert.Equal(t, "completed", body.ConfirmedTarget["status"])
 			mu.Lock()
@@ -216,4 +216,107 @@ func TestAutoImportAMuleClearCompletedAndDeleteModes(t *testing.T) {
 	assert.NoError(t, statErr, "amule delete delegates removal to aMule API instead of Guttarr local NZB deletion")
 	_, libErr = os.Stat(filepath.Join(libDir, "Alix", "Alix - T02.cbz"))
 	assert.NoError(t, libErr)
+}
+
+func TestAMuleDeleteRefusesProtectedLibraryPath(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(tmp, "amule-guard.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	libDir := filepath.Join(tmp, "library")
+	seriesDir := filepath.Join(libDir, "Alix")
+	require.NoError(t, os.MkdirAll(seriesDir, 0o755))
+
+	rfSvc := rootfolder.NewService(db)
+	rf, err := rfSvc.Create(ctx, rootfolder.CreateInput{
+		Name:                  "BDs",
+		Path:                  libDir,
+		MediaType:             "bd",
+		DefaultNamingTemplate: "{Series Title} - T{Issue:00}.{Ext}",
+	})
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, primary_metadata_provider, status, publisher, start_year, monitored, created_at, updated_at)
+		VALUES ('ser-alix', ?, 'Alix', 'Alix', 'alix', 'bd', 'bedetheque', 'continuing', 'Casterman', 1948, 1, ?, ?)`,
+		rf.ID, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, issue_type, title, release_date, monitored, status, created_at, updated_at)
+		VALUES ('iss-1', 'ser-alix', '1', 1, 'volume', 'Tome 1', '1956-01-01', 1, 'wanted', ?, ?)`,
+		now, now)
+	require.NoError(t, err)
+
+	// Incoming overlaps the protected library destination itself.
+	file1 := filepath.Join(seriesDir, "Alix - T01.cbz")
+	createMinimalCBZ(t, file1)
+	hash1 := "11111111111111111111111111111111"
+
+	var deleteCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/auth/login":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":      "tok",
+				"role":       "admin",
+				"expires_at": time.Now().Add(time.Hour).Unix(),
+			})
+		case r.URL.Path == "/api/v1/categories":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"categories": []map[string]any{{"index": 2, "name": "guttarr", "save_path": seriesDir}},
+			})
+		case r.URL.Path == "/api/v1/downloads" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"downloads": []map[string]any{
+					{
+						"hash":           hash1,
+						"name":           "Alix - T01.cbz",
+						"size_bytes":     1024,
+						"status":         "completed",
+						"category_index": 2,
+						"progress":       map[string]any{"percent": 100.0},
+					},
+				},
+			})
+		case r.URL.Path == "/api/v1/downloads/"+hash1 && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ecid":      uint32(99),
+				"hash":      hash1,
+				"name":      "Alix - T01.cbz",
+				"directory": seriesDir,
+				"status":    "completed",
+			})
+		case r.URL.Path == "/api/v1/downloads/"+hash1 && r.Method == http.MethodDelete:
+			deleteCalls.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dlSvc := downloader.NewService(db, srv.Client())
+	fileSvc := files.NewService(db, nil)
+	autoSvc := automation.NewService(db, nil, fileSvc, nil, dlSvc, nil, nil)
+
+	_, err = dlSvc.CreateClient(ctx, downloader.ClientConfig{
+		Name:             "aMule",
+		ClientType:       "amule",
+		URL:              srv.URL,
+		Password:         "pw",
+		Category:         "guttarr",
+		PostImportAction: "delete",
+		Priority:         1,
+		Enabled:          true,
+	})
+	require.NoError(t, err)
+
+	_, err = autoSvc.RunTaskNow(ctx, "import_completed")
+	require.NoError(t, err)
+	assert.Equal(t, int32(0), deleteCalls.Load(), "must never invoke aMule DELETE when download path overlaps a protected library root")
+	_, statErr := os.Stat(file1)
+	assert.NoError(t, statErr)
 }

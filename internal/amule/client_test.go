@@ -24,7 +24,7 @@ func TestSessionLoginCacheAndSingleRetryOn401(t *testing.T) {
 			n := loginCalls.Add(1)
 			assert.Equal(t, "true", r.URL.Query().Get("include_token"))
 			var body map[string]string
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			assert.Equal(t, "secret", body["password"])
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"token":      "tok-" + string(rune('0'+n)),
@@ -141,7 +141,7 @@ func TestEnsureCategoryAndAddLinks(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"categories": cats, "total": len(cats)})
 		case r.URL.Path == "/api/v1/categories" && r.Method == http.MethodPost:
 			var body map[string]any
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			assert.Equal(t, "guttarr", body["name"])
 			_, hasSavePath := body["save_path"]
 			assert.False(t, hasSavePath, "save_path should be omitted so aMule uses IncomingDir")
@@ -152,7 +152,7 @@ func TestEnsureCategoryAndAddLinks(t *testing.T) {
 				Links         []string `json:"links"`
 				CategoryIndex uint32   `json:"category_index"`
 			}
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			assert.Equal(t, uint32(2), body.CategoryIndex)
 			if len(body.Links) == 1 && body.Links[0] == "ed2k://|file|dup.cbz|10|0123456789abcdef0123456789abcdef|/" {
 				w.WriteHeader(http.StatusMultiStatus)
@@ -207,7 +207,7 @@ func TestClearAndDeleteCompleted(t *testing.T) {
 			})
 		case r.URL.Path == "/api/v1/downloads_clear_completed" && r.Method == http.MethodPost:
 			var body map[string]string
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			if body["hash"] == "missing" {
 				w.WriteHeader(http.StatusNotFound)
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -275,7 +275,7 @@ func TestSearchLifecycleAndBuildED2KLink(t *testing.T) {
 			})
 		case r.URL.Path == "/api/v1/search" && r.Method == http.MethodPost:
 			var body map[string]any
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			assert.Equal(t, "archive", body["file_type"])
 			w.WriteHeader(http.StatusAccepted)
 			_ = json.NewEncoder(w).Encode(map[string]any{"search_id": 42, "state": "running"})
@@ -318,4 +318,33 @@ func TestSearchLifecycleAndBuildED2KLink(t *testing.T) {
 
 	link := amule.BuildED2KLink("Asterix T01|Spec.cbz", 123456, "8b54a3c20fae9e4b9f7e0c2c8c01b6b1")
 	assert.Equal(t, "ed2k://|file|Asterix%20T01%7CSpec.cbz|123456|8B54A3C20FAE9E4B9F7E0C2C8C01B6B1|/", link)
+}
+
+func TestListDownloadsLimitAndTruncation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/login":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":      "tok",
+				"role":       "admin",
+				"expires_at": time.Now().Add(time.Hour).Unix(),
+			})
+		case "/api/v1/downloads":
+			assert.Equal(t, "10000", r.URL.Query().Get("limit"))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"downloads": []map[string]any{
+					{"hash": "8b54a3c20fae9e4b9f7e0c2c8c01b6b1", "name": "a.cbz", "status": "downloading"},
+				},
+				"total": 2,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sess := amule.NewSessionManager(srv.Client()).Get("c1", srv.URL, "pw")
+	_, err := sess.ListDownloads(context.Background(), "all", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "truncated")
 }

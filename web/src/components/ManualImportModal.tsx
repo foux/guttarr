@@ -173,6 +173,21 @@ export function ManualImportModal({
         hint: `Keeps seeding in ${downloadClient.name}, hides from Guttarr queue`,
       };
     }
+    if (downloadClient.client_type === 'amule') {
+      if (downloadClient.post_import_action === 'keep') {
+        return null;
+      }
+      if (downloadClient.post_import_action === 'delete') {
+        return {
+          label: `Remove & delete completed file from ${downloadClient.name} Incoming after import`,
+          hint: 'Safe: library copy is already hardlinked / converted',
+        };
+      }
+      return {
+        label: `Clear completed transfer from ${downloadClient.name} queue after import`,
+        hint: 'Keeps file shared in Incoming (hardlink-safe), hides from Guttarr queue',
+      };
+    }
     if (downloadClient.client_type !== 'qbittorrent' && downloadClient.remove_completed) {
       return {
         label: `Remove NZB from ${downloadClient.name} history & delete download folder after import`,

@@ -239,7 +239,12 @@ func (s *Service) searchEMule(ctx context.Context, cfg *EMuleConfig, client *amu
 
 	effectiveType := cfg.SearchType
 	if effectiveType == "all" {
-		if st, err := sess.Status(ctx); err == nil && st != nil && !st.SearchAllSupported {
+		st, err := sess.Status(ctx)
+		if amule.IsRateLimited(err) {
+			slog.Warn("emule status check rate-limited; aborting search", "query", query, "error", err)
+			return nil, err
+		}
+		if err == nil && st != nil && !st.SearchAllSupported {
 			effectiveType = "global"
 		}
 	}
@@ -287,6 +292,9 @@ func (s *Service) searchEMule(ctx context.Context, cfg *EMuleConfig, client *amu
 			if strings.EqualFold(res.Progress.State, "finished") {
 				break
 			}
+		} else if amule.IsRateLimited(resErr) {
+			slog.Warn("emule search polling rate-limited; returning partial results", "query", query, "error", resErr)
+			break
 		} else if searchCtx.Err() != nil {
 			break
 		}

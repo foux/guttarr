@@ -49,7 +49,7 @@ func TestEMuleIndexerConfigAndSearch(t *testing.T) {
 		case r.URL.Path == "/api/v1/search" && r.Method == http.MethodPost:
 			n := searchStarts.Add(1)
 			var req map[string]any
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 			lastSearchType.Store(req["type"])
 			assert.Equal(t, "archive", req["file_type"])
 			w.WriteHeader(http.StatusAccepted)
@@ -183,4 +183,68 @@ func TestEMuleIndexerConfigAndSearch(t *testing.T) {
 	assert.Equal(t, int32(2), searchStarts.Load())
 	assert.Equal(t, int32(2), searchDeletes.Load(), "search slot must be deleted even when context times out")
 	require.Len(t, res.Releases, 2)
+}
+
+func TestEMuleStopsPollingOn429(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "guttarr.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	var statusCalls, resultCalls, deleteCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/auth/login":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":      "tok",
+				"role":       "admin",
+				"expires_at": time.Now().Add(time.Hour).Unix(),
+			})
+		case r.URL.Path == "/api/v1/status":
+			statusCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ec_connected":         true,
+				"search_all_supported": true,
+			})
+		case r.URL.Path == "/api/v1/search" && r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{"search_id": 9, "state": "running"})
+		case r.Method == http.MethodGet && len(r.URL.Path) > len("/api/v1/search/"):
+			resultCalls.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]string{"code": "rate_limited", "message": "slow down"},
+			})
+		case r.Method == http.MethodDelete && len(r.URL.Path) > len("/api/v1/search/"):
+			deleteCalls.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO download_clients (id, name, client_type, url, password, category, priority, enabled)
+		VALUES ('amule-1', 'aMule', 'amule', ?, 'pw', 'guttarr', 1, 1)`, srv.URL)
+	require.NoError(t, err)
+
+	svc := indexer.NewService(db, srv.Client())
+	svc.SetEMulePollIntervalForTest(5 * time.Millisecond)
+	_, err = svc.UpdateEMuleConfig(ctx, indexer.EMuleConfig{
+		Enabled:              true,
+		ClientID:             "amule-1",
+		SearchType:           "all",
+		FileType:             "archive",
+		SearchTimeoutSeconds: 5,
+		MinCompleteSources:   1,
+		AllowedExtensions:    "cbz",
+	})
+	require.NoError(t, err)
+
+	res, err := svc.SearchSmart(ctx, indexer.SearchOptions{Query: "Batman", Smart: false})
+	require.NoError(t, err)
+	assert.Empty(t, res.Releases)
+	assert.Equal(t, int32(1), resultCalls.Load(), "must stop polling immediately after HTTP 429")
+	assert.Equal(t, int32(1), deleteCalls.Load())
 }
