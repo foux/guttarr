@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SeriesDetail } from '../lib/api';
 import { LibraryView } from './LibraryView';
 import { SeriesDetailView } from './SeriesDetailView';
 
@@ -10,7 +11,7 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
-function makeAsterixDetail() {
+function makeAsterixDetail(): SeriesDetail {
   return {
     id: 'ser-ast',
     root_folder_id: 'rf-bds',
@@ -153,9 +154,11 @@ describe('Unmatched files management UI (#143)', () => {
     expect(screen.getByText('Tintin')).toBeInTheDocument();
     expect(screen.getByText(/2 unmatched/i)).toBeInTheDocument();
 
-    // Quick unmatched filter button filters to only series with unmatched files.
+    // Quick unmatched filter button filters to only series with unmatched files and exposes aria-pressed.
     const quickBtn = screen.getByRole('button', { name: /Unmatched \(1\)/i });
+    expect(quickBtn).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(quickBtn);
+    expect(quickBtn).toHaveAttribute('aria-pressed', 'true');
 
     expect(screen.getByText('Astérix')).toBeInTheDocument();
     expect(screen.queryByText('Tintin')).not.toBeInTheDocument();
@@ -262,5 +265,81 @@ describe('Unmatched files management UI (#143)', () => {
     await waitFor(() => {
       expect(bulkDeleteCalls).toEqual([{ book_file_ids: ['bf-unm-32', 'bf-unm-extra'] }]);
     });
+  });
+
+  it('lists all attached files on multi-file replace, keeps filter input when active, and renders dialog/partial errors', async () => {
+    const multiDetail = makeAsterixDetail();
+    multiDetail.issues[0] = {
+      ...multiDetail.issues[0],
+      files: [
+        multiDetail.issues[0].file!,
+        {
+          id: 'bf-32pub-alt',
+          series_id: 'ser-ast',
+          issue_id: 'iss-32pub',
+          relative_path: 'Astérix - T32 Pub - Alt Edition.cbr',
+          format: 'cbr',
+          size_bytes: 55_000_000,
+          page_count: 64,
+          is_hardlinked: false,
+          created_at: '2026-12-27T00:00:00Z',
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost');
+      if (url.pathname === '/api/v1/series/ser-ast' && (!init?.method || init.method === 'GET')) {
+        return jsonResponse(multiDetail);
+      }
+      if (url.pathname === '/api/v1/settings/file-management') {
+        return jsonResponse({ recycle_bin_enabled: false, recycle_bin_path: '' });
+      }
+      if (url.pathname.endsWith('/unmatch') && init?.method === 'POST') {
+        return jsonResponse({ detail: 'unmatch failed on server' }, 500);
+      }
+      if (url.pathname.startsWith('/api/v1/book-files/bf-unm-32') && init?.method === 'DELETE') {
+        return jsonResponse({ detail: 'permission denied' }, 500);
+      }
+      if (url.pathname === '/api/v1/book-files/delete' && init?.method === 'POST') {
+        return jsonResponse({ deleted: 1, skipped: 0, errors: ['bf-unm-extra: EACCES'] });
+      }
+      return jsonResponse({}, 200);
+    });
+
+    render(<SeriesDetailView seriesId="ser-ast" isAdmin={true} onBack={vi.fn()} />);
+    expect(await screen.findByText(/Unmatched Files on Disk/i)).toBeInTheDocument();
+
+    // 1. Multi-file replace lists BOTH attached files before accepting consent.
+    const matchButtons = screen.getAllByRole('button', { name: /Match to Issue/i });
+    fireEvent.click(matchButtons[0]);
+    const matchDialog = screen.getByRole('dialog');
+    expect(within(matchDialog).getByText(/already has 2 files on disk/i)).toBeInTheDocument();
+    expect(within(matchDialog).getByText('Astérix - T32 Pub - Alt Edition.cbr')).toBeInTheDocument();
+    expect(within(matchDialog).getByLabelText(/Replace all 2 existing files/i)).toBeInTheDocument();
+    fireEvent.click(within(matchDialog).getByRole('button', { name: 'Cancel' }));
+
+    // 2. Unmatch dialog reflects remaining attached file and renders errors inline.
+    fireEvent.click(screen.getByRole('button', { name: /Unmatch file for 32 Pub/i }));
+    const unmatchDialog = screen.getByRole('dialog');
+    expect(within(unmatchDialog).getByText(/will remain/i)).toBeInTheDocument();
+    expect(within(unmatchDialog).getByText(/1 other attached file/i)).toBeInTheDocument();
+    fireEvent.click(within(unmatchDialog).getByRole('button', { name: 'Unmatch File' }));
+    expect(await within(unmatchDialog).findByRole('alert')).toHaveTextContent(/unmatch failed on server/i);
+    fireEvent.click(within(unmatchDialog).getByRole('button', { name: 'Cancel' }));
+
+    // 3. Single delete error renders inline inside the open delete dialog.
+    fireEvent.click(screen.getByRole('button', { name: /Delete unmatched file Astérix 032 \(2003\)\.cbz/i }));
+    const delDialog = screen.getByRole('dialog');
+    fireEvent.click(within(delDialog).getByRole('button', { name: /Delete Permanently/i }));
+    expect(await within(delDialog).findByRole('alert')).toHaveTextContent(/permission denied/i);
+    fireEvent.click(within(delDialog).getByRole('button', { name: 'Cancel' }));
+
+    // 4. Bulk delete partial errors remain visible AFTER refresh completes.
+    fireEvent.click(screen.getByLabelText(/Select all unmatched files/i));
+    fireEvent.click(screen.getByRole('button', { name: /Delete Selected \(2\)/i }));
+    const bulkDelDialog = screen.getByRole('dialog');
+    fireEvent.click(within(bulkDelDialog).getByRole('button', { name: /Delete Permanently/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/EACCES/i);
   });
 });

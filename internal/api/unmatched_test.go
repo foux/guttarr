@@ -193,6 +193,7 @@ func TestUnmatchedBookFilesAPI(t *testing.T) {
 		BookFile struct {
 			RelativePath string `json:"relative_path"`
 			PageCount    int    `json:"page_count"`
+			SizeBytes    int64  `json:"size_bytes"`
 		} `json:"book_file"`
 		Renamed       bool `json:"renamed"`
 		ComicInfoSync bool `json:"comicinfo_synced"`
@@ -203,6 +204,9 @@ func TestUnmatchedBookFilesAPI(t *testing.T) {
 	assert.Equal(t, 1, matchResp2.BookFile.PageCount)
 	assert.NotEqual(t, "Asterix Bonus.cbz", matchResp2.BookFile.RelativePath)
 	renamedAbs := filepath.Join(seriesDir, filepath.FromSlash(matchResp2.BookFile.RelativePath))
+	renamedInfo, statErr := os.Stat(renamedAbs)
+	require.NoError(t, statErr)
+	assert.Equal(t, renamedInfo.Size(), matchResp2.BookFile.SizeBytes, "size_bytes must refresh after embedding ComicInfo.xml")
 	ci, err := files.ReadComicInfoFromCBZ(renamedAbs)
 	require.NoError(t, err)
 	require.NotNil(t, ci)

@@ -301,3 +301,137 @@ func TestDeleteUnmatchedBookFilesRespectsRecycleBinAndSecurity(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, rbStats.FileCount)
 }
+
+func TestUnmatchPersistsAcrossScanSeriesAndClearsOnMatch(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "unmatch-scan.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	rootDir := t.TempDir()
+	rf, err := rootfolder.NewService(db).Create(ctx, rootfolder.CreateInput{
+		Name:      "BDs",
+		Path:      rootDir,
+		MediaType: "bd",
+	})
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	libSvc := library.NewService(db, metadata.NewManager(db, nil))
+
+	seriesDir := filepath.Join(rootDir, "Example (2020)")
+	require.NoError(t, os.MkdirAll(seriesDir, 0o755))
+	f1 := filepath.Join(seriesDir, "Example - T01.cbz")
+	require.NoError(t, os.WriteFile(f1, []byte("PK\x03\x04dummy"), 0o644))
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, status, monitored, start_year, publisher, primary_metadata_provider, created_at, updated_at)
+		VALUES ('ser-ex', ?, 'Example (2020)', 'Example', 'example', 'bd', 'continuing', 1, 2020, 'Dargaud', 'bedetheque', ?, ?)`,
+		rf.ID, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, title, issue_type, monitored, status, created_at, updated_at)
+		VALUES ('iss-1', 'ser-ex', '1', 1, 'Tome 1', 'volume', 1, 'wanted', ?, ?)`,
+		now, now)
+	require.NoError(t, err)
+
+	// Initial scan auto-matches Example - T01.cbz to iss-1.
+	res, err := libSvc.ScanSeries(ctx, "ser-ex")
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.FilesMatched)
+
+	detail, err := libSvc.GetSeries(ctx, "ser-ex")
+	require.NoError(t, err)
+	require.NotNil(t, detail.Issues[0].File)
+	bfID := detail.Issues[0].File.ID
+
+	// Manually unmatch the file.
+	unmRes, err := libSvc.UnmatchBookFile(ctx, bfID)
+	require.NoError(t, err)
+	assert.Empty(t, unmRes.BookFile.IssueID)
+	require.NotNil(t, unmRes.Issue)
+	assert.Equal(t, "wanted", unmRes.Issue.Status)
+
+	// Re-scanning must NOT auto-match the manually unmatched file again.
+	res2, err := libSvc.ScanSeries(ctx, "ser-ex")
+	require.NoError(t, err)
+	assert.Equal(t, 1, res2.FilesFound)
+	assert.Equal(t, 0, res2.FilesMatched)
+
+	detailAfterScan, err := libSvc.GetSeries(ctx, "ser-ex")
+	require.NoError(t, err)
+	assert.Nil(t, detailAfterScan.Issues[0].File)
+	assert.Equal(t, "wanted", detailAfterScan.Issues[0].Status)
+	require.Len(t, detailAfterScan.UnmatchedFiles, 1)
+
+	// Explicit match re-attaches it and clears manually_unmatched.
+	_, err = libSvc.MatchBookFile(ctx, bfID, library.MatchBookFileInput{IssueID: "iss-1"})
+	require.NoError(t, err)
+	res3, err := libSvc.ScanSeries(ctx, "ser-ex")
+	require.NoError(t, err)
+	assert.Equal(t, 1, res3.FilesMatched)
+}
+
+func TestMatchBookFileRestoresReplacedFileOnDBFailure(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "match-rollback.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	rootDir := t.TempDir()
+	rf, err := rootfolder.NewService(db).Create(ctx, rootfolder.CreateInput{
+		Name:      "BDs",
+		Path:      rootDir,
+		MediaType: "bd",
+	})
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	libSvc := library.NewService(db, metadata.NewManager(db, nil))
+
+	seriesDir := filepath.Join(rootDir, "Rollback (2020)")
+	require.NoError(t, os.MkdirAll(seriesDir, 0o755))
+	oldFile := filepath.Join(seriesDir, "Old.cbz")
+	newFile := filepath.Join(seriesDir, "New.cbz")
+	require.NoError(t, os.WriteFile(oldFile, []byte("precious-old-content"), 0o644))
+	require.NoError(t, os.WriteFile(newFile, []byte("new-content"), 0o644))
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO series (id, root_folder_id, folder_name, title, sort_title, media_type, status, monitored, start_year, publisher, primary_metadata_provider, created_at, updated_at)
+		VALUES ('ser-rb', ?, 'Rollback (2020)', 'Rollback', 'rollback', 'bd', 'continuing', 1, 2020, 'Dargaud', 'bedetheque', ?, ?)`,
+		rf.ID, now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO issues (id, series_id, number, sort_order, title, issue_type, monitored, status, created_at, updated_at)
+		VALUES ('iss-1', 'ser-rb', '1', 1, 'Tome 1', 'volume', 1, 'downloaded', ?, ?)`,
+		now, now)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO book_files (id, series_id, issue_id, relative_path, format, size_bytes, created_at)
+		VALUES
+			('bf-old', 'ser-rb', 'iss-1', 'Old.cbz', 'cbz', 20, ?),
+			('bf-new', 'ser-rb', NULL, 'New.cbz', 'cbz', 11, ?)`,
+		now, now)
+	require.NoError(t, err)
+
+	// Force a DB failure inside the replacement transaction after staging.
+	_, err = db.ExecContext(ctx, `
+		CREATE TRIGGER fail_match_update BEFORE UPDATE ON book_files
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated db failure');
+		END;`)
+	require.NoError(t, err)
+
+	_, err = libSvc.MatchBookFile(ctx, "bf-new", library.MatchBookFileInput{
+		IssueID:         "iss-1",
+		ReplaceExisting: true,
+	})
+	require.Error(t, err)
+
+	// Old file MUST be restored intact on disk even with Recycle Bin disabled.
+	gotOld, readErr := os.ReadFile(oldFile)
+	require.NoError(t, readErr)
+	assert.Equal(t, "precious-old-content", string(gotOld))
+	_, newStatErr := os.Stat(newFile)
+	assert.NoError(t, newStatErr)
+}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/guttarr/guttarr/internal/files"
 )
 
@@ -102,21 +103,31 @@ func (s *Service) MatchBookFile(ctx context.Context, bookFileID string, in Match
 		return nil, fmt.Errorf("%w: target issue belongs to a different series", ErrValidation)
 	}
 
-	// Validate the incoming book_file path on disk (confinement + anti-symlink + existence).
+	// Validate the incoming book_file path on disk (confinement + OS-level root containment + anti-symlink).
 	seriesDir := filepath.Join(rfPath, folderName)
 	if err := files.EnsurePathConfined(rfPath, seriesDir, false); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrValidation, err)
 	}
-	incomingAbs := filepath.Join(seriesDir, filepath.FromSlash(bf.RelativePath))
+	incomingRelOS := filepath.FromSlash(bf.RelativePath)
+	incomingAbs := filepath.Join(seriesDir, incomingRelOS)
 	if err := files.EnsurePathConfined(seriesDir, incomingAbs, false); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrValidation, err)
 	}
-	incomingInfo, statErr := os.Lstat(incomingAbs)
+	seriesRoot, rootErr := os.OpenRoot(seriesDir)
+	if rootErr != nil {
+		if errors.Is(rootErr, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: series directory no longer exists on disk", ErrValidation)
+		}
+		return nil, fmt.Errorf("open series root: %w", rootErr)
+	}
+	defer func() { _ = seriesRoot.Close() }()
+
+	incomingInfo, statErr := seriesRoot.Lstat(incomingRelOS)
 	if statErr != nil {
 		if errors.Is(statErr, os.ErrNotExist) {
 			return nil, fmt.Errorf("%w: file no longer exists on disk; run Scan Disk to refresh", ErrValidation)
 		}
-		return nil, fmt.Errorf("stat book file %s: %w", bf.RelativePath, statErr)
+		return nil, fmt.Errorf("%w: invalid book file path %s: %v", ErrValidation, bf.RelativePath, statErr)
 	}
 	if incomingInfo.Mode()&os.ModeSymlink != 0 {
 		return nil, fmt.Errorf("%w: refusing to match symlinked file %s", ErrValidation, bf.RelativePath)
@@ -129,8 +140,12 @@ func (s *Service) MatchBookFile(ctx context.Context, bookFileID string, in Match
 	type existingRow struct {
 		id           string
 		relativePath string
+		relOS        string
 		absPath      string
+		stagedRelOS  string
+		stagedAbs    string
 		existsOnDisk bool
+		staged       bool
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, relative_path
@@ -160,15 +175,16 @@ func (s *Service) MatchBookFile(ctx context.Context, bookFileID string, in Match
 		return nil, fmt.Errorf("%w: target issue already has a file on disk; enable replace_existing to replace it", ErrConflict)
 	}
 
-	// Validate all existing files to be replaced BEFORE deleting anything on disk or in DB.
+	// Validate all existing files to be replaced BEFORE modifying anything on disk or in DB.
 	for i := range existingFiles {
-		oldAbs := filepath.Join(seriesDir, filepath.FromSlash(existingFiles[i].relativePath))
+		relOS := filepath.FromSlash(existingFiles[i].relativePath)
+		oldAbs := filepath.Join(seriesDir, relOS)
 		if err := files.EnsurePathConfined(seriesDir, oldAbs, false); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrValidation, err)
 		}
-		fi, oldStatErr := os.Lstat(oldAbs)
+		fi, oldStatErr := seriesRoot.Lstat(relOS)
 		if oldStatErr != nil && !errors.Is(oldStatErr, os.ErrNotExist) {
-			return nil, fmt.Errorf("stat existing file %s: %w", existingFiles[i].relativePath, oldStatErr)
+			return nil, fmt.Errorf("%w: invalid existing file path %s: %v", ErrValidation, existingFiles[i].relativePath, oldStatErr)
 		}
 		if oldStatErr == nil {
 			if fi.Mode()&os.ModeSymlink != 0 {
@@ -179,30 +195,49 @@ func (s *Service) MatchBookFile(ctx context.Context, bookFileID string, in Match
 			}
 			existingFiles[i].existsOnDisk = true
 		}
+		existingFiles[i].relOS = relOS
 		existingFiles[i].absPath = oldAbs
 	}
 
-	// Move replaced files to Recycle Bin (or unlink them if Recycle Bin is disabled).
-	for _, ef := range existingFiles {
-		if ef.existsOnDisk {
-			recycled, _, rbErr := files.MoveFileToRecycleBin(ctx, s.db, ef.absPath, folderName, filepath.Base(ef.absPath))
-			if rbErr != nil {
-				return nil, fmt.Errorf("move replaced file %s to recycle bin: %w", ef.relativePath, rbErr)
-			}
-			if !recycled {
-				if err := os.Remove(ef.absPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return nil, fmt.Errorf("remove replaced file %s: %w", ef.relativePath, err)
-				}
+	// Stage replaced files inside their parent directory so any DB error or context cancellation
+	// can atomically restore them before permanently deleting or recycling post-commit.
+	restoreStaged := func() {
+		for i := len(existingFiles) - 1; i >= 0; i-- {
+			if existingFiles[i].staged {
+				_ = os.Rename(existingFiles[i].stagedAbs, existingFiles[i].absPath)
+				existingFiles[i].staged = false
 			}
 		}
+	}
+	for i := range existingFiles {
+		if !existingFiles[i].existsOnDisk {
+			continue
+		}
+		stageName := ".guttarr-replace-stage-" + uuid.NewString()
+		stageRelOS := filepath.Join(filepath.Dir(existingFiles[i].relOS), stageName)
+		stageAbs := filepath.Join(seriesDir, stageRelOS)
+		if err := os.Rename(existingFiles[i].absPath, stageAbs); err != nil {
+			restoreStaged()
+			return nil, fmt.Errorf("stage replaced file %s: %w", existingFiles[i].relativePath, err)
+		}
+		existingFiles[i].stagedRelOS = stageRelOS
+		existingFiles[i].stagedAbs = stageAbs
+		existingFiles[i].staged = true
 	}
 
 	now := time.Now().UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		restoreStaged()
 		return nil, fmt.Errorf("begin match tx: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+			restoreStaged()
+		}
+	}()
 
 	for _, ef := range existingFiles {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM book_files WHERE id = ?", ef.id); err != nil {
@@ -212,7 +247,7 @@ func (s *Service) MatchBookFile(ctx context.Context, bookFileID string, in Match
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE book_files
-		SET issue_id = ?, metadata_hash = '', comicinfo_synced_at = NULL
+		SET issue_id = ?, manually_unmatched = 0, metadata_hash = '', comicinfo_synced_at = NULL
 		WHERE id = ?`, targetIssueID, bf.ID,
 	); err != nil {
 		return nil, fmt.Errorf("assign book_file to issue: %w", err)
@@ -246,6 +281,25 @@ func (s *Service) MatchBookFile(ctx context.Context, bookFileID string, in Match
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit match tx: %w", err)
 	}
+	committed = true
+
+	// Post-commit cleanup of staged replaced files: recycle with original base filename or unlink via seriesRoot.
+	var warnings []string
+	for _, ef := range existingFiles {
+		if !ef.staged {
+			continue
+		}
+		recycled, _, rbErr := files.MoveFileToRecycleBin(ctx, s.db, ef.stagedAbs, folderName, filepath.Base(ef.relativePath))
+		if rbErr != nil {
+			warnings = append(warnings, fmt.Sprintf("failed to move replaced file %s to recycle bin: %v", ef.relativePath, rbErr))
+			continue
+		}
+		if !recycled {
+			if rmErr := seriesRoot.Remove(ef.stagedRelOS); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				warnings = append(warnings, fmt.Sprintf("failed to remove staged replaced file %s: %v", ef.relativePath, rmErr))
+			}
+		}
+	}
 
 	bf.IssueID = targetIssueID
 	updatedIssue, err := s.getSingleIssue(ctx, targetIssueID, provider)
@@ -257,6 +311,7 @@ func (s *Service) MatchBookFile(ctx context.Context, bookFileID string, in Match
 		BookFile:      bf,
 		Issue:         *updatedIssue,
 		ReplacedCount: len(existingFiles),
+		Warnings:      warnings,
 	}, nil
 }
 
@@ -304,7 +359,7 @@ func (s *Service) UnmatchBookFile(ctx context.Context, bookFileID string) (*Unma
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE book_files
-		SET issue_id = NULL, metadata_hash = '', comicinfo_synced_at = NULL
+		SET issue_id = NULL, manually_unmatched = 1, metadata_hash = '', comicinfo_synced_at = NULL
 		WHERE id = ?`, bf.ID,
 	); err != nil {
 		return nil, fmt.Errorf("clear book_file issue_id: %w", err)
@@ -370,29 +425,38 @@ func (s *Service) DeleteUnmatchedBookFile(ctx context.Context, bookFileID string
 	if err := files.EnsurePathConfined(rfPath, seriesDir, false); err != nil {
 		return fmt.Errorf("%w: %v", ErrValidation, err)
 	}
-	absPath := filepath.Join(seriesDir, filepath.FromSlash(relPath))
+	relOS := filepath.FromSlash(relPath)
+	absPath := filepath.Join(seriesDir, relOS)
 	if err := files.EnsurePathConfined(seriesDir, absPath, false); err != nil {
 		return fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 
-	fi, statErr := os.Lstat(absPath)
-	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		return fmt.Errorf("stat unmatched file %s: %w", relPath, statErr)
+	seriesRoot, rootErr := os.OpenRoot(seriesDir)
+	if rootErr != nil && !errors.Is(rootErr, os.ErrNotExist) {
+		return fmt.Errorf("open series root: %w", rootErr)
 	}
-	if statErr == nil {
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: refusing to delete symlinked file %s", ErrValidation, relPath)
+	if seriesRoot != nil {
+		defer func() { _ = seriesRoot.Close() }()
+
+		fi, statErr := seriesRoot.Lstat(relOS)
+		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+			return fmt.Errorf("%w: invalid unmatched file path %s: %v", ErrValidation, relPath, statErr)
 		}
-		if fi.IsDir() {
-			return fmt.Errorf("%w: refusing to delete directory %s as book file", ErrValidation, relPath)
-		}
-		recycled, _, rbErr := files.MoveFileToRecycleBin(ctx, s.db, absPath, folderName, filepath.Base(absPath))
-		if rbErr != nil {
-			return fmt.Errorf("move unmatched file %s to recycle bin: %w", relPath, rbErr)
-		}
-		if !recycled {
-			if err := os.Remove(absPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("remove unmatched file %s: %w", relPath, err)
+		if statErr == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%w: refusing to delete symlinked file %s", ErrValidation, relPath)
+			}
+			if fi.IsDir() {
+				return fmt.Errorf("%w: refusing to delete directory %s as book file", ErrValidation, relPath)
+			}
+			recycled, _, rbErr := files.MoveFileToRecycleBin(ctx, s.db, absPath, folderName, filepath.Base(absPath))
+			if rbErr != nil {
+				return fmt.Errorf("move unmatched file %s to recycle bin: %w", relPath, rbErr)
+			}
+			if !recycled {
+				if err := seriesRoot.Remove(relOS); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("remove unmatched file %s: %w", relPath, err)
+				}
 			}
 		}
 	}

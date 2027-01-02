@@ -16,6 +16,12 @@ interface UnmatchedFilesSectionProps {
   onError: (err: string) => void;
 }
 
+function getIssueAttachedFiles(iss?: Issue): BookFile[] {
+  if (!iss) return [];
+  if (iss.files && iss.files.length > 0) return iss.files;
+  return iss.file ? [iss.file] : [];
+}
+
 function suggestInitialIssueId(file: BookFile, issues: Issue[]): string {
   const numMatch = file.relative_path.match(/(?:^|[\s._\-#(])(?:tome|t|vol|v|#)?[\s._]*0*(\d{1,3}(?:\.\d{1,2})?)(?:[\s._\-)]|\.|$)/i);
   if (!numMatch?.[1]) return '';
@@ -54,6 +60,7 @@ export function UnmatchedFilesSection({
 
   // Delete modal state
   const [deleteTargets, setDeleteTargets] = useState<BookFile[] | null>(null);
+  const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
 
   const visibleFiles = useMemo(() => {
     const q = filterQuery.trim().toLowerCase();
@@ -170,9 +177,15 @@ export function UnmatchedFilesSection({
     }
   }
 
+  function openDeleteModal(targets: BookFile[]) {
+    setDeleteModalError(null);
+    setDeleteTargets(targets);
+  }
+
   async function handleConfirmDelete() {
     if (!deleteTargets || deleteTargets.length === 0) return;
     setSubmitting(true);
+    setDeleteModalError(null);
     try {
       if (deleteTargets.length === 1) {
         const target = deleteTargets[0];
@@ -198,10 +211,10 @@ export function UnmatchedFilesSection({
         });
         setDeleteTargets(null);
         if (res.errors && res.errors.length > 0) {
+          await onChanged(`Deleted ${res.deleted} unmatched file(s).`);
           onError(
             `Deleted ${res.deleted} file(s) with ${res.errors.length} error(s): ${res.errors.slice(0, 3).join('; ')}`,
           );
-          await onChanged(`Deleted ${res.deleted} unmatched file(s).`);
         } else {
           await onChanged(
             recycleBinEnabled
@@ -211,14 +224,15 @@ export function UnmatchedFilesSection({
         }
       }
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Failed to delete unmatched file(s)');
+      setDeleteModalError(err instanceof Error ? err.message : 'Failed to delete unmatched file(s)');
     } finally {
       setSubmitting(false);
     }
   }
 
   const chosenIssue = matchFile ? series.issues.find((i) => i.id === targetIssueId) : undefined;
-  const hasConflict = Boolean(chosenIssue?.file);
+  const existingIssueFiles = getIssueAttachedFiles(chosenIssue);
+  const hasConflict = existingIssueFiles.length > 0;
   const canConfirmMatch = Boolean(chosenIssue && (!hasConflict || replaceExisting) && !submitting);
 
   const renderIssuePickerGroup = (label: string, items: Issue[]) => {
@@ -230,6 +244,7 @@ export function UnmatchedFilesSection({
         </div>
         {items.map((iss) => {
           const selected = targetIssueId === iss.id;
+          const attachedFiles = getIssueAttachedFiles(iss);
           return (
             <label
               key={iss.id}
@@ -254,16 +269,19 @@ export function UnmatchedFilesSection({
                     <span className="font-mono font-semibold">#{iss.number}</span>
                     {iss.title ? ` · ${iss.title}` : ''}
                   </div>
-                  {iss.file && (
+                  {attachedFiles.length > 0 && (
                     <div className="truncate font-mono text-[10px] text-zinc-400">
-                      Current: {iss.file.relative_path} ({formatBytes(iss.file.size_bytes)})
+                      Current:{' '}
+                      {attachedFiles
+                        .map((af) => `${af.relative_path} (${formatBytes(af.size_bytes)})`)
+                        .join(', ')}
                     </div>
                   )}
                 </div>
               </div>
-              {iss.file ? (
+              {attachedFiles.length > 0 ? (
                 <span className="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                  Has file
+                  {attachedFiles.length > 1 ? `${attachedFiles.length} files` : 'Has file'}
                 </span>
               ) : (
                 <span
@@ -297,7 +315,7 @@ export function UnmatchedFilesSection({
           </span>
           <span className="font-mono text-[11px] text-zinc-400">{formatBytes(totalBytes)}</span>
         </div>
-        {unmatchedFiles.length >= 4 && (
+        {(unmatchedFiles.length >= 4 || filterQuery.length > 0) && (
           <input
             type="search"
             aria-label="Filter unmatched files"
@@ -332,7 +350,7 @@ export function UnmatchedFilesSection({
                   type="button"
                   disabled={submitting}
                   onClick={() =>
-                    setDeleteTargets(
+                    openDeleteModal(
                       unmatchedFiles.filter((f) => validSelectedIds.includes(f.id)),
                     )
                   }
@@ -401,7 +419,7 @@ export function UnmatchedFilesSection({
                           type="button"
                           disabled={submitting}
                           aria-label={`Delete unmatched file ${f.relative_path}`}
-                          onClick={() => setDeleteTargets([f])}
+                          onClick={() => openDeleteModal([f])}
                           className="cursor-pointer rounded-lg border border-red-500/40 px-2.5 py-1 text-xs font-medium text-red-400 hover:bg-red-500/10 disabled:opacity-50"
                         >
                           🗑️ Delete
@@ -461,7 +479,7 @@ export function UnmatchedFilesSection({
                   <button
                     type="button"
                     disabled={submitting}
-                    onClick={() => setDeleteTargets([f])}
+                    onClick={() => openDeleteModal([f])}
                     className="cursor-pointer rounded-lg border border-red-500/40 px-2.5 py-1.5 text-xs font-medium text-red-400 hover:bg-red-500/10 disabled:opacity-50"
                   >
                     🗑️ Delete
@@ -535,20 +553,27 @@ export function UnmatchedFilesSection({
                 )}
               </div>
 
-              {hasConflict && chosenIssue?.file && (
+              {hasConflict && chosenIssue && (
                 <div className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-amber-200">
                   <div className="font-semibold">
-                    ⚠ Issue #{chosenIssue.number} already has a file on disk
+                    ⚠ Issue #{chosenIssue.number} already has {existingIssueFiles.length} file
+                    {existingIssueFiles.length > 1 ? 's' : ''} on disk
                   </div>
-                  <div className="space-y-0.5 text-[11px]">
-                    <div className="break-all">
-                      Existing:{' '}
-                      <span className="font-mono text-white">
-                        {chosenIssue.file.relative_path}
-                      </span>{' '}
-                      ({formatBytes(chosenIssue.file.size_bytes)})
+                  <div className="space-y-1 text-[11px]">
+                    <div className="space-y-0.5">
+                      <div className="text-amber-300/90">
+                        Existing ({existingIssueFiles.length}):
+                      </div>
+                      <ul className="space-y-0.5 pl-3">
+                        {existingIssueFiles.map((ef) => (
+                          <li key={ef.id} className="break-all">
+                            <span className="font-mono text-white">{ef.relative_path}</span> (
+                            {formatBytes(ef.size_bytes)})
+                          </li>
+                        ))}
+                      </ul>
                     </div>
-                    <div className="break-all">
+                    <div className="break-all pt-0.5">
                       Incoming:{' '}
                       <span className="font-mono text-white">{matchFile.relative_path}</span> (
                       {formatBytes(matchFile.size_bytes)})
@@ -562,10 +587,14 @@ export function UnmatchedFilesSection({
                       className="h-4 w-4 cursor-pointer accent-amber-500"
                     />
                     <span>
-                      Replace existing file (
+                      Replace{' '}
+                      {existingIssueFiles.length > 1
+                        ? `all ${existingIssueFiles.length} existing files`
+                        : 'existing file'}{' '}
+                      (
                       {recycleBinEnabled
-                        ? 'moves old file to Recycle Bin'
-                        : 'permanently deletes old file'}
+                        ? 'moves old file(s) to Recycle Bin'
+                        : 'permanently deletes old file(s)'}
                       )
                     </span>
                   </label>
@@ -686,11 +715,20 @@ export function UnmatchedFilesSection({
                 torrents.
               </p>
 
+              {deleteModalError && (
+                <p role="alert" className="text-xs font-medium text-red-400">
+                  {deleteModalError}
+                </p>
+              )}
+
               <div className="flex justify-end gap-2 border-t border-zinc-800 pt-3 text-xs">
                 <button
                   type="button"
                   disabled={submitting}
-                  onClick={() => setDeleteTargets(null)}
+                  onClick={() => {
+                    setDeleteModalError(null);
+                    setDeleteTargets(null);
+                  }}
                   className="cursor-pointer rounded-lg border border-zinc-700 px-3.5 py-2 text-zinc-300 hover:bg-zinc-800"
                 >
                   Cancel

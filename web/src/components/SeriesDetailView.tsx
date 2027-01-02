@@ -67,6 +67,7 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
     issues: Issue[];
   } | null>(null);
   const [unmatchTarget, setUnmatchTarget] = useState<{ issue: Issue; file: BookFile } | null>(null);
+  const [unmatchError, setUnmatchError] = useState<string | null>(null);
   const [recycleBinEnabled, setRecycleBinEnabled] = useState(false);
   const [recycleBinPath, setRecycleBinPath] = useState('');
   const [addingAlias, setAddingAlias] = useState(false);
@@ -867,7 +868,10 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
                             title="Detach file from this issue (moves to Unmatched Files without deleting from disk)"
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (iss.file) setUnmatchTarget({ issue: iss, file: iss.file });
+                              if (iss.file) {
+                                setUnmatchError(null);
+                                setUnmatchTarget({ issue: iss, file: iss.file });
+                              }
                             }}
                             className="cursor-pointer rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
                           >
@@ -2013,92 +2017,121 @@ export function SeriesDetailView({ seriesId, isAdmin, onBack }: SeriesDetailView
       })()}
 
       {/* Confirm Unmatch File Modal */}
-      {unmatchTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div
-            role="dialog"
-            aria-modal="true"
-            className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-base font-semibold text-white">
-                  Unmatch File from Issue #{unmatchTarget.issue.number}
-                </h2>
-                {unmatchTarget.issue.title && (
-                  <p className="mt-0.5 text-xs text-zinc-400">{unmatchTarget.issue.title}</p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setUnmatchTarget(null)}
-                className="cursor-pointer text-xs text-zinc-400 hover:text-white"
-              >
-                Close ✕
-              </button>
-            </div>
-
-            <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-3">
-              <div className="break-all font-mono text-xs text-zinc-100">
-                {unmatchTarget.file.relative_path}
-              </div>
-              <div className="mt-1 font-mono text-[11px] text-zinc-400">
-                {unmatchTarget.file.format.toUpperCase()} ·{' '}
-                {formatBytes(unmatchTarget.file.size_bytes)}
-              </div>
-            </div>
-
-            <p className="text-xs leading-relaxed text-zinc-400">
-              The file will <strong className="text-white">stay on disk</strong> and appear under{' '}
-              <strong className="text-amber-300">Unmatched Files on Disk</strong> so you can
-              reassign it to another issue or delete it. Issue{' '}
-              <span className="font-mono text-zinc-200">#{unmatchTarget.issue.number}</span> will
-              reset to{' '}
-              <span className="font-mono text-zinc-200">
-                {unmatchTarget.issue.monitored ? 'wanted' : 'unmonitored'}
-              </span>
-              .
-            </p>
-
-            <div className="flex justify-end gap-2 border-t border-zinc-800 pt-3 text-xs">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setUnmatchTarget(null)}
-                className="cursor-pointer rounded-lg border border-zinc-700 px-3.5 py-2 text-zinc-300 hover:bg-zinc-800"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={async () => {
-                  const target = unmatchTarget;
-                  setBusy(true);
-                  setError(null);
-                  setMessage(null);
-                  try {
-                    await api.unmatchBookFile(target.file.id);
+      {unmatchTarget && (() => {
+        const remainingCount = Math.max(0, getIssueFiles(unmatchTarget.issue).length - 1);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-white">
+                    Unmatch File from Issue #{unmatchTarget.issue.number}
+                  </h2>
+                  {unmatchTarget.issue.title && (
+                    <p className="mt-0.5 text-xs text-zinc-400">{unmatchTarget.issue.title}</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUnmatchError(null);
                     setUnmatchTarget(null);
-                    setMessage(
-                      `Detached "${target.file.relative_path}" from #${target.issue.number}. File remains on disk under Unmatched Files.`,
-                    );
-                    await loadSeries(true);
-                    if (bulkMode) await loadBulkFileIndicators();
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : 'Failed to unmatch file');
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-                className="cursor-pointer rounded-lg bg-amber-500 px-4 py-2 font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
-              >
-                {busy ? 'Unmatching…' : 'Unmatch File'}
-              </button>
+                  }}
+                  className="cursor-pointer text-xs text-zinc-400 hover:text-white"
+                >
+                  Close ✕
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-3">
+                <div className="break-all font-mono text-xs text-zinc-100">
+                  {unmatchTarget.file.relative_path}
+                </div>
+                <div className="mt-1 font-mono text-[11px] text-zinc-400">
+                  {unmatchTarget.file.format.toUpperCase()} ·{' '}
+                  {formatBytes(unmatchTarget.file.size_bytes)}
+                </div>
+              </div>
+
+              <p className="text-xs leading-relaxed text-zinc-400">
+                The file will <strong className="text-white">stay on disk</strong> and appear under{' '}
+                <strong className="text-amber-300">Unmatched Files on Disk</strong> so you can
+                reassign it to another issue or delete it.{' '}
+                {remainingCount > 0 ? (
+                  <>
+                    Issue{' '}
+                    <span className="font-mono text-zinc-200">#{unmatchTarget.issue.number}</span>{' '}
+                    will remain <span className="font-mono text-zinc-200">downloaded</span> because{' '}
+                    {remainingCount} other attached file{remainingCount > 1 ? 's' : ''} will stay
+                    linked.
+                  </>
+                ) : (
+                  <>
+                    Issue{' '}
+                    <span className="font-mono text-zinc-200">#{unmatchTarget.issue.number}</span>{' '}
+                    will reset to{' '}
+                    <span className="font-mono text-zinc-200">
+                      {unmatchTarget.issue.monitored ? 'wanted' : 'unmonitored'}
+                    </span>
+                    .
+                  </>
+                )}
+              </p>
+
+              {unmatchError && (
+                <p role="alert" className="text-xs font-medium text-red-400">
+                  {unmatchError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 border-t border-zinc-800 pt-3 text-xs">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setUnmatchError(null);
+                    setUnmatchTarget(null);
+                  }}
+                  className="cursor-pointer rounded-lg border border-zinc-700 px-3.5 py-2 text-zinc-300 hover:bg-zinc-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    const target = unmatchTarget;
+                    setBusy(true);
+                    setUnmatchError(null);
+                    setError(null);
+                    setMessage(null);
+                    try {
+                      await api.unmatchBookFile(target.file.id);
+                      setUnmatchTarget(null);
+                      setMessage(
+                        `Detached "${target.file.relative_path}" from #${target.issue.number}. File remains on disk under Unmatched Files.`,
+                      );
+                      await loadSeries(true);
+                      if (bulkMode) await loadBulkFileIndicators();
+                    } catch (err) {
+                      setUnmatchError(err instanceof Error ? err.message : 'Failed to unmatch file');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="cursor-pointer rounded-lg bg-amber-500 px-4 py-2 font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+                >
+                  {busy ? 'Unmatching…' : 'Unmatch File'}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Confirm Delete Issue File(s) Modal (Single or Bulk) */}
       {deleteIssueModal && (() => {

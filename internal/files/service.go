@@ -585,6 +585,7 @@ func (s *Service) RenameAndSyncBookFile(ctx context.Context, bookFileID string) 
 		IssueNamingInfo{Number: r.issueNumber, Title: r.issueTitle, ReleaseDate: r.releaseDate, IssueType: r.issueType},
 		fileExt,
 	)
+	skipComicInfoSync := false
 	if currentRel != newName {
 		oldAbs := filepath.Join(seriesDir, filepath.FromSlash(currentRel))
 		newAbs := filepath.Join(seriesDir, filepath.FromSlash(newName))
@@ -594,10 +595,29 @@ func (s *Service) RenameAndSyncBookFile(ctx context.Context, bookFileID string) 
 			res.Warnings = append(res.Warnings, fmt.Sprintf("rename skipped: %v", confErr))
 		} else {
 			collision := false
-			if filepath.Clean(oldAbs) != filepath.Clean(newAbs) {
+			// Check whether another book_files row in this series already owns the target path.
+			var dbConflict int
+			if qErr := s.db.QueryRowContext(ctx, `
+				SELECT COUNT(*) FROM book_files
+				WHERE series_id = ? AND relative_path = ? AND id != ?`,
+				seriesID, newName, r.bookFileID,
+			).Scan(&dbConflict); qErr != nil {
+				collision = true
+				res.Warnings = append(res.Warnings, fmt.Sprintf("rename skipped: %v", qErr))
+			} else if dbConflict > 0 {
+				collision = true
+				res.Warnings = append(res.Warnings, fmt.Sprintf("rename skipped: target path already tracked in database (%s)", newName))
+			}
+
+			if !collision && filepath.Clean(oldAbs) != filepath.Clean(newAbs) {
 				if newInfo, statErr := os.Lstat(newAbs); statErr == nil {
 					oldInfo, oldErr := os.Lstat(oldAbs)
-					if oldErr != nil || !os.SameFile(oldInfo, newInfo) {
+					// Allow case-only renames on case-insensitive filesystems, but treat distinct
+					// hardlink directory entries to the same inode as an occupied destination.
+					isCaseOnlySameEntry := oldErr == nil &&
+						os.SameFile(oldInfo, newInfo) &&
+						strings.EqualFold(filepath.Clean(oldAbs), filepath.Clean(newAbs))
+					if !isCaseOnlySameEntry {
 						collision = true
 						res.Warnings = append(res.Warnings, fmt.Sprintf("rename skipped: target file already exists (%s)", newName))
 					}
@@ -609,7 +629,12 @@ func (s *Service) RenameAndSyncBookFile(ctx context.Context, bookFileID string) 
 				} else if renErr := os.Rename(oldAbs, newAbs); renErr != nil {
 					res.Warnings = append(res.Warnings, fmt.Sprintf("rename failed: %v", renErr))
 				} else if _, dbErr := s.db.ExecContext(ctx, "UPDATE book_files SET relative_path = ? WHERE id = ?", newName, r.bookFileID); dbErr != nil {
-					res.Warnings = append(res.Warnings, fmt.Sprintf("rename db update failed: %v", dbErr))
+					if rbErr := os.Rename(newAbs, oldAbs); rbErr != nil {
+						skipComicInfoSync = true
+						res.Warnings = append(res.Warnings, fmt.Sprintf("rename db update failed (%v) and rollback failed (%v); file is currently at %s", dbErr, rbErr, newName))
+					} else {
+						res.Warnings = append(res.Warnings, fmt.Sprintf("rename db update failed: %v (reverted to %s)", dbErr, currentRel))
+					}
 				} else {
 					currentRel = newName
 					res.RelativePath = currentRel
@@ -617,6 +642,10 @@ func (s *Service) RenameAndSyncBookFile(ctx context.Context, bookFileID string) 
 				}
 			}
 		}
+	}
+
+	if skipComicInfoSync {
+		return res, nil
 	}
 
 	// 2. Hardlink-safe ComicInfo.xml sync for CBZ archives.
@@ -646,11 +675,19 @@ func (s *Service) RenameAndSyncBookFile(ctx context.Context, bookFileID string) 
 		res.Warnings = append(res.Warnings, fmt.Sprintf("ComicInfo.xml sync failed: %v", embedErr))
 		return res, nil
 	}
+	var updatedSize int64
+	if st, statErr := os.Stat(absPath); statErr == nil {
+		updatedSize = st.Size()
+	}
 	hash := ComputeMetadataHash(info, settings.EmbedComicInfoPages)
 	now := time.Now().UTC()
 	if _, dbErr := s.db.ExecContext(ctx,
-		"UPDATE book_files SET metadata_hash = ?, comicinfo_synced_at = ?, page_count = ?, is_hardlinked = 0 WHERE id = ?",
-		hash, now, pageCount, r.bookFileID,
+		`UPDATE book_files
+		 SET metadata_hash = ?, comicinfo_synced_at = ?, page_count = ?,
+		     size_bytes = CASE WHEN ? > 0 THEN ? ELSE size_bytes END,
+		     is_hardlinked = 0
+		 WHERE id = ?`,
+		hash, now, pageCount, updatedSize, updatedSize, r.bookFileID,
 	); dbErr != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("ComicInfo.xml db update failed: %v", dbErr))
 		return res, nil

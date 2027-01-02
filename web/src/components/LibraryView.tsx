@@ -791,6 +791,7 @@ export function LibraryView({
           {unmatchedSeriesCount > 0 && (
             <button
               type="button"
+              aria-pressed={stateFilter === 'has_unmatched'}
               onClick={() =>
                 setStateFilter((prev) => (prev === 'has_unmatched' ? 'all' : 'has_unmatched'))
               }
