@@ -199,6 +199,7 @@ export interface Series {
   monitor_policy_inherited: boolean;
   have_count: number;
   total_count: number;
+  unmatched_file_count?: number;
   is_one_shot?: boolean;
   search_aliases?: string[];
   external_ids: ExternalID[];
@@ -213,6 +214,21 @@ export interface SeriesDetail extends Series {
   tracked_file_count?: number;
   tracked_file_bytes?: number;
   issues: Issue[];
+  unmatched_files?: BookFile[];
+}
+
+export interface MatchBookFileResult {
+  book_file: BookFile;
+  issue: Issue;
+  replaced_count: number;
+  renamed?: boolean;
+  comicinfo_synced?: boolean;
+  warnings?: string[];
+}
+
+export interface UnmatchBookFileResult {
+  book_file: BookFile;
+  issue?: Issue;
 }
 
 export interface ScanResult {
@@ -777,6 +793,27 @@ export const api = {
     request<{ deleted: number; skipped: number; errors?: string[] }>('/api/v1/issues/delete-files', {
       method: 'POST',
       body: JSON.stringify({ issue_ids }),
+    }),
+  matchBookFile: (
+    bookFileId: string,
+    payload: { issue_id: string; replace_existing?: boolean; rename_and_sync?: boolean },
+  ) =>
+    request<MatchBookFileResult>(`/api/v1/book-files/${encodeURIComponent(bookFileId)}/match`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  unmatchBookFile: (bookFileId: string) =>
+    request<UnmatchBookFileResult>(`/api/v1/book-files/${encodeURIComponent(bookFileId)}/unmatch`, {
+      method: 'POST',
+    }),
+  deleteUnmatchedBookFile: (bookFileId: string) =>
+    request<{ deleted: boolean }>(`/api/v1/book-files/${encodeURIComponent(bookFileId)}`, {
+      method: 'DELETE',
+    }),
+  bulkDeleteUnmatchedBookFiles: (book_file_ids: string[]) =>
+    request<{ deleted: number; skipped: number; errors?: string[] }>('/api/v1/book-files/delete', {
+      method: 'POST',
+      body: JSON.stringify({ book_file_ids }),
     }),
   getBulkLibraryStatus: () =>
     request<{ statuses: SeriesBulkStatus[]; active_bulk_job_id?: string }>('/api/v1/bulk/library-status'),

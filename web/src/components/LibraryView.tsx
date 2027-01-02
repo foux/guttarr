@@ -29,6 +29,7 @@ type StateFilter =
   | 'continuing'
   | 'ended'
   | 'has_files'
+  | 'has_unmatched'
   | 'needs_comicinfo'
   | 'needs_rename'
   | 'needs_convert'
@@ -52,6 +53,7 @@ const VALID_STATE_FILTERS = new Set<StateFilter>([
   'continuing',
   'ended',
   'has_files',
+  'has_unmatched',
   'needs_comicinfo',
   'needs_rename',
   'needs_convert',
@@ -107,6 +109,7 @@ const STATE_LABELS: Record<Exclude<StateFilter, 'all'>, string> = {
   continuing: 'Continuing',
   ended: 'Ended',
   has_files: 'Has files',
+  has_unmatched: 'Has unmatched files',
   needs_comicinfo: 'Outdated ComicInfo',
   needs_rename: 'Needs rename',
   needs_convert: 'Has CBR/PDF',
@@ -382,6 +385,8 @@ export function LibraryView({
           return s.status === 'ended';
         case 'has_files':
           return s.have_count > 0;
+        case 'has_unmatched':
+          return (s.unmatched_file_count ?? 0) > 0;
         case 'needs_comicinfo':
           return Boolean(st && st.outdated_comicinfo_count > 0);
         case 'needs_rename':
@@ -521,6 +526,10 @@ export function LibraryView({
 
   const totalHave = visibleSeries.reduce((acc, s) => acc + s.have_count, 0);
   const totalIssues = visibleSeries.reduce((acc, s) => acc + s.total_count, 0);
+  const unmatchedSeriesCount = useMemo(
+    () => series.filter((s) => (s.unmatched_file_count ?? 0) > 0).length,
+    [series],
+  );
   const showStickyBar = isAdmin && bulkMode && selectedIds.size > 0;
   const selectedSeriesIdList = useMemo(() => Array.from(selectedIds), [selectedIds]);
   const allVisibleSelected =
@@ -764,6 +773,7 @@ export function LibraryView({
                     <option value="continuing">Continuing</option>
                     <option value="ended">Ended</option>
                     <option value="has_files">Has files on disk</option>
+                    <option value="has_unmatched">Has unmatched files</option>
                     {isAdmin && (
                       <>
                         <option value="needs_comicinfo">Outdated ComicInfo</option>
@@ -777,6 +787,23 @@ export function LibraryView({
               </div>
             )}
           </div>
+
+          {unmatchedSeriesCount > 0 && (
+            <button
+              type="button"
+              aria-pressed={stateFilter === 'has_unmatched'}
+              onClick={() =>
+                setStateFilter((prev) => (prev === 'has_unmatched' ? 'all' : 'has_unmatched'))
+              }
+              className={`cursor-pointer rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                stateFilter === 'has_unmatched'
+                  ? 'border-amber-500 bg-amber-500 font-semibold text-zinc-950'
+                  : 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+              }`}
+            >
+              ⚠ Unmatched ({unmatchedSeriesCount})
+            </button>
+          )}
 
           {/* Unified Sort */}
           <select
@@ -998,6 +1025,16 @@ export function LibraryView({
                     </span>
                     <span className="capitalize text-zinc-500">{s.status}</span>
                   </div>
+                  {(s.unmatched_file_count ?? 0) > 0 && (
+                    <div className="pt-0.5">
+                      <span
+                        title={`${s.unmatched_file_count} unmatched file(s) on disk`}
+                        className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300"
+                      >
+                        ⚠ {s.unmatched_file_count} unmatched
+                      </span>
+                    </div>
+                  )}
                   {bulkMode && st && (
                     <div className="flex flex-wrap gap-1 border-t border-zinc-800/80 pt-1.5">
                       {renderSyncBadges(st)}
@@ -1130,8 +1167,13 @@ export function LibraryView({
                             >
                               {s.title}
                             </a>
-                            <div className="truncate text-[11px] text-zinc-500">
-                              {s.publisher || '—'}
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500">
+                              <span className="truncate">{s.publisher || '—'}</span>
+                              {(s.unmatched_file_count ?? 0) > 0 && (
+                                <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                                  ⚠ {s.unmatched_file_count} unmatched
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -1241,6 +1283,14 @@ export function LibraryView({
                   {s.start_year > 0 && (
                     <span className="hidden font-mono text-[11px] text-zinc-500 sm:inline">
                       ({s.start_year})
+                    </span>
+                  )}
+                  {(s.unmatched_file_count ?? 0) > 0 && (
+                    <span
+                      title={`${s.unmatched_file_count} unmatched file(s) on disk`}
+                      className="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300"
+                    >
+                      ⚠ {s.unmatched_file_count} unmatched
                     </span>
                   )}
                 </div>

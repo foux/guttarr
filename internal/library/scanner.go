@@ -37,8 +37,9 @@ var (
 )
 
 type existingBookFile struct {
-	id      string
-	issueID string
+	id                string
+	issueID           string
+	manuallyUnmatched bool
 }
 
 // ScanSeries scans a single series directory on disk and matches archive files to issues.
@@ -62,18 +63,23 @@ func (s *Service) ScanSeries(ctx context.Context, seriesID string) (*ScanResult,
 	// Load existing book_files before walking (and close rows before issuing further queries).
 	existingByPath := make(map[string]existingBookFile)
 	fRows, err := s.db.QueryContext(ctx, `
-		SELECT id, COALESCE(issue_id, ''), relative_path
+		SELECT id, COALESCE(issue_id, ''), COALESCE(manually_unmatched, 0), relative_path
 		FROM book_files WHERE series_id = ?`, seriesID)
 	if err != nil {
 		return nil, err
 	}
 	for fRows.Next() {
 		var id, issueID, relPath string
-		if scanErr := fRows.Scan(&id, &issueID, &relPath); scanErr != nil {
+		var manuallyUnmatched int
+		if scanErr := fRows.Scan(&id, &issueID, &manuallyUnmatched, &relPath); scanErr != nil {
 			_ = fRows.Close()
 			return nil, scanErr
 		}
-		existingByPath[filepath.ToSlash(relPath)] = existingBookFile{id: id, issueID: issueID}
+		existingByPath[filepath.ToSlash(relPath)] = existingBookFile{
+			id:                id,
+			issueID:           issueID,
+			manuallyUnmatched: manuallyUnmatched == 1,
+		}
 	}
 	if err := fRows.Err(); err != nil {
 		_ = fRows.Close()
@@ -158,6 +164,16 @@ func (s *Service) ScanSeries(ctx context.Context, seriesID string) (*ScanResult,
 			_, _ = s.db.ExecContext(ctx, `
 				UPDATE issues SET status = 'downloaded', updated_at = ?
 				WHERE id = ? AND status != 'downloaded'`, now, ex.issueID)
+			return nil
+		}
+
+		// Preserve explicit manual unmatches across disk scans until the user matches or deletes the file.
+		if ex, exists := existingByPath[relSlash]; exists && ex.manuallyUnmatched && ex.issueID == "" {
+			if _, err := s.db.ExecContext(ctx, `
+				UPDATE book_files SET format = ?, size_bytes = ?
+				WHERE id = ?`, detectedFormat, fi.Size(), ex.id); err != nil {
+				return err
+			}
 			return nil
 		}
 
