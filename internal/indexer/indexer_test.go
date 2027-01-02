@@ -329,6 +329,9 @@ func TestParseReleaseTitleScanRevisionTagsAndDashDelimitedIssues(t *testing.T) {
 		{"[BD Fr] Astérix - 32 - Astérix Et La Rentrée Gauloise (v 2).cbr", "32", "volume", "cbr", 0},
 		{"[BD Fr] Astérix - 32 - Astérix Et La Rentrée Gauloise (V2.1).cbr", "32", "volume", "cbr", 0},
 		{"Astérix - 32 (v1).cbr", "32", "volume", "cbr", 0},
+		{"Astérix - 32 FR.cbr", "32", "volume", "cbr", 0},
+		{"Astérix - 32 FR CBZ", "32", "volume", "cbz", 0},
+		{"Astérix - 32 FR (v1).cbr", "32", "volume", "cbr", 0},
 		{"Astérix - 32 (2003) (v2).cbr", "32", "volume", "cbr", 2003},
 		{"Astérix - 32 (Digital v2).cbr", "32", "volume", "cbr", 0},
 		{"Astérix - 32 (2003 v2).cbr", "32", "volume", "cbr", 2003},
@@ -351,6 +354,7 @@ func TestParseReleaseTitleScanRevisionTagsAndDashDelimitedIssues(t *testing.T) {
 		{"Batman - 24 Hours (2020).cbz", "", "volume", "cbz", 2020},
 		{"Series - 2025 - Special (v1).cbz", "", "volume", "cbz", 2025},
 		{"Series - 1 - 5 (2020).cbz", "", "volume", "cbz", 2020},
+		{"Series - 1 — 5 (2020).cbz", "", "volume", "cbz", 2020},
 		{"Series - 1-5 (2020).cbz", "", "volume", "cbz", 2020},
 		{"Series - 1-5 - Pack (2020).cbz", "INT", "omnibus", "cbz", 2020},
 		{"X-23 - Innocence Lost (2005).cbz", "", "volume", "cbz", 2005},
@@ -364,6 +368,14 @@ func TestParseReleaseTitleScanRevisionTagsAndDashDelimitedIssues(t *testing.T) {
 		assert.Equal(t, tc.wantFmt, p.Format, "Format mismatch for %q", tc.title)
 		assert.Equal(t, tc.wantYear, p.Year, "Year mismatch for %q", tc.title)
 	}
+
+	// Revision-only groups like [v2] / (v2) before or after the series name must not break strict matching.
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Saga [v2] #067 (2026).cbz", []string{"Saga"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Saga (v2) 067 (2026).cbz", []string{"Saga"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Saga [v2].cbz", []string{"Saga"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Saga [FR] [v2].cbz", []string{"Saga"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("Batman (v2) Vol. 5 (2024).cbz", []string{"Batman"}, "", nil, nil))
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("One Piece [v01-v05] (EN).cbz", []string{"One Piece"}, "", nil, nil))
 
 	// Series containing a zero-padded token followed by a dash-delimited issue number.
 	jbDash := indexer.ResolveParsedForSeries("James Bond 007 - 3 - Title (v1).cbz", indexer.ParseReleaseTitle("James Bond 007 - 3 - Title (v1).cbz"), "James Bond 007")

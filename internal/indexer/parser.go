@@ -48,12 +48,13 @@ var (
 	reRelLeadLangDash    = regexp.MustCompile(`^(?:FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|(?i:MULTI|FRENCH|FRE|ENGLISH|ENG|GERMAN|GER|DEU|SPANISH|ESP|SPA|ITALIAN|ITA|JAPANESE|JPN|JAP|PORTUGUESE|POR|DUTCH|NLD|KOREAN|KOR|CHINESE|CHN|POLISH|POL|RUSSIAN|RUS|VFF|VFI|VOF|VF))[\s._]*[-–—:][\s._]*`)
 	reRelLeadCatDash     = regexp.MustCompile(`^(?i:BDs?|Comics?|Mangas?)[\s._]*[-–—:][\s._]*`)
 	reRelStartsBareIssue = regexp.MustCompile(`^0*\d{1,3}(?:\.\d{1,2})?(?:$|[\s._]*[\[(]|[\s.]+[-–—])`)
-	reRelDashLeftSep     = regexp.MustCompile(`[\s.]+[-–—][\s.]+$`)
-	reRelDashRightSep    = regexp.MustCompile(`^[\s.]+[-–—](?:[\s.]|$)`)
-	reRelDashRangeLeft   = regexp.MustCompile(`(?:[\s.]+[-–—][\s.]+(\d{1,3})[\s.]+[-–—][\s.]+|(?:^|[^\p{L}\p{N}])0(\d{1,3})\s*[-–/]\s*|(?:^|[^\p{L}\p{N}])(\d{1,4})\s+(?i:à|a|to)\s+)$`)
-	reRelRevPostRange    = regexp.MustCompile(`^\s*[-–—]\s*(?i:v)?\d`)
-	reRelRevPreRange     = regexp.MustCompile(`\d\s*[-–—]\s*$`)
-	reRelTrailTag        = regexp.MustCompile(`(?i)[\s._\-]*(?:\[(?:CBZ|CBR|PDF|EPUB|MULTI|FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|RAW|DIGITAL|HYBRID|WEB|SCAN)\]|\((?:CBZ|CBR|PDF|EPUB|MULTI|FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|RAW|DIGITAL|HYBRID|WEB|SCAN)\)|(?:^|[\s._\-])(?:CBZ|CBR|PDF|EPUB|MULTI|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|DIGITAL|HYBRID)|(?:^|[\s._\-])(?-i:FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU))\s*$`)
+	reRelDashLeftSep       = regexp.MustCompile(`[\s.]+[-–—][\s.]+$`)
+	reRelDashRightSep      = regexp.MustCompile(`^[\s.]+[-–—](?:[\s.]|$)`)
+	reRelDashRangeLeft     = regexp.MustCompile(`(?:[\s.]+[-–—][\s.]+(\d{1,3})[\s.]+[-–—][\s.]+|(?:^|[^\p{L}\p{N}])0(\d{1,3})\s*[-–—/]\s*|(?:^|[^\p{L}\p{N}])(\d{1,4})\s+(?i:à|a|to)\s+)$`)
+	reRelRevisionOnlyGroup = regexp.MustCompile(`(?i)[\[(]\s*v\s*\d{1,2}(?:\.\d{1,2})?\s*[\])]`)
+	reRelRevPostRange      = regexp.MustCompile(`^\s*[-–—]\s*(?i:v)?\d`)
+	reRelRevPreRange       = regexp.MustCompile(`\d\s*[-–—]\s*$`)
+	reRelTrailTag          = regexp.MustCompile(`(?i)[\s._\-]*(?:\[(?:CBZ|CBR|PDF|EPUB|MULTI|FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|RAW|DIGITAL|HYBRID|WEB|SCAN|v\s*\d{1,2}(?:\.\d{1,2})?)\]|\((?:CBZ|CBR|PDF|EPUB|MULTI|FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|RAW|DIGITAL|HYBRID|WEB|SCAN|v\s*\d{1,2}(?:\.\d{1,2})?)\)|(?:^|[\s._\-])(?:CBZ|CBR|PDF|EPUB|MULTI|FRE|FRENCH|ENG|ENGLISH|VF|VFF|VFI|VOF|DIGITAL|HYBRID)|(?:^|[\s._\-])(?-i:FR|EN|DE|ES|IT|JP|JA|PT|NL|KO|KR|ZH|CN|PL|RU))\s*$`)
 	reRelExt       = regexp.MustCompile(`(?i)\.(?:cbz|cbr|pdf|epub)$`)
 	reRelStandaloneIssue = regexp.MustCompile(`(?:[^\p{L}\p{N}])0*(\d{1,3}(?:\.\d{1,2})?)(?:[^\p{L}\p{N}]|$)`)
 	reRelDateFull        = regexp.MustCompile(`\b(?:19|20)\d{2}[-./](?:0[1-9]|1[0-2])[-./](?:0[1-9]|[12]\d|3[01])\b`)
@@ -61,10 +62,10 @@ var (
 	reRelDateMY          = regexp.MustCompile(`\b(?:0[1-9]|1[0-2])[-/](?:19|20)\d{2}\b`)
 	reRelLeadingZeroPad  = regexp.MustCompile(`^0\d{1,3}(?:[^\p{L}\p{N}]|$)`)
 	reRelUnpadDecPrefix  = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])\d{1,3}\.$`)
-	reRelPreRangeTight   = regexp.MustCompile(`\d[-–/]$`)
-	reRelPreRangeSpaced  = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])0\d{1,3}\s*[-–/]\s*$`)
+	reRelPreRangeTight   = regexp.MustCompile(`\d[-–—/]$`)
+	reRelPreRangeSpaced  = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])0\d{1,3}\s*[-–—/]\s*$`)
 	reRelPreRangeWord    = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])\d{1,4}\s+(?i:à|a|to)\s+$`)
-	reRelZeroPadPostRng  = regexp.MustCompile(`^\s*(?:[-–/]|(?i:à|a|to)(?:[^\p{L}\p{N}]|$))\s*(\d+)(?:[^\p{L}\p{N}]|$)`)
+	reRelZeroPadPostRng  = regexp.MustCompile(`^\s*(?:[-–—/]|(?i:à|a|to)(?:[^\p{L}\p{N}]|$))\s*(\d+)(?:[^\p{L}\p{N}]|$)`)
 	reRelPrevWord        = regexp.MustCompile(`([\p{L}]+)[^\p{L}\p{N}]*$`)
 	reRelCBZ   = regexp.MustCompile(`(?i)\bCBZ\b`)
 	reRelCBR   = regexp.MustCompile(`(?i)\bCBR\b`)
@@ -409,7 +410,9 @@ func extractSeriesPrefixesInternal(title string) (prefixes []string, hasExplicit
 	}
 
 	addUnique := func(raw string) {
-		p := trimPrefix(raw)
+		cleaned := reRelRevisionOnlyGroup.ReplaceAllString(raw, " ")
+		cleaned = reMultiWS.ReplaceAllString(cleaned, " ")
+		p := trimPrefix(cleaned)
 		if p == "" {
 			return
 		}
@@ -726,7 +729,7 @@ func findDashDelimitedIssueIn(title string, allowLeading bool) (start int, end i
 							strings.HasPrefix(afterNoExt, "(") ||
 							strings.HasPrefix(afterNoExt, "[") ||
 							reRelDashRightSep.MatchString(after) ||
-							stripTrailingMetadataTags(afterNoExt) == ""
+							isOnlyMetadataTags(afterNoExt)
 						if validRight {
 							return i, end, normalizeParsedZeroPaddedNum(masked[i:end]), true
 						}
@@ -1068,6 +1071,23 @@ func stripTrailingMetadataTags(s string) string {
 		cur = next
 	}
 	return cur
+}
+
+// isOnlyMetadataTags reports whether s consists exclusively of recognized trailing metadata tags
+// (such as "FR", "FR CBZ", "FRENCH (v1)", "[CBZ]").
+func isOnlyMetadataTags(s string) bool {
+	cur := strings.TrimSpace(s)
+	if cur == "" {
+		return false
+	}
+	for cur != "" {
+		next := strings.TrimSpace(reRelTrailTag.ReplaceAllString(cur, ""))
+		if next == cur {
+			return false
+		}
+		cur = next
+	}
+	return true
 }
 
 // ReleaseYears separates an issue/pack publication year (appearing after an explicit issue/pack
