@@ -314,6 +314,84 @@ func TestParseReleaseTitleStandaloneZeroPaddedIssues(t *testing.T) {
 	assert.False(t, indexer.MatchesSeriesPrefixStrict("Black.Canary.and.Zatanna.-.Bloodspell.001.cbz-xpost", []string{"Zatanna"}, "DC Comics", zatIssueTitles, nil))
 }
 
+func TestParseReleaseTitleScanRevisionTagsAndDashDelimitedIssues(t *testing.T) {
+	// Issue #137: parenthetical/bracketed scan revision tags like (v1), (v2), [v1], [v2]
+	// must be ignored as volume numbers so actual issue numbers (like 32) are extracted instead.
+	cases := []struct {
+		title    string
+		wantNum  string
+		wantType string
+		wantFmt  string
+		wantYear int
+	}{
+		{"[BD Fr] Astérix - 32 - Astérix Et La Rentrée Gauloise (v1).cbr", "32", "volume", "cbr", 0},
+		{"[BD Fr] Astérix - 32 - Astérix Et La Rentrée Gauloise [v2].cbr", "32", "volume", "cbr", 0},
+		{"[BD Fr] Astérix - 32 - Astérix Et La Rentrée Gauloise (v 2).cbr", "32", "volume", "cbr", 0},
+		{"[BD Fr] Astérix - 32 - Astérix Et La Rentrée Gauloise (V2.1).cbr", "32", "volume", "cbr", 0},
+		{"Astérix - 32 (v1).cbr", "32", "volume", "cbr", 0},
+		{"Astérix - 32 (2003) (v2).cbr", "32", "volume", "cbr", 2003},
+		{"Astérix - 32 (Digital v2).cbr", "32", "volume", "cbr", 0},
+		{"Astérix - 32 (2003 v2).cbr", "32", "volume", "cbr", 2003},
+		{"Astérix.-.32.-.La.Rentree.Gauloise.(v1).cbr", "32", "volume", "cbr", 0},
+		{"Astérix - 02 - La Serpe d'or (v2).cbr", "2", "volume", "cbr", 0},
+		{"Astérix - T32 - Astérix Et La Rentrée Gauloise (v1).cbr", "32", "volume", "cbr", 0},
+		{"Batman (v2) Vol. 5 (2024).cbz", "5", "volume", "cbz", 2024},
+		{"District 14 - 3 - Subtitle (v1).cbz", "3", "volume", "cbz", 0},
+		{"Series - 12.5 - Interlude [v2].cbz", "12.5", "volume", "cbz", 0},
+		{"Series - 12 - 2024 (v1).cbz", "12", "volume", "cbz", 2024},
+		{"Series - 12 (TPB) (v2).cbz", "INT12", "omnibus", "cbz", 0},
+		// Numberless release with a scan revision tag must NOT produce IssueNumber "1".
+		{"[BD Fr] Astérix - Astérix Et La Rentrée Gauloise (v1).cbr", "", "volume", "cbr", 0},
+		{"Some One-Shot [v2].cbz", "", "volume", "cbz", 0},
+		// Genuine unbracketed manga/comic v-volumes and bracketed pack ranges still work.
+		{"One.Piece.v114.(2026).[JP].cbz", "114", "volume", "cbz", 2026},
+		{"Batman (Vol. 2) (2024).cbz", "2", "volume", "cbz", 2024},
+		// Negative guards for dash-delimited numbers: title words, years, ranges, hyphenated names.
+		{"Astérix - 12 Travaux d'Astérix (v1).cbr", "", "volume", "cbr", 0},
+		{"Batman - 24 Hours (2020).cbz", "", "volume", "cbz", 2020},
+		{"Series - 2025 - Special (v1).cbz", "", "volume", "cbz", 2025},
+		{"Series - 1 - 5 (2020).cbz", "", "volume", "cbz", 2020},
+		{"Series - 1-5 (2020).cbz", "", "volume", "cbz", 2020},
+		{"Series - 1-5 - Pack (2020).cbz", "INT", "omnibus", "cbz", 2020},
+		{"X-23 - Innocence Lost (2005).cbz", "", "volume", "cbz", 2005},
+		{"Catch-22 - Edition (2020).cbz", "", "volume", "cbz", 2020},
+	}
+
+	for _, tc := range cases {
+		p := indexer.ParseReleaseTitle(tc.title)
+		assert.Equal(t, tc.wantNum, p.IssueNumber, "IssueNumber mismatch for %q", tc.title)
+		assert.Equal(t, tc.wantType, p.IssueType, "IssueType mismatch for %q", tc.title)
+		assert.Equal(t, tc.wantFmt, p.Format, "Format mismatch for %q", tc.title)
+		assert.Equal(t, tc.wantYear, p.Year, "Year mismatch for %q", tc.title)
+	}
+
+	// Series containing a zero-padded token followed by a dash-delimited issue number.
+	jbDash := indexer.ResolveParsedForSeries("James Bond 007 - 3 - Title (v1).cbz", indexer.ParseReleaseTitle("James Bond 007 - 3 - Title (v1).cbz"), "James Bond 007")
+	assert.Equal(t, "3", jbDash.IssueNumber)
+	assert.True(t, indexer.MatchesSeriesPrefixStrict("James Bond 007 - 3 - Title (v1).cbz", []string{"James Bond 007"}, "", nil, nil))
+
+	// Bracketed pack range like [v01-v05] is still recognized as a pack.
+	packBracket := indexer.ParseReleaseTitle("One Piece [v01-v05] (EN).cbz")
+	assert.True(t, packBracket.IsPack)
+	assert.Equal(t, 1, packBracket.PackStart)
+	assert.Equal(t, 5, packBracket.PackEnd)
+
+	// Series prefix extraction and ResolveParsedForSeries keep issue 32 and prefix "Astérix".
+	asterixTitle := "[BD Fr] Astérix - 32 - Astérix Et La Rentrée Gauloise (v1).cbr"
+	prefix, hasMarker := indexer.ExtractSeriesPrefix(asterixTitle)
+	assert.True(t, hasMarker)
+	assert.Equal(t, "Astérix", prefix)
+	assert.True(t, indexer.MatchesSeriesPrefixStrict(asterixTitle, []string{"Astérix"}, "Albert René", nil, nil))
+
+	resolved := indexer.ResolveParsedForSeries(asterixTitle, indexer.ParseReleaseTitle(asterixTitle), "Astérix")
+	assert.Equal(t, "32", resolved.IssueNumber)
+
+	// Years before vs after dash-delimited issue number with (v1) tag.
+	ry := indexer.ExtractReleaseYears("[BD Fr] Astérix (1961) - 32 - Astérix Et La Rentrée Gauloise (2003) (v1).cbr", "Astérix")
+	assert.Equal(t, 1961, ry.SeriesYear)
+	assert.Equal(t, 2003, ry.IssueYear)
+}
+
 func TestFetchRSSFeedQueriesEmptyProwlarrAndTorznab(t *testing.T) {
 	ctx := context.Background()
 	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "rss.db"))
